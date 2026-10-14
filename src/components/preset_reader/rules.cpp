@@ -11,7 +11,7 @@ namespace u1c {
 
 namespace {
 
-// 类型名规范化：小写、空格/下划线归连字符（PLA Silk / PLA_Silk / PLA-Silk 同键）
+// Type name normalization: lowercase, spaces/underscores become hyphens (PLA Silk / PLA_Silk / PLA-Silk are the same key)
 std::string canon_type(const std::string& s) {
   std::string out = text::py_lower_ascii(text::py_strip(s));
   for (char& c : out)
@@ -19,7 +19,7 @@ std::string canon_type(const std::string& s) {
   return out;
 }
 
-// YAML → Json（标量一律转字符串：本表中数值只有 cluster.max_delta_e，单独解析）
+// YAML → Json (scalars all become strings: the only numeric in this table is cluster.max_delta_e, parsed separately)
 Json json_from_yaml(const YAML::Node& node) {
   switch (node.Type()) {
     case YAML::NodeType::Map: {
@@ -49,11 +49,11 @@ const FieldRule* Rules::find(const std::string& name) const {
 
 std::string Rules::map_type(const std::string& source_type) const {
   std::string canon = canon_type(source_type);
-  for (auto it = type_map.begin(); it != type_map.end(); ++it) {  // 规范化精确
+  for (auto it = type_map.begin(); it != type_map.end(); ++it) {  // normalized exact match
     if (it.key() != "default" && canon_type(it.key()) == canon)
       return it.value().get_ref<const std::string&>();
   }
-  for (auto it = type_map.begin(); it != type_map.end(); ++it) {  // 规范化前缀（文档序）
+  for (auto it = type_map.begin(); it != type_map.end(); ++it) {  // normalized prefix (document order)
     if (it.key() == "default") continue;
     if (canon.rfind(canon_type(it.key()), 0) == 0) return it.value().get_ref<const std::string&>();
   }
@@ -76,7 +76,7 @@ bool Rules::is_major(const std::string& type) const {
 std::string Rules::refine_type(const std::string& subtype, const std::string& preset_name) const {
   if (!is_major(subtype) || preset_name.empty()) return subtype;
   std::string hay = canon_type(preset_name);
-  std::string best_key;  // 最长命中的细分键（大类键/default 不参与）
+  std::string best_key;  // longest matching subtype key (major keys/default excluded)
   for (auto it = type_map.begin(); it != type_map.end(); ++it) {
     const std::string& key = it.key();
     if (key == "default" || is_major(key)) continue;
@@ -109,7 +109,7 @@ Result<Rules> load_rules(const std::string& path) {
         FieldRule r;
         r.name = kv.first.as<std::string>();
         r.action = spec["action"] ? spec["action"].as<std::string>("copy") : "copy";
-        r.group = spec["group"] ? spec["group"].as<std::string>("其他") : "其他";
+        r.group = spec["group"] ? spec["group"].as<std::string>("Other") : "Other";
         YAML::Node m = spec["map"];
         if (m && m.IsMap())
           for (const auto& e : m) r.map[e.first.as<std::string>()] = e.second.as<std::string>();
@@ -163,8 +163,9 @@ Result<Rules> load_rules(const std::string& path) {
       }
     }
   } catch (const YAML::Exception&) {
-    // .as<T>() 转换失败（表内标量/结构类型不符）——与 YAML::Load 同文案收口，
-    // 此前该路径异常逃逸、从无对外文案（潜伏缺陷修复）
+    // .as<T>() conversion failure (scalar/structure type mismatch in the table) — same
+    // message as YAML::Load to keep one surface; this path previously let exceptions escape
+    // with no external message (latent defect fix)
     return fail(ErrKind::Parse, "rules file is not valid YAML: " + text::py_path_str(p));
   }
   return rules;

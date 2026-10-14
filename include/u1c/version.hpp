@@ -1,11 +1,11 @@
-// u1c 版本查询。
+// u1c version query.
 #pragma once
 
 #include <string>
 
 namespace u1c {
 
-// 返回语义化版本串，如 "0.1.0"（与 CMake project VERSION 同步）。
+// Returns a semantic version string, e.g. "0.1.0" (kept in sync with the CMake project VERSION).
 std::string version();
 
 }  // namespace u1c

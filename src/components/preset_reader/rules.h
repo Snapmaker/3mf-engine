@@ -1,4 +1,4 @@
-// YAML 迁移规则表装载（保文档序——craft_fields 键序即展示序）。
+// YAML migration rules table loading (document order preserved — craft_fields key order is the display order).
 #pragma once
 
 #include <string>
@@ -13,39 +13,40 @@ namespace u1c {
 struct FieldRule {
   std::string name;
   std::string action = "copy";
-  std::string group = "其他";
-  Json map = Json::object();  // remap_enum / enum_guard 的取值映射（有序 str→str）
+  std::string group = "Other";
+  Json map = Json::object();  // value mapping for remap_enum / enum_guard (ordered str→str)
   bool has_fallback = false;
   std::string fallback;
   std::vector<std::string> enum_values;
 };
 
 struct Rules {
-  std::vector<FieldRule> craft_fields;  // YAML 文档序（collect_craft_keys 遍历序）
+  std::vector<FieldRule> craft_fields;  // YAML document order (collect_craft_keys iteration order)
   const FieldRule* find(const std::string& name) const;
 
-  Json aliases = Json::object();  // 源键 → 输出键（Bambu/Orca 分叉改名登记处）
-  Json type_map = Json::object();          // Bambu 细分 -> Snapmaker Orca 细分
-  Json subtype_categories = Json::object();  // Snapmaker 细分 -> 大类
-  Json category_presets = Json::object();    // 大类 -> 预设
-  Json subtype_presets = Json::object();     // Snapmaker 细分 -> 预设
+  Json aliases = Json::object();  // source key → output key (registry for Bambu/Orca fork renames)
+  Json type_map = Json::object();          // Bambu subtype -> Snapmaker Orca subtype
+  Json subtype_categories = Json::object();  // Snapmaker subtype -> major category
+  Json category_presets = Json::object();    // major category -> preset
+  Json subtype_presets = Json::object();     // Snapmaker subtype -> preset
   std::vector<std::string> copy_from_source = {"filament_colour"};
   std::string count_target = "template";
   std::string overflow = "cluster_then_ask";
   double cluster_max_delta_e = 40.0;
 
-  // Bambu 细分类型 -> Snapmaker Orca 细分；规范化后精确优先、前缀兜底、最后 default
+  // Bambu subtype -> Snapmaker Orca subtype; after normalization, exact first, prefix fallback, default last
   std::string map_type(const std::string& source_type) const;
-  // Snapmaker 细分 -> 大类；未登记细分回退 default 大类（再缺省 PLA）
+  // Snapmaker subtype -> major category; unregistered subtypes fall back to the default major (then PLA if missing)
   std::string category_of(const std::string& subtype) const;
-  // 是否大类名（filament_subtypes 值域）
+  // Whether the name is a major category (the value domain of filament_subtypes)
   bool is_major(const std::string& type) const;
-  // subtype 为大类时从厂商预设名（filament_settings_id，如
-  // "Bambu PLA Silk @BBL H2D"）取最长细分键提升细分；无命中返回原值
+  // When subtype is a major category, promote it via the longest subtype key found in the
+  // vendor preset name (filament_settings_id, e.g. "Bambu PLA Silk @BBL H2D");
+  // returns the input unchanged on no match
   std::string refine_type(const std::string& subtype, const std::string& preset_name) const;
 };
 
-// path 为空 → <asset_root>/rules/u1_craft_migration.yaml；失败 → err（Io/Parse）
+// empty path → <asset_root>/rules/u1_craft_migration.yaml; failure → err (Io/Parse)
 Result<Rules> load_rules(const std::string& path = "");
 
 }  // namespace u1c

@@ -15,11 +15,14 @@ namespace u1c {
 
 std::string version() { return U1C_VERSION_STRING; }
 
-// 公开 init（u1c/u1c.hpp 伞头门面）置于 assets 侧与 version 同层：只设资产根、
-// 不依赖会话——单功能裁剪构建（无 engine 层）时宿主仍可链接。
+// The public init (u1c/u1c.hpp umbrella-header facade) sits on the assets
+// side at the same layer as version: it only sets the asset root and has no
+// session dependency — hosts can still link in single-feature trimmed builds
+// (without the engine layer).
 void init(const std::string& asset_root, const std::string& presets_dir) {
-  // 数字格式化全走 snprintf("%g"/"%.3f")：宿主环境 LC_NUMERIC 若为逗号小数点
-  // （如 de_DE）会产出非法数值字面量——init 处钉死 C
+  // All number formatting goes through snprintf("%g"/"%.3f"): if the host
+  // environment's LC_NUMERIC uses a comma decimal separator (e.g. de_DE) the
+  // output would be illegal numeric literals — pin it to C at init
   std::setlocale(LC_NUMERIC, "C");
   assets::init(asset_root, presets_dir);
 }
@@ -29,11 +32,12 @@ namespace assets {
 namespace {
 std::mutex g_mu;
 std::string g_root;
-std::string g_presets_dir;  // 空 = 缺省 <root>/presets/snapmaker；须绝对路径
-std::atomic<std::uint64_t> g_gen{0};  // 快照世代（同值重 init 不递增）
+std::string g_presets_dir;  // empty = default <root>/presets/snapmaker; must be absolute
+std::atomic<std::uint64_t> g_gen{0};  // snapshot generation (re-init with same values does not increment)
 }  // namespace
 
-// 绝对路径判定：盘符 / UNC / posix 根（跨平台手写，免 std::filesystem 差异）
+// Absolute-path check: drive letter / UNC / posix root (hand-written for
+// portability, avoiding std::filesystem differences)
 bool is_absolute_path(const std::string& p) {
   if (p.empty()) return false;
   if (p[0] == '/' || p[0] == '\\') return true;
@@ -51,12 +55,12 @@ void init(const std::string& asset_root, const std::string& presets_dir) {
 std::uint64_t generation() { return g_gen.load(); }
 
 const std::string& root() {
-  // 无锁快路径 + 加锁复查（init 只在进程早期调用）
+  // Lock-free fast path + locked re-check (init is only called early in the process)
   if (g_root.empty()) {
     std::lock_guard<std::mutex> lock(g_mu);
     if (g_root.empty()) {
       throw Error(ErrKind::Init,
-                  "u1c 未初始化：请先调用 u1c::init(asset_root)（Python 侧为 u1cext.init(仓库根)）");
+                  "u1c not initialized: call u1c::init(asset_root) first (Python side: u1cext.init(repo root))");
     }
   }
   return g_root;
@@ -66,7 +70,7 @@ std::string presets_dir() {
   if (g_presets_dir.empty()) return root() + "/presets/snapmaker";
   if (!is_absolute_path(g_presets_dir))
     throw Error(ErrKind::InvalidArgument,
-                "presets_dir 须为绝对路径，收到相对路径: " + g_presets_dir);
+                "presets_dir must be an absolute path, got a relative path: " + g_presets_dir);
   return g_presets_dir;
 }
 

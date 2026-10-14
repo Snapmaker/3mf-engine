@@ -20,8 +20,9 @@ void Node::set(const std::string& name, std::string value) {
 
 namespace {
 
-// ── 实体解码（XML 五命名 + 数字十/十六）──────────────────────────────────
-// 失败（未知/非法实体）返回 false —— 对齐 expat 的 not well-formed。
+// ── Entity decoding (XML five named + numeric decimal/hex) ────────────────
+// Returns false on failure (unknown/illegal entity) — aligned with expat's
+// not well-formed.
 bool append_entity(std::string_view body, std::string& out) {
   if (body == "amp") {
     out += '&';
@@ -58,7 +59,7 @@ bool append_entity(std::string_view body, std::string& out) {
           break;
         }
         cp = cp * 16 + static_cast<uint64_t>(d);
-        if (cp > 0x10FFFF) break;  // 后续只判范围，提前停
+        if (cp > 0x10FFFF) break;  // only the range is checked later, stop early
       }
     } else if (body.size() > 1) {
       ok = true;
@@ -73,7 +74,7 @@ bool append_entity(std::string_view body, std::string& out) {
       }
     }
     if (!ok || cp == 0 || cp > 0x10FFFF || (cp >= 0xD800 && cp <= 0xDFFF))
-      return false;  // expat 对超界/代理区字符引用报错
+      return false;  // expat errors on out-of-range/surrogate character references
     if (cp < 0x80) {
       out += static_cast<char>(cp);
     } else if (cp < 0x800) {
@@ -91,10 +92,11 @@ bool append_entity(std::string_view body, std::string& out) {
     }
     return true;
   }
-  return false;  // 未声明的命名实体（无 DTD 支持，对齐 expat 默认）
+  return false;  // undeclared named entity (no DTD support, aligned with expat default)
 }
 
-// 一段字符数据：字面 \r\n|\r → \n 归一（在实体解码之前，实体产生的 \r 不动）
+// A run of character data: literal \r\n|\r → \n normalization (before entity
+// decoding; entity-produced \r untouched)
 bool decode_chardata(std::string_view raw, std::string& out) {
   size_t i = 0;
   while (i < raw.size()) {
@@ -146,7 +148,7 @@ struct Parser {
     return p + n <= s.size() && s.compare(p, n, lit) == 0;
   }
 
-  // 字符数据直到 '<'（可穿插 CDATA 段），追加进 out
+  // Character data until '<' (CDATA sections may be interleaved), appended to out
   bool parse_chardata(std::string& out) {
     for (;;) {
       const size_t st = p;
@@ -155,9 +157,9 @@ struct Parser {
       if (starts_with("<![CDATA[", 9)) {
         const size_t e = s.find("]]>", p + 9);
         if (e == std::string_view::npos) return false;
-        decode_newlines_only(s.substr(p + 9, e - p - 9), out);  // 实体不解码
+        decode_newlines_only(s.substr(p + 9, e - p - 9), out);  // entities not decoded
         p = e + 3;
-        continue;  // CDATA 后可能还有普通字符数据
+        continue;  // more plain character data may follow the CDATA
       }
       return true;
     }
@@ -187,27 +189,30 @@ struct Parser {
 
 bool parse(std::string_view xml, Node& root) {
   Parser ps{xml};
-  // 栈内指针安全：某 children 向量只在该元素不在栈上时增长（压新兄弟前必已
-  // 弹出该元素），祖先向量在后代开放期间不增长 —— 无悬垂。
+  // Stack-pointer safety: a children vector only grows while its element is
+  // not on the stack (the element must have been popped before a new sibling
+  // is pushed), and ancestor vectors do not grow while descendants are open —
+  // no dangling.
   std::vector<Node*> stack;
   bool root_closed = false;
 
   while (ps.ok && ps.p < xml.size()) {
     if (xml[ps.p] != '<') {
-      // 根元素外的字符数据（prolog/epilog）：ET 只允许空白，其余 junk → 失败
+      // Character data outside the root element (prolog/epilog): ET only
+      // allows whitespace, anything else is junk → failure
       const size_t st = ps.p;
       while (ps.p < xml.size() && xml[ps.p] != '<') ++ps.p;
       for (size_t i = st; i < ps.p; ++i)
         if (!is_ws(xml[i])) return false;
       continue;
     }
-    if (ps.starts_with("<!--", 4)) {  // 注释：丢弃
+    if (ps.starts_with("<!--", 4)) {  // comment: dropped
       const size_t e = xml.find("-->", ps.p + 4);
       if (e == std::string_view::npos) return false;
       ps.p = e + 3;
       continue;
     }
-    if (ps.starts_with("<?", 2)) {  // 声明 / PI：丢弃
+    if (ps.starts_with("<?", 2)) {  // declaration / PI: dropped
       const size_t e = xml.find("?>", ps.p + 2);
       if (e == std::string_view::npos) return false;
       ps.p = e + 2;
@@ -229,7 +234,7 @@ bool parse(std::string_view xml, Node& root) {
       if (q >= xml.size()) return false;
       continue;
     }
-    if (ps.starts_with("</", 2)) {  // 结束标签
+    if (ps.starts_with("</", 2)) {  // end tag
       ps.p += 2;
       std::string name;
       if (!ps.parse_name(name)) break;
@@ -239,7 +244,7 @@ bool parse(std::string_view xml, Node& root) {
         break;
       }
       ++ps.p;
-      if (stack.empty() || stack.back()->tag != name) return false;  // 失配
+      if (stack.empty() || stack.back()->tag != name) return false;  // mismatch
       Node* closed = stack.back();
       stack.pop_back();
       if (stack.empty()) root_closed = true;
@@ -249,10 +254,10 @@ bool parse(std::string_view xml, Node& root) {
       }
       continue;
     }
-    if (ps.starts_with("<![CDATA[", 9)) return false;  // CDATA 只允许在元素内
-    if (xml[ps.p + 1] == '!') return false;            // 其他 <! 形态不支持
+    if (ps.starts_with("<![CDATA[", 9)) return false;  // CDATA allowed only inside elements
+    if (xml[ps.p + 1] == '!') return false;            // other <! forms unsupported
 
-    // 开始标签 / 自闭合
+    // Start tag / self-closing
     ++ps.p;
     std::string name;
     if (!ps.parse_name(name)) break;
@@ -300,7 +305,7 @@ bool parse(std::string_view xml, Node& root) {
 
     Node* np = nullptr;
     if (stack.empty()) {
-      if (root_closed) return false;  // 第二个根元素
+      if (root_closed) return false;  // second root element
       root = std::move(n);
       np = &root;
     } else {
@@ -377,7 +382,7 @@ void serialize(const Node& n, std::string& out) {
     out += esc_cdata(n.text);
     for (const Node& c : n.children) {
       serialize(c, out);
-      out += esc_cdata(c.tail);  // 空 tail（None/""）不写
+      out += esc_cdata(c.tail);  // empty tail (None/"") not written
     }
     out += "</";
     out += n.tag;
@@ -391,7 +396,7 @@ void serialize(const Node& n, std::string& out) {
 
 std::string tostring(const Node& root) {
   std::string out;
-  serialize(root, out);  // root.tail 不外发（对齐 tostring）
+  serialize(root, out);  // root.tail not emitted (aligned with tostring)
   return out;
 }
 

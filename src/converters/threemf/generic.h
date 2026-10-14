@@ -1,7 +1,8 @@
-// 通用模型路径（internal）——纯模型 3MF → U1 工程 3MF 的解析前端。
-// single_shot.cpp 按「源 zip 无 Metadata/project_settings.config」分发至此；
-// 场景解析与 Scene 场景树直建见 generic.cpp，公开探测面 probe_3mf 见
-// include/u1c/converters.hpp。
+// Generic model path (internal) — parsing front end for pure-model 3MF → U1
+// project 3MF. single_shot.cpp dispatches here when the source zip has no
+// Metadata/project_settings.config; scene parsing and direct Scene scene-tree
+// building are in generic.cpp, and the public probing surface probe_3mf is in
+// include/u1c/converters.hpp.
 #pragma once
 
 #include <string>
@@ -13,12 +14,14 @@
 
 namespace u1c::conv::detail {
 
-// doc = load_raw 所得源（调用方保证无 project_settings.config，工程 3MF 走
-// 迁移路径不进此函数）。解析 3MF Core 场景（mesh/组件树/build item 变换/
-// 多实例/p:path 跨文件/unit 换算）→ 直建 Scene 场景树 → conv::detail::
-// assemble（默认 Settings + Request 改选映射）。out_path 已含默认值解析（空
-// output → converted_u1.3mf）。报告 = assemble 内存模式形态 + 尾插 mode/
-// source。
+// doc = the source obtained via load_raw (the caller guarantees no
+// project_settings.config; project 3MF takes the migration path and never
+// enters this function). Parses the 3MF Core scene (mesh/component tree/build
+// item transforms/multiple instances/p:path cross-file/unit conversion) →
+// directly builds the Scene scene tree → conv::detail::assemble (default
+// Settings + Request re-selection mapping). out_path already includes
+// default-value resolution (empty output → converted_u1.3mf). Report =
+// assemble in-memory-mode shape + appended mode/source keys.
 Result<Json> convert_generic(const Request& req, ThreemfDoc doc, const std::string& out_path);
 
 }  // namespace u1c::conv::detail

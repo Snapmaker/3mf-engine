@@ -34,7 +34,7 @@ Json resolve_chain_impl(const Json& raw, const std::string& name, std::set<std::
   return cfg;
 }
 
-// ——— 耗材表（懒构建）———
+// ——— Filament tables (lazy build) ———
 
 struct FilTables {
   Json raw;
@@ -68,9 +68,10 @@ FilTables build_fil_tables() {
 }
 
 const FilTables& fil_tables() {
-  // 世代失效：init 重指 root/presets_dir 后按新快照重建（锁内重建，引用
-  // 仍由调用方在 init 空窗外只读持有——与原静态局部同一并发约定）。
-  // built 初值取 UINT64_MAX：未 init（generation 恒 0）也强制走装载 → 抛 Init
+  // Generation invalidation: rebuild from the new snapshot after init re-points
+  // root/presets_dir (rebuild under lock; references are still held read-only by
+  // callers outside the init window — same concurrency contract as the original static local).
+  // built starts at UINT64_MAX: force the load path even without init (generation stays 0) → throws Init
   static std::mutex mtx;
   static std::uint64_t built = UINT64_MAX;
   static FilTables t;
@@ -97,7 +98,7 @@ Json load_raw(const std::string& preset_dir) {
     std::string text;
     Json obj;
     if (!fsio::read_file(preset_dir + "/" + stem + ".json", text)) continue;
-    if (!fmt::parse_json_text(text, obj)) continue;  // 坏文件跳过，装载面少一个预设而已
+    if (!fmt::parse_json_text(text, obj)) continue;  // skip bad files; the load surface just ends up with one fewer preset
     cache[stem] = std::move(obj);
   }
   return cache;
@@ -157,13 +158,13 @@ std::optional<double> py_num_percent(const Json& v) {
 std::string FilamentPreset::summary() const {
   const auto nz = [](const std::string& v) { return v.empty() ? "?" : v; };
   std::string ret = get("filament_retraction_length");
-  std::string ret_s = (ret == "nil" || ret.empty()) ? "随机型" : ret + "mm";
-  std::string s = "喷嘴 " + nz(get("nozzle_temperature")) + "°C · 热床 " +
-                  nz(get("hot_plate_temp")) + "°C · 风扇 " + nz(get("fan_min_speed")) + "~" +
-                  nz(get("fan_max_speed")) + "% · 流量比 " + nz(get("filament_flow_ratio")) +
-                  " · 回抽 " + ret_s;
+  std::string ret_s = (ret == "nil" || ret.empty()) ? "follows machine" : ret + "mm";
+  std::string s = "nozzle " + nz(get("nozzle_temperature")) + "°C · hot bed " +
+                  nz(get("hot_plate_temp")) + "°C · fan " + nz(get("fan_min_speed")) + "~" +
+                  nz(get("fan_max_speed")) + "% · flow ratio " + nz(get("filament_flow_ratio")) +
+                  " · retraction " + ret_s;
   std::string mvs = get("filament_max_volumetric_speed");
-  if (!mvs.empty() && mvs != "nil") s += " · 体积流量上限 " + mvs + "mm³/s";
+  if (!mvs.empty() && mvs != "nil") s += " · max volumetric flow " + mvs + "mm³/s";
   return s;
 }
 

@@ -1,4 +1,4 @@
-// 会话句柄表（internal）—— 互斥锁 + 句柄→上下文映射 + 自增 id。
+// Session handle table (internal): mutex + handle→context map + auto-increment id.
 #pragma once
 
 #include <memory>
@@ -12,14 +12,14 @@ namespace u1c {
 
 class SessionTable {
  public:
-  // 注册新会话，返回 sid（从 1 自增）
+  // Registers a new session and returns a sid (auto-incremented from 1)
   int add(std::shared_ptr<ConversionContext> ctx);
 
-  // 取会话；无效句柄返回 nullptr（Session 层的 Session 失败文案由调用方产生，
-  // 消灭持锁 throw）
+  // Fetches a session; returns nullptr for an invalid handle (the Session-layer
+  // failure message is produced by the caller, eliminating throws under lock)
   std::shared_ptr<ConversionContext> get(int sid);
 
-  // 释放会话（幂等，不存在也 OK）
+  // Releases a session (idempotent, OK even if absent)
   bool remove(int sid);
 
  private:

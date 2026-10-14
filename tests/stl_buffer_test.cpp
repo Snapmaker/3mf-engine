@@ -1,31 +1,44 @@
-// stl_to_3mf_buffer 内存字节输出版对照（无框架 assert 式，风格同
-// mesh_buffer_test）：
-//   1. 单件 binary STL：buffer 合法（写盘后 ThreemfDoc::load 可开、关键条目
-//      齐）+ 报告形态（output = "<memory>"、无 manifest 键、models 行无
-//      binary/bytes——内存模式契约、平铺不发 assemblies 键）；
-//   2. ASCII STL 同几何：与 binary 版产物条目级逐字节一致（探测两路都走
-//      通、焊接结果相同）；
-//   3. 确定性：同请求跨调用条目字节恒等（p:UUID 由请求内容派生）；
-//   4. 多件多盘（nodes 顶层叶 plate，语义同 manifest）：objects[].plate、
-//      placement.plates 明细（盘 2 中心 = 板心 + 床宽×1.2）、model_settings
-//      两 <plate> 块；
-//   5. 默认名/默认色（空 → stl_<i+1> / #808080）；
-//   6. 退化三角形过滤计数（dropped_degenerate，语义同 STL 文件路径）；
-//   7. 负例：assets 空 / 名字非法 / 重名 / 坏色 / 盘号连续性（单件 ≥2 与
-//      1+3 跳号两形态，nodes plate）/ 坏 STL 字节（空、非 solid 头、无顶
-//      点）→ Parse / options 非对象 / 未知键（与 manifest settings 同表同
-//      文案）/ 未知单位；
-//   8. nodes 装配面（语义同 mesh_to_3mf）：组/transform/盘号/实例复用 +
-//      未引用 stl 独立上板 + 与文件版 stl_to_3mf 的等价 manifest 对拍；
-//   9. nodes property（语义同 mesh_to_3mf）：组 = 对象级、组内叶 = 零件级、
-//      顶层独立叶 = 对象级——报告回显 + model_settings <object>/<part> 块行 +
-//      文件版清单对拍 + 嵌套组告警 + 错误面。
-//   10. settings.space_info 溯源块（options 唯一非工艺特例键）：给定 →
-//       Metadata/space_info.json 条目位与内容（extendInfo 整块透传）；未设
-//       无条目；错误面（非对象/未知键/非串）。
-//     （p:UUID 掩码后条目级一致——seed 名不带 .stl，口径同 stl_e2e §15）+
-//      nodes 侧负例（空节点/索引越界/叶带名/组名撞名/重复顶层引用/负盘号）。
-// 用法：u1c_stl_tests，资产根默认取 exe/../..（= 仓库根）。
+// stl_to_3mf_buffer in-memory byte output parity (framework-free assert
+// style, same as mesh_buffer_test):
+//   1. single binary STL part: buffer is valid (ThreemfDoc::load opens it
+//      after writing to disk, key entries present) + report shape
+//      (output = "<memory>", no manifest key, models rows without
+//      binary/bytes — the in-memory mode contract; flat requests emit no
+//      assemblies key);
+//   2. ASCII STL with the same geometry: entry-level byte-identical to the
+//      binary version's output (both detection paths pass, identical weld
+//      results);
+//   3. determinism: the same request across calls yields identical entry
+//      bytes (p:UUID is derived from the request content);
+//   4. multiple parts on multiple plates (nodes top-level leaf plate,
+//      semantics same as manifest): objects[].plate, placement.plates
+//      details (plate 2 center = plate center + bed width x1.2),
+//      model_settings two <plate> blocks;
+//   5. default name/default color (empty → stl_<i+1> / #808080);
+//   6. degenerate triangle filtering count (dropped_degenerate, semantics
+//      same as the STL file path);
+//   7. negative cases: empty assets / illegal name / duplicate name / bad
+//      color / plate number contiguity (single part ≥2 and the 1+3 skip
+//      forms, nodes plate) / bad STL bytes (empty, non-solid header, no
+//      vertices) → Parse / options non-object / unknown key (same table,
+//      same message as manifest settings) / unknown unit;
+//   8. nodes assembly surface (semantics same as mesh_to_3mf): groups /
+//      transforms / plate numbers / instance reuse + unreferenced stl placed
+//      on its own plate + equivalence manifest check against the file
+//      version's stl_to_3mf;
+//   9. nodes property (semantics same as mesh_to_3mf): group = object level,
+//      in-group leaf = part level, top-level standalone leaf = object
+//      level — report echo + model_settings <object>/<part> block rows +
+//      file-version manifest check + nested group warning + error surface.
+//  10. settings.space_info provenance block (the only non-process
+//      special-case key in options): given → Metadata/space_info.json entry
+//      position and content (extendInfo passed through whole); unset → no
+//      entry; error surface (non-object / unknown key / non-string).
+//     (entry-level equality after p:UUID masking — the seed name carries no
+//      .stl, same caliber as stl_e2e §15) + nodes-side negative cases
+//      (empty node / index out of range / leaf carrying a name / group name
+//      collision / duplicate top-level reference / negative plate number).
+// Usage: u1c_stl_tests; the asset root defaults to exe/../.. (= repo root).
 #include <cstdio>
 #include <cstring>
 #include <filesystem>
@@ -67,8 +80,9 @@ bool has_dir(const std::string& p) {
 }
 
 std::string exe_asset_root() {
-  // 两跳探测：bin/.. 有 rules/ = standalone 仓根；否则 bin/../u1c-kernel
-  //（挂载方布局）；都落空返回第一跳，由 init 懒装载的错误文案兜底
+  // Two-hop probe: bin/.. with rules/ = standalone repo root; otherwise
+  // bin/../u1c-kernel (mounting-side layout); if neither hits, return the
+  // first hop — init's lazy-loading error message covers it
   std::string up = exe_dir() + "/..";
   if (has_dir(up + "/rules")) return up;
   if (has_dir(up + "/u1c-kernel/rules")) return up + "/u1c-kernel";
@@ -76,14 +90,17 @@ std::string exe_asset_root() {
 }
 
 std::string exe_presets_dir() {
-  // 预设快照消费方自备：挂载方布局在 bin/../presets/snapmaker；standalone
-  // 外借副本走缺省 <资产根>/presets/snapmaker，返回空即用缺省
+  // Preset snapshots are the consumer's responsibility: the mounting-side
+  // layout keeps them at bin/../presets/snapmaker; a standalone borrowed copy
+  // falls back to the default <asset root>/presets/snapmaker — return empty
+  // to use the default
   std::string p = exe_dir() + "/../presets/snapmaker";
   return has_dir(p) ? p : "";
 }
 
-// 轴对齐立方体的三角形面（与 mesh_buffer_test 的 push_box 同拓扑；本测试以
-// STL 面表达——每三角形 3 顶点独立写出，焊接后同为 8 顶点 12 三角形）
+// Axis-aligned cube triangle faces (same topology as mesh_buffer_test's
+// push_box; expressed here as STL facets — each triangle's 3 vertices are
+// written independently; welding yields the same 8 vertices 12 triangles)
 struct Tri {
   float v[3][3];
 };
@@ -108,8 +125,8 @@ std::vector<Tri> box_tris(float size, float ox, float oy, float oz) {
   return out;
 }
 
-// binary STL：80B 头（零填充）+ uint32 三角数 + 每三角形 50B（12B 法向零 +
-// 3×12B float 顶点 + 2B attr）
+// binary STL: 80B header (zero-filled) + uint32 triangle count + 50B per
+// triangle (12B zero normal + 3x12B float vertices + 2B attr)
 std::vector<uint8_t> make_binary_stl(const std::vector<Tri>& tris) {
   std::vector<uint8_t> b(84 + 50 * tris.size());
   uint32_t n = static_cast<uint32_t>(tris.size());
@@ -122,8 +139,9 @@ std::vector<uint8_t> make_binary_stl(const std::vector<Tri>& tris) {
   return b;
 }
 
-// ASCII STL：solid/facet normal/outer loop/vertex×3/endloop/endfacet（顶点
-// %.9g——float 可精确往返，与 binary 同几何焊接结果一致的前提）
+// ASCII STL: solid/facet normal/outer loop/vertex×3/endloop/endfacet
+// (vertices %.9g — float round-trips exactly, the precondition for the weld
+// result matching the binary version on the same geometry)
 std::vector<uint8_t> make_ascii_stl(const std::vector<Tri>& tris) {
   std::string s = "solid part\n";
   char line[128];
@@ -140,7 +158,8 @@ std::vector<uint8_t> make_ascii_stl(const std::vector<Tri>& tris) {
   return std::vector<uint8_t>(s.begin(), s.end());
 }
 
-// 两档案条目级相等（名字序 + 每条字节；整文件比较会被 zip 秒级时间戳干扰）
+// Entry-level archive equality (name order + per-entry bytes; a whole-file
+// comparison would be disturbed by zip's second-resolution timestamps)
 bool same_entries(const u1c::ThreemfDoc& a, const u1c::ThreemfDoc& b) {
   if (a.entries.size() != b.entries.size()) return false;
   for (size_t i = 0; i < a.entries.size(); ++i)
@@ -149,8 +168,9 @@ bool same_entries(const u1c::ThreemfDoc& a, const u1c::ThreemfDoc& b) {
   return true;
 }
 
-// p:UUID 属性值掩码（nodes 前端 seed 名不带 .stl，与等价 manifest 产物仅
-// p:UUID 属性值不同——对拍口径同 stl_e2e.py §15 的 mesh 对拍）
+// p:UUID attribute value masking (the nodes front end's seed name carries no
+// .stl; the equivalent manifest output differs only in the p:UUID attribute
+// value — same comparison caliber as the mesh check in stl_e2e.py §15)
 std::string mask_uuid(const std::string& s) {
   static const std::string key = "p:UUID=\"";
   std::string out;
@@ -170,7 +190,7 @@ std::string mask_uuid(const std::string& s) {
   return out;
 }
 
-// 同 same_entries，条目字节先过 p:UUID 掩码
+// Same as same_entries, entry bytes pass through p:UUID masking first
 bool same_entries_masked(const u1c::ThreemfDoc& a, const u1c::ThreemfDoc& b) {
   if (a.entries.size() != b.entries.size()) return false;
   for (size_t i = 0; i < a.entries.size(); ++i)
@@ -180,12 +200,12 @@ bool same_entries_masked(const u1c::ThreemfDoc& a, const u1c::ThreemfDoc& b) {
   return true;
 }
 
-// buffer 产物写盘后装载（条目比较/合法性检查都经 ThreemfDoc::load）
+// Buffer output written to disk then loaded (entry comparison/validity checks all go through ThreemfDoc::load)
 u1c::Result<u1c::ThreemfDoc> load_buffer(const std::string& path,
                                          const std::vector<uint8_t>& bytes) {
   if (!u1c::fsio::write_file(
           path, std::string_view(reinterpret_cast<const char*>(bytes.data()), bytes.size())))
-    return u1c::fail(u1c::ErrKind::Io, "buffer 写盘失败: " + path);
+    return u1c::fail(u1c::ErrKind::Io, "failed to write buffer: " + path);
   return u1c::ThreemfDoc::load(path);
 }
 
@@ -205,54 +225,54 @@ int main() {
   std::string tmp = (fs::temp_directory_path() / "u1c_stl_buffer_test").string();
   u1c::fsio::make_dirs(tmp);
 
-  // 1. 单件 binary STL
+  // 1. Single binary STL part
   u1c::Result<u1c::conv::ThreemfBuffer> b1 =
       u1c::conv::stl_to_3mf_buffer(one(make_binary_stl(tris)));
-  check(b1.has_value(), "单件 binary STL 转换成功",
+  check(b1.has_value(), "single-part binary STL converts",
         b1.has_value() ? "" : b1.error().message);
   if (!b1) {
     std::printf("\nFAILED: %d\n", g_failed + 1);
     return 2;
   }
   const u1c::Json& rep = b1.value().report;
-  check(rep.value("output", std::string()) == "<memory>", "报告 output = <memory>");
-  check(!rep.contains("manifest"), "报告无 manifest 键（内存模式）");
-  check(!rep.contains("assemblies"), "平铺请求不发 assemblies 键");
+  check(rep.value("output", std::string()) == "<memory>", "report output = <memory>");
+  check(!rep.contains("manifest"), "report has no manifest key (in-memory mode)");
+  check(!rep.contains("assemblies"), "flat request emits no assemblies key");
   {
     const u1c::Json& m0 = rep["models"][0];
     check(rep["models"].size() == 1 && m0.value("name", std::string()) == "box" &&
               m0.value("triangles", 0) == 12 && m0.value("vertices", 0) == 8 &&
               m0.value("dropped_degenerate", 1) == 0 && m0.value("instances", 0) == 1,
-          "models[0]：焊接后 8 顶点 12 三角形、单实例");
+          "models[0]: 8 vertices 12 triangles after welding, single instance");
     check(!m0.contains("binary") && !m0.contains("bytes"),
-          "models[0] 无 binary/bytes（内存模式）");
+          "models[0] has no binary/bytes (in-memory mode)");
   }
   check(rep["settings"].value("nozzle", std::string()) == "0.4" &&
             rep["settings"].value("filament_preset", std::string()) == "Generic PLA",
-        "settings 默认（nozzle 0.4 / Generic PLA）");
+        "settings defaults (nozzle 0.4 / Generic PLA)");
   u1c::Result<u1c::ThreemfDoc> doc1 = load_buffer(tmp + "/bin.3mf", b1.value().data);
-  check(doc1.has_value(), "buffer 写盘后 ThreemfDoc::load 可开",
+  check(doc1.has_value(), "buffer opens with ThreemfDoc::load after being written to disk",
         doc1.has_value() ? "" : doc1.error().message);
   if (doc1.has_value())
     check(doc1.value().has("3D/3dmodel.model") &&
               doc1.value().has("Metadata/project_settings.config") &&
               doc1.value().has("Metadata/model_settings.config") &&
               doc1.value().has("3D/Objects/box.model"),
-          "关键条目齐（主模型 + 两配置 + 对象文件）");
+          "key entries present (main model + two configs + object file)");
 
-  // 2. ASCII 同几何：条目级逐字节一致
+  // 2. ASCII same geometry: entry-level byte-identical
   {
     u1c::Result<u1c::conv::ThreemfBuffer> b2 =
         u1c::conv::stl_to_3mf_buffer(one(make_ascii_stl(tris)));
-    check(b2.has_value(), "ASCII STL 转换成功", b2.has_value() ? "" : b2.error().message);
+    check(b2.has_value(), "ASCII STL converts", b2.has_value() ? "" : b2.error().message);
     if (b2.has_value() && doc1.has_value()) {
       u1c::Result<u1c::ThreemfDoc> doc2 = load_buffer(tmp + "/ascii.3mf", b2.value().data);
       check(doc2.has_value() && same_entries(doc1.value(), doc2.value()),
-            "ASCII 与 binary 同几何产物条目级逐字节一致");
+            "ASCII and binary outputs on the same geometry are byte-identical per entry");
     }
   }
 
-  // 3. 确定性：同请求跨调用条目字节恒等
+  // 3. Determinism: the same request across calls yields identical entry bytes
   {
     u1c::Result<u1c::conv::ThreemfBuffer> again =
         u1c::conv::stl_to_3mf_buffer(one(make_binary_stl(tris)));
@@ -261,10 +281,10 @@ int main() {
       u1c::Result<u1c::ThreemfDoc> doc2 = load_buffer(tmp + "/bin_2.3mf", again.value().data);
       ok = doc2.has_value() && doc1.has_value() && same_entries(doc1.value(), doc2.value());
     }
-    check(ok, "同请求跨调用条目字节恒等");
+    check(ok, "same request across calls yields identical entry bytes");
   }
 
-  // 4. 多件多盘：b1 盘 1（未设）、b2 盘 2、b3 盘 1（nodes 顶层叶 plate）
+  // 4. Multiple parts on multiple plates: b1 plate 1 (unset), b2 plate 2, b3 plate 1 (nodes top-level leaf plate)
   {
     u1c::conv::StlRequest req;
     req.assets.push_back({make_binary_stl(box_tris(20, 0, 0, 0)), "b1", "#ff0000"});
@@ -277,7 +297,7 @@ int main() {
       req.nodes.push_back(leaf);
     }
     u1c::Result<u1c::conv::ThreemfBuffer> r = u1c::conv::stl_to_3mf_buffer(req);
-    check(r.has_value(), "多件多盘转换成功", r.has_value() ? "" : r.error().message);
+    check(r.has_value(), "multi-part multi-plate converts", r.has_value() ? "" : r.error().message);
     if (r.has_value()) {
       const u1c::Json& rp = r.value().report;
       auto plate_of = [&](const char* name) -> int {
@@ -287,10 +307,10 @@ int main() {
       };
       check(rp["objects"].size() == 3 && plate_of("b1") == 1 && plate_of("b2") == 2 &&
                 plate_of("b3") == 1,
-            "objects[].plate：b1→1、b2→2、b3→1");
+            "objects[].plate: b1→1, b2→2, b3→1");
       const u1c::Json& plates = rp["placement"]["plates"];
       check(plates.size() == 2 && plates[1]["center"] == u1c::Json::array({459.5, 136.0}),
-            "placement.plates 盘 2 中心 = 板心 + 床宽×1.2");
+            "placement.plates plate 2 center = plate center + bed width x1.2");
       u1c::Result<u1c::ThreemfDoc> doc = load_buffer(tmp + "/plates.3mf", r.value().data);
       if (doc.has_value()) {
         const std::string* ms = nullptr;
@@ -304,12 +324,12 @@ int main() {
             pos += 10;
           }
         }
-        check(ms && nplates == 2, "model_settings 两 <plate> 块（plater_id 1/2）");
+        check(ms && nplates == 2, "model_settings two <plate> blocks (plater_id 1/2)");
       }
     }
   }
 
-  // 5. 默认名/默认色
+  // 5. Default name/default color
   {
     u1c::conv::StlRequest req;
     req.assets.push_back({make_binary_stl(tris), "", ""});
@@ -317,29 +337,29 @@ int main() {
     check(r.has_value() && r.value().report["models"][0].value("name", std::string()) ==
                                 "stl_1" &&
               r.value().report["models"][0].value("object_name", std::string()) == "stl_1",
-          "空名默认 stl_1（name/object_name）",
+          "empty name defaults to stl_1 (name/object_name)",
           r.has_value() ? "" : r.error().message);
     check(r.has_value() && r.value().report["filament_slots"][0].value("color",
                                                                        std::string()) ==
                                 "#808080",
-          "空色默认 #808080（filament_slots）",
+          "empty color defaults to #808080 (filament_slots)",
           r.has_value() ? "" : r.error().message);
   }
 
-  // 6. 退化三角形：一个三顶点重合的三角形 → 丢弃计数
+  // 6. Degenerate triangle: one triangle with coincident vertices → dropped count
   {
     std::vector<Tri> t = box_tris(20, 0, 0, 0);
-    t.push_back(Tri{});  // 三顶点全 (0,0,0) —— 退化
+    t.push_back(Tri{});  // all three vertices (0,0,0) — degenerate
     u1c::Result<u1c::conv::ThreemfBuffer> r =
         u1c::conv::stl_to_3mf_buffer(one(make_binary_stl(t)));
     check(r.has_value() &&
               r.value().report["models"][0].value("dropped_degenerate", 0) == 1 &&
               r.value().report["models"][0].value("triangles", 0) == 12,
-          "退化三角形过滤计数（kept 12 / dropped 1）",
+          "degenerate triangle filtering count (kept 12 / dropped 1)",
           r.has_value() ? "" : r.error().message);
   }
 
-  // 7. 负例
+  // 7. Negative cases
   auto expect_err = [&](const u1c::conv::StlRequest& req, u1c::ErrKind kind,
                         const char* needle, const char* what) {
     u1c::Result<u1c::conv::ThreemfBuffer> e = u1c::conv::stl_to_3mf_buffer(req);
@@ -348,26 +368,26 @@ int main() {
           what, e.has_value() ? "" : e.error().message);
   };
   {
-    u1c::conv::StlRequest req;  // assets 空
-    expect_err(req, u1c::ErrKind::InvalidArgument, "assets: 必须是非空数组",
-               "负例：assets 空报错");
+    u1c::conv::StlRequest req;  // empty assets
+    expect_err(req, u1c::ErrKind::InvalidArgument, "assets: must be a non-empty array",
+               "negative: empty assets errors");
   }
   {
     u1c::conv::StlRequest req = one(make_binary_stl(tris));
     req.assets[0].name = "a/b";
-    expect_err(req, u1c::ErrKind::InvalidArgument, "含非法字符",
-               "负例：名字含路径分隔符报错");
+    expect_err(req, u1c::ErrKind::InvalidArgument, "illegal characters",
+               "negative: name with a path separator errors");
   }
   {
     u1c::conv::StlRequest req = one(make_binary_stl(tris));
     req.assets.push_back({make_binary_stl(tris), "box", "#00ff00"});
-    expect_err(req, u1c::ErrKind::InvalidArgument, "模型名重复", "负例：名字重复报错");
+    expect_err(req, u1c::ErrKind::InvalidArgument, "duplicate model name", "negative: duplicate name errors");
   }
   {
     u1c::conv::StlRequest req = one(make_binary_stl(tris));
     req.assets[0].color = "#12345";
-    expect_err(req, u1c::ErrKind::InvalidArgument, "颜色必须形如 #RRGGBB",
-               "负例：坏色报错");
+    expect_err(req, u1c::ErrKind::InvalidArgument, "color must look like #RRGGBB",
+               "negative: bad color errors");
   }
   {
     u1c::conv::StlRequest req = one(make_binary_stl(tris));
@@ -375,8 +395,8 @@ int main() {
     leaf.resource = 0;
     leaf.plate = u1c::conv::PlateId{2};
     req.nodes.push_back(leaf);
-    expect_err(req, u1c::ErrKind::InvalidArgument, "盘号必须从 1 连续",
-               "负例：单件盘号 2 报错（缺盘 1）");
+    expect_err(req, u1c::ErrKind::InvalidArgument, "plate numbers must be contiguous starting from 1",
+               "negative: single part with plate 2 errors (plate 1 missing)");
   }
   {
     u1c::conv::StlRequest req;
@@ -388,42 +408,42 @@ int main() {
       leaf.plate = u1c::conv::PlateId{i == 0 ? 1u : 3u};
       req.nodes.push_back(leaf);
     }
-    expect_err(req, u1c::ErrKind::InvalidArgument, "盘号必须从 1 连续",
-               "负例：盘号跳号（1+3）报错");
+    expect_err(req, u1c::ErrKind::InvalidArgument, "plate numbers must be contiguous starting from 1",
+               "negative: plate number skip (1+3) errors");
   }
   {
     u1c::conv::StlRequest req = one(std::vector<uint8_t>{});
-    expect_err(req, u1c::ErrKind::Parse, "无法识别的 STL 格式", "负例：空字节报错");
+    expect_err(req, u1c::ErrKind::Parse, "unrecognized STL format", "negative: empty bytes errors");
   }
   {
-    std::string s = "garbage";  // 无 solid 前缀、不满足 binary 尺寸公式
+    std::string s = "garbage";  // no solid prefix, does not satisfy the binary size formula
     u1c::conv::StlRequest req = one(std::vector<uint8_t>(s.begin(), s.end()));
-    expect_err(req, u1c::ErrKind::Parse, "无法识别的 STL 格式", "负例：非 solid 头报错");
+    expect_err(req, u1c::ErrKind::Parse, "unrecognized STL format", "negative: non-solid header errors");
   }
   {
-    std::string s = "solid part\nendsolid part\n";  // ASCII 无顶点
+    std::string s = "solid part\nendsolid part\n";  // ASCII with no vertices
     u1c::conv::StlRequest req = one(std::vector<uint8_t>(s.begin(), s.end()));
-    expect_err(req, u1c::ErrKind::Parse, "无有效三角形", "负例：ASCII 无顶点报错");
+    expect_err(req, u1c::ErrKind::Parse, "no valid triangles", "negative: ASCII with no vertices errors");
   }
   {
     u1c::conv::StlRequest req = one(make_binary_stl(tris));
     req.options = u1c::Json::array({"x"});
-    expect_err(req, u1c::ErrKind::InvalidArgument, "options: 必须是对象",
-               "负例：options 非对象报错");
+    expect_err(req, u1c::ErrKind::InvalidArgument, "options: must be an object",
+               "negative: options non-object errors");
   }
   {
     u1c::conv::StlRequest req = one(make_binary_stl(tris));
     req.options = u1c::Json{{"threads", "8"}};
-    expect_err(req, u1c::ErrKind::InvalidArgument, "未知字段 threads",
-               "负例：options 未知键报错（与 manifest settings 同表同文案）");
+    expect_err(req, u1c::ErrKind::InvalidArgument, "unknown field threads",
+               "negative: options unknown key errors (same table, same message as manifest settings)");
   }
   {
     u1c::conv::StlRequest req = one(make_binary_stl(tris));
     req.unit = "furlong";
-    expect_err(req, u1c::ErrKind::InvalidArgument, "未知单位", "负例：未知单位报错");
+    expect_err(req, u1c::ErrKind::InvalidArgument, "unknown unit", "negative: unknown unit errors");
   }
 
-  // 8. nodes 装配面（语义同 mesh_to_3mf）：组/transform/盘号/实例复用 + 对拍
+  // 8. nodes assembly surface (semantics same as mesh_to_3mf): groups / transforms / plate numbers / instance reuse + comparison
   {
     std::vector<uint8_t> body_b = make_binary_stl(box_tris(20, 0, 0, 0));
     std::vector<uint8_t> axle_b = make_binary_stl(box_tris(6, 0, 0, 0));
@@ -433,8 +453,8 @@ int main() {
       req.options = u1c::Json{{"nozzle", "0.6"}};
       req.assets.push_back({body_b, "body", "#ff0000"});
       req.assets.push_back({axle_b, "axle", "#00ff00"});
-      req.assets.push_back({bolt_b, "bolt", "#0000ff"});  // 不在树上 → 独立模型
-      u1c::conv::SceneNode gear;  // 根组（盘 2）：body×2（其一平移）+ axle
+      req.assets.push_back({bolt_b, "bolt", "#0000ff"});  // not on the tree → standalone model
+      u1c::conv::SceneNode gear;  // root group (plate 2): body×2 (one translated) + axle
       gear.name = "gear";
       gear.plate = u1c::conv::PlateId{2};
       u1c::conv::SceneNode c1;
@@ -452,9 +472,9 @@ int main() {
     };
 
     u1c::Result<u1c::conv::ThreemfBuffer> nb = u1c::conv::stl_to_3mf_buffer(nreq());
-    check(nb.has_value(), "8 nodes 形态转换成功", nb.has_value() ? "" : nb.error().message);
+    check(nb.has_value(), "8 nodes form converts", nb.has_value() ? "" : nb.error().message);
     if (nb.has_value()) {
-      // 文件版对照组：等价 v2 清单（同树形；bolt 不引用 → 顶层独立）
+      // File-version control group: an equivalent v2 manifest (same tree shape; bolt unreferenced → top-level standalone)
       u1c::Json mf = u1c::Json{
           {"version", "2.0"},
           {"settings", u1c::Json{{"nozzle", "0.6"}}},
@@ -485,21 +505,21 @@ int main() {
       u1c::fsio::write_file(dir + "/manifest.json", mf.dump());
       std::string fout = dir + "/out.3mf";
       u1c::Result<u1c::Json> fr = u1c::conv::stl_to_3mf(dir + "/manifest.json", fout);
-      check(fr.has_value(), "8 文件版对照组成功", fr.has_value() ? "" : fr.error().message);
+      check(fr.has_value(), "8 file-version control group succeeds", fr.has_value() ? "" : fr.error().message);
       if (fr.has_value()) {
         u1c::Result<u1c::ThreemfDoc> fd = u1c::ThreemfDoc::load(fout);
         u1c::Result<u1c::ThreemfDoc> bd =
             load_buffer(tmp + "/nodes_from_buffer.3mf", nb.value().data);
         check(fd.has_value() && bd.has_value() && same_entries_masked(fd.value(), bd.value()),
-              "8 nodes 形态与文件版 p:UUID 掩码后条目级一致");
+              "8 nodes form matches the file version entry-level after p:UUID masking");
       }
       const u1c::Json& rp = nb.value().report;
       check(rp.value("output", std::string()) == "<memory>" && !rp.contains("manifest"),
-            "8 报告内存模式形态（output = <memory>、无 manifest 键）");
+            "8 report in-memory mode shape (output = <memory>, no manifest key)");
       check(rp["assemblies"].size() == 1 && rp["assemblies"][0] == "gear",
-            "8 报告 assemblies = [gear]");
+            "8 report assemblies = [gear]");
       check(rp["settings"].value("nozzle", std::string()) == "0.6",
-            "8 settings 走 options（nozzle 0.6）");
+            "8 settings comes from options (nozzle 0.6)");
       const u1c::Json* gear = nullptr;
       const u1c::Json* bolt = nullptr;
       for (const auto& o : rp["objects"]) {
@@ -508,74 +528,76 @@ int main() {
       }
       check(gear && gear->value("kind", std::string()) == "assembly" &&
                 gear->at("parts").size() == 3 && gear->value("plate", 0) == 2,
-            "8 objects 含 gear 容器（3 part、盘 2）");
+            "8 objects contains the gear container (3 parts, plate 2)");
       check(bolt && bolt->value("kind", std::string()) == "model" &&
                 bolt->value("plate", 0) == 1,
-            "8 objects 含 bolt 独立对象（盘 1）");
-      check(rp["placement"]["plates"].size() == 2, "8 placement.plates 两盘");
+            "8 objects contains bolt as a standalone object (plate 1)");
+      check(rp["placement"]["plates"].size() == 2, "8 placement.plates two plates");
       auto inst = [&](const char* n) -> int {
         for (const auto& r0 : rp["models"])
           if (r0.value("name", std::string()) == n) return r0.value("instances", 0);
         return -1;
       };
-      check(inst("body") == 2 && inst("axle") == 1, "8 body 双实例 / axle 单实例");
-      bool parent_warn = false;  // nozzle 0.6 的机型链回退告警属预期，只查 parent 面
+      check(inst("body") == 2 && inst("axle") == 1, "8 body two instances / axle one instance");
+      bool parent_warn = false;  // the machine-chain fallback warning for nozzle 0.6 is expected; only check the parent face
       for (const auto& w : rp["warnings"])
-        if (w.get_ref<const std::string&>().find("以 children 为准") != std::string::npos)
+        if (w.get_ref<const std::string&>().find("children take precedence") != std::string::npos)
           parent_warn = true;
-      check(!parent_warn, "8 无 parent 一致性告警（合成侧已回填）");
+      check(!parent_warn, "8 no parent-consistency warning (the synthesis side backfills)");
     }
     {
       u1c::conv::StlRequest req = nreq();
-      u1c::conv::SceneNode empty;  // 既无 resource 也无 children
+      u1c::conv::SceneNode empty;  // neither resource nor children
       req.nodes[0].children.push_back(empty);
       expect_err(req, u1c::ErrKind::InvalidArgument,
-                 "节点必须引用 resource 或包含 children", "8 负例：空节点报错");
+                 "node must reference resource or contain children", "8 negative: empty node errors");
     }
     {
       u1c::conv::StlRequest req = nreq();
-      req.nodes[0].children[1].resource = 3;  // 越界（assets 数 3）
-      expect_err(req, u1c::ErrKind::InvalidArgument, "索引越界",
-                 "8 负例：resource 下标越界报错");
+      req.nodes[0].children[1].resource = 3;  // out of range (assets count 3)
+      expect_err(req, u1c::ErrKind::InvalidArgument, "index out of range",
+                 "8 negative: resource index out of range errors");
     }
     {
       u1c::conv::StlRequest req = nreq();
-      u1c::conv::SceneNode leaf;  // 顶层叶带 name
+      u1c::conv::SceneNode leaf;  // top-level leaf carrying a name
       leaf.resource = 2;
       leaf.name = "renamed";
       req.nodes.push_back(leaf);
-      expect_err(req, u1c::ErrKind::InvalidArgument, "叶节点不带 name",
-                 "8 负例：叶节点带 name 报错");
+      expect_err(req, u1c::ErrKind::InvalidArgument, "leaf nodes do not carry a name",
+                 "8 negative: leaf node carrying a name errors");
     }
     {
       u1c::conv::StlRequest req = nreq();
-      req.nodes[0].name = "body";  // 组名撞 asset 名
-      expect_err(req, u1c::ErrKind::InvalidArgument, "assets: 模型名重复: body",
-                 "8 负例：组名与 asset 名重复报错");
+      req.nodes[0].name = "body";  // group name collides with an asset name
+      expect_err(req, u1c::ErrKind::InvalidArgument, "assets: duplicate model name: body",
+                 "8 negative: group name duplicating an asset name errors");
     }
     {
       u1c::conv::StlRequest req = nreq();
-      u1c::conv::SceneNode top1, top2;  // 同一 asset 两个顶层叶
+      u1c::conv::SceneNode top1, top2;  // two top-level leaves of the same asset
       top1.resource = 0;
       top2.resource = 0;
       req.nodes.push_back(top1);
       req.nodes.push_back(top2);
-      expect_err(req, u1c::ErrKind::InvalidArgument, "被多个顶层节点引用",
-                 "8 负例：顶层重复引用报错");
+      expect_err(req, u1c::ErrKind::InvalidArgument, "referenced by multiple top-level nodes",
+                 "8 negative: duplicate top-level reference errors");
     }
     {
       u1c::conv::StlRequest req = nreq();
-      // 盘号超 int 域（uint32_t 回绕为负 → 同一报错面拦下）
+      // plate number beyond int range (uint32_t wraps to negative → caught by the same error face)
       req.nodes[0].children[0].plate = u1c::conv::PlateId{4294967295u};
-      expect_err(req, u1c::ErrKind::InvalidArgument, "必须 ≥1 的整数",
-                 "8 负例：节点盘号超域报错");
+      expect_err(req, u1c::ErrKind::InvalidArgument, "must be an integer >=1",
+                 "8 negative: node plate number out of range errors");
     }
   }
 
-  // 9. nodes property（语义同 mesh_to_3mf）：组 = 对象级、组内叶 = 零件级
-  //    （同 asset 多边各自属性）、顶层独立叶 = 对象级——报告回显 +
-  //    model_settings <object>/<part> 块行 + 文件版 v2 清单对拍 + 嵌套组告警 +
-  //    错误面（表级校验同 mesh/清单面）
+  // 9. nodes property (semantics same as mesh_to_3mf): group = object level,
+  //    in-group leaf = part level (multiple instances of the same asset carry
+  //    their own properties), top-level standalone leaf = object level —
+  //    report echo + model_settings <object>/<part> block rows + file-version
+  //    v2 manifest check + nested group warning + error surface
+  //    (table-level validation same as the mesh/manifest face)
   {
     std::vector<uint8_t> body_b = make_binary_stl(box_tris(20, 0, 0, 0));
     std::vector<uint8_t> axle_b = make_binary_stl(box_tris(6, 0, 0, 0));
@@ -584,10 +606,10 @@ int main() {
       u1c::conv::StlRequest req;
       req.assets.push_back({body_b, "body", "#ff0000"});
       req.assets.push_back({axle_b, "axle", "#00ff00"});
-      req.assets.push_back({bolt_b, "bolt", "#0000ff"});  // 顶层独立叶 = 对象级
-      u1c::conv::SceneNode gear;  // 根组：body×2（其一零件级属性）+ axle
+      req.assets.push_back({bolt_b, "bolt", "#0000ff"});  // top-level standalone leaf = object level
+      u1c::conv::SceneNode gear;  // root group: body×2 (one with part-level property) + axle
       gear.name = "gear";
-      gear.property = u1c::Json{{"sparse_infill_density", "15%"}};  // 对象级
+      gear.property = u1c::Json{{"sparse_infill_density", "15%"}};  // object level
       u1c::conv::SceneNode c1;
       c1.resource = 0;
       c1.property = u1c::Json{{"sparse_infill_pattern", "gyroid"}};
@@ -607,9 +629,9 @@ int main() {
       return req;
     };
     u1c::Result<u1c::conv::ThreemfBuffer> pb = u1c::conv::stl_to_3mf_buffer(preq());
-    check(pb.has_value(), "9 property 请求转换成功", pb.has_value() ? "" : pb.error().message);
+    check(pb.has_value(), "9 property request converts", pb.has_value() ? "" : pb.error().message);
     if (pb.has_value()) {
-      // 文件版对照组：等价 v2 清单（nodes 同树带 property）
+      // File-version control group: an equivalent v2 manifest (same tree with property)
       u1c::Json mf = u1c::Json{
           {"version", "2.0"},
           {"assets",
@@ -641,12 +663,12 @@ int main() {
       wstl("bolt.stl", bolt_b);
       u1c::fsio::write_file(dir + "/manifest.json", mf.dump());
       u1c::Result<u1c::Json> fr = u1c::conv::stl_to_3mf(dir + "/manifest.json", dir + "/out.3mf");
-      check(fr.has_value(), "9 文件版对照组成功", fr.has_value() ? "" : fr.error().message);
+      check(fr.has_value(), "9 file-version control group succeeds", fr.has_value() ? "" : fr.error().message);
       if (fr.has_value()) {
         u1c::Result<u1c::ThreemfDoc> fd = u1c::ThreemfDoc::load(dir + "/out.3mf");
         u1c::Result<u1c::ThreemfDoc> bd = load_buffer(tmp + "/prop_from_buffer.3mf", pb.value().data);
         check(fd.has_value() && bd.has_value() && same_entries_masked(fd.value(), bd.value()),
-              "9 nodes property 与文件版清单 p:UUID 掩码后条目级一致");
+              "9 nodes property matches the file-version manifest entry-level after p:UUID masking");
       }
       const u1c::Json& rp = pb.value().report;
       const u1c::Json* gear = nullptr;
@@ -656,35 +678,36 @@ int main() {
         if (o.value("name", std::string()) == "bolt") bolt = &o;
       }
       check(gear && gear->at("property") == u1c::Json{{"sparse_infill_density", "15%"}},
-            "9 报告 objects[].property：组对象级回显");
+            "9 report objects[].property: group object-level echo");
       check(bolt && bolt->at("property") == u1c::Json{{"wall_loops", "3"}},
-            "9 报告 objects[].property：顶层独立叶对象级回显");
+            "9 report objects[].property: top-level standalone leaf object-level echo");
       check(gear && gear->at("parts").size() == 3 &&
                 gear->at("parts")[0].value("property", u1c::Json()) ==
                     u1c::Json{{"sparse_infill_pattern", "gyroid"}} &&
                 !gear->at("parts")[1].contains("property") &&
                 gear->at("parts")[2].value("property", u1c::Json()) ==
                     u1c::Json{{"wall_loops", "4"}},
-            "9 报告 parts[].property：多实例边各自属性、无属性不发键");
+            "9 report parts[].property: per-instance properties on multi-instance edges, no key emitted when absent");
       u1c::Result<u1c::ThreemfDoc> doc = load_buffer(tmp + "/prop_stl.3mf", pb.value().data);
-      check(doc.has_value(), "9 property 产物可装载", doc.has_value() ? "" : doc.error().message);
+      check(doc.has_value(), "9 property output loads", doc.has_value() ? "" : doc.error().message);
       if (doc.has_value()) {
         const std::string* ms = doc.value().get_text(u1c::MODEL_SETTINGS);
-        // 行首缩进即块位（\n 锚定）：<object> 块内行 4 空格、<part> 块内行 6 空格
+        // Leading indent marks the block position (\n-anchored): rows inside
+        // <object> blocks are 4 spaces, inside <part> blocks 6 spaces
         check(ms && ms->find("\n    <metadata key=\"sparse_infill_density\" value=\"15%\"/>\n"
                             "    <part ") != std::string::npos &&
                   ms->find("\n    <metadata key=\"wall_loops\" value=\"3\"/>\n"
                            "    <part ") != std::string::npos,
-              "9 对象级行落 <object> 块（4 空格缩进，<part> 前）");
+              "9 object-level rows land in the <object> block (4-space indent, before <part>)");
         check(ms && ms->find("\n      <metadata key=\"sparse_infill_pattern\" value=\"gyroid\"/>\n"
                             "      <mesh_stat") != std::string::npos &&
                   ms->find("\n      <metadata key=\"wall_loops\" value=\"4\"/>\n"
                            "      <mesh_stat") != std::string::npos,
-              "9 零件级行落 <part> 块（6 空格缩进，mesh_stat 前）");
+              "9 part-level rows land in the <part> block (6-space indent, before mesh_stat)");
       }
     }
     {
-      // 嵌套组 property：告警「不生效」；根组对象级照常生效
+      // Nested group property: "no effect" warning; the root group's object level still takes effect
       u1c::conv::StlRequest req;
       req.assets.push_back({body_b, "body", "#ff0000"});
       u1c::conv::SceneNode root;
@@ -699,56 +722,57 @@ int main() {
       root.children.push_back(inner);
       req.nodes.push_back(root);
       u1c::Result<u1c::conv::ThreemfBuffer> nb = u1c::conv::stl_to_3mf_buffer(req);
-      check(nb.has_value(), "9 嵌套组 property 请求成功", nb.has_value() ? "" : nb.error().message);
+      check(nb.has_value(), "9 nested group property request succeeds", nb.has_value() ? "" : nb.error().message);
       if (nb.has_value()) {
         const u1c::Json& rp = nb.value().report;
         bool warned = false;
         for (const auto& w : rp["warnings"])
           if (w.get_ref<const std::string&>().find(
-                  "(inner) 是嵌套装配，property 不生效") != std::string::npos)
+                  "(inner) is a nested assembly; property has no effect") != std::string::npos)
             warned = true;
-        check(warned, "9 嵌套组 property 告警「不生效」");
+        check(warned, "9 nested group property \"no effect\" warning");
         check(rp["objects"][0].value("property", u1c::Json()) ==
                   u1c::Json{{"wall_loops", "2"}},
-              "9 嵌套场景根组对象级照常回显");
+              "9 nested scenario root group object level still echoed");
       }
     }
     {
       u1c::conv::StlRequest req = preq();
       req.nodes[0].property = u1c::Json{{"extruder", "2"}};
-      expect_err(req, u1c::ErrKind::InvalidArgument, "extruder 由模型颜色派生",
-                 "9 负例：extruder 保留键拒收");
+      expect_err(req, u1c::ErrKind::InvalidArgument, "extruder is derived from model colors",
+                 "9 negative: reserved extruder key rejected");
     }
     {
       u1c::conv::StlRequest req = preq();
       req.nodes[0].children[1].property = u1c::Json{{"threads", "8"}};
       expect_err(req, u1c::ErrKind::InvalidArgument,
-                 "nodes[0].children[1].property.threads: 未知字段 threads",
-                 "9 负例：未知键报错（组内叶路径锚点）");
+                 "nodes[0].children[1].property.threads: unknown field threads",
+                 "9 negative: unknown key errors (in-group leaf path anchor)");
     }
     {
       u1c::conv::StlRequest req = preq();
       req.nodes[0].property = u1c::Json{{"wall_loops", 3}};
       expect_err(req, u1c::ErrKind::InvalidArgument,
-                 "必须是字符串（内核只检不归一，须传落盘形态）",
-                 "9 负例：数字值报错（只检不归一）");
+                 "must be a string (the kernel validates without normalizing; pass the on-disk form)",
+                 "9 negative: numeric value errors (validate only, no normalization)");
     }
   }
 
-  // 10. settings.space_info 溯源块（options 唯一非工艺特例键）：给定 →
-  //     Metadata/space_info.json 条目位与内容（extendInfo 整块透传）；未设
-  //     无条目；错误面（非对象/未知键/非串）。
+  // 10. settings.space_info provenance block (the only non-process
+  //     special-case key in options): given → Metadata/space_info.json entry
+  //     position and content (extendInfo passed through whole); unset → no
+  //     entry; error surface (non-object / unknown key / non-string).
   {
     u1c::Json si = u1c::Json{{"project_id", "1989982"},
                              {"export_id", "9891238"},
-                             {"extendInfo", u1c::Json{{"user", "林志强"}}}};
+                             {"extendInfo", u1c::Json{{"user", "José Müller"}}}};
     u1c::conv::StlRequest req = one(make_binary_stl(tris));
     req.options = u1c::Json{{"space_info", si}};
     u1c::Result<u1c::conv::ThreemfBuffer> r = u1c::conv::stl_to_3mf_buffer(req);
-    check(r.has_value(), "10 space_info 转换成功", r.has_value() ? "" : r.error().message);
+    check(r.has_value(), "10 space_info converts", r.has_value() ? "" : r.error().message);
     if (r.has_value()) {
       u1c::Result<u1c::ThreemfDoc> doc = load_buffer(tmp + "/space.3mf", r.value().data);
-      check(doc.has_value(), "10 产物装载成功", doc.has_value() ? "" : doc.error().message);
+      check(doc.has_value(), "10 output loads", doc.has_value() ? "" : doc.error().message);
       if (doc.has_value()) {
         size_t pos = doc.value().entries.size();
         for (size_t i = 0; i < doc.value().entries.size(); ++i)
@@ -756,32 +780,32 @@ int main() {
         check(pos + 1 < doc.value().entries.size() &&
                   doc.value().entries[pos - 1].first == "Metadata/model_settings.config" &&
                   doc.value().entries[pos + 1].first == "_rels/.rels",
-              "10 条目位 = model_settings 之后、_rels/.rels 之前");
+              "10 entry position = after model_settings, before _rels/.rels");
         u1c::Result<u1c::Json> got = doc.value().get_json("Metadata/space_info.json");
-        check(got.has_value() && got.value() == si, "10 内容整块透传（extendInfo 中文）",
+        check(got.has_value() && got.value() == si, "10 content passed through whole (extendInfo)",
               got.has_value() ? "" : got.error().message);
       }
     }
     if (doc1.has_value())
-      check(!doc1.value().has("Metadata/space_info.json"), "10 未设 → 无条目（§1 产物）");
+      check(!doc1.value().has("Metadata/space_info.json"), "10 unset → no entry (§1 output)");
     {
       u1c::conv::StlRequest e = one(make_binary_stl(tris));
       e.options = u1c::Json{{"space_info", "x"}};
       expect_err(e, u1c::ErrKind::InvalidArgument,
-                 "settings.space_info: 必须是对象", "10 负例：非对象报错");
+                 "settings.space_info: must be an object", "10 negative: non-object errors");
     }
     {
       u1c::conv::StlRequest e = one(make_binary_stl(tris));
       e.options = u1c::Json{{"space_info", u1c::Json{{"project", 1}}}};
       expect_err(e, u1c::ErrKind::InvalidArgument,
-                 "settings.space_info: 未知字段 project", "10 负例：未知键报错");
+                 "settings.space_info: unknown field project", "10 negative: unknown key errors");
     }
     {
       u1c::conv::StlRequest e = one(make_binary_stl(tris));
       e.options = u1c::Json{{"space_info", u1c::Json{{"project_id", 7}}}};
       expect_err(e, u1c::ErrKind::InvalidArgument,
-                 "settings.space_info.project_id: 必须是字符串",
-                 "10 负例：project_id 非串报错");
+                 "settings.space_info.project_id: must be a string",
+                 "10 negative: non-string project_id errors");
     }
   }
 
@@ -789,6 +813,6 @@ int main() {
     std::printf("\nFAILED: %d\n", g_failed);
     return 2;
   }
-  std::printf("\n全部通过\n");
+  std::printf("\nall passed\n");
   return 0;
 }

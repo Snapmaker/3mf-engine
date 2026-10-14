@@ -1,6 +1,8 @@
-// 公开接口实现（会话模型：open_project 返回 sid，其余带 sid，close 释放）。
-// 业务失败（校验/解析/容器/会话）→ err（文案即数据）；入口统一经 guarded()
-// 漏斗，残余异常（Init 懒装载/三方逃逸）也兜成 Result 值。
+// Public API implementation (session model: open_project returns a sid, the
+// rest take a sid, close releases it). Business failures (validation/parsing/
+// container/session) → err (message is data); every entry goes through the
+// guarded() funnel, and residual exceptions (Init lazy loading / third-party
+// escapes) also land as Result values.
 #include "u1c/engine.hpp"
 
 #include <map>
@@ -33,12 +35,12 @@ namespace {
 const char* const kCategories[] = {"PLA",  "PETG",   "ABS", "ASA", "TPU",
                                    "PA",   "PC",     "PVA", "Support"};
 
-// 无效会话统一首查文案（原 SessionTable::get 的 throw 文案迁此）
+// Unified invalid-session probe message (moved from SessionTable::get's throw text)
 Fail bad_session(int sid) {
   return fail(ErrKind::Session, "invalid session: " + std::to_string(sid));
 }
 
-using fmt::jget;  // 原本地副本收敛至 util
+using fmt::jget;  // former local copy, now consolidated into util
 
 bool truthy(const Json& v) {
   if (v.is_null()) return false;
@@ -48,18 +50,18 @@ bool truthy(const Json& v) {
   return !v.empty();
 }
 
-// 机型信息块（open_project 与 get_machine_options 共用）
+// Machine info block (shared by open_project and get_machine_options)
 Json machine_block(const ConversionContext& ctx) {
   const mpres::MachinePreset* machine = mpres::lookup(ctx.machine_id);
   Json j = Json::object();
-  j["source_printer"] = ctx.source_printer.empty() ? "(未标注)" : ctx.source_printer;
+  j["source_printer"] = ctx.source_printer.empty() ? "(unlabeled)" : ctx.source_printer;
   j["detected_nozzle"] = ctx.detected_nozzle;
   j["selected"] = ctx.machine_id;
   j["manual"] = ctx.machine_manual;
   j["default_print_profile"] = machine ? machine->default_print_profile : "";
   Json variants = Json::array();
   for (const auto& n : mpres::variant_nozzles()) {
-    const mpres::MachinePreset& v = mpres::variant_for_nozzle(n);  // 精确命中，无告警
+    const mpres::MachinePreset& v = mpres::variant_for_nozzle(n);  // exact hit, no warning
     Json e = Json::object();
     e["id"] = v.id;
     e["nozzle"] = n;
@@ -70,7 +72,8 @@ Json machine_block(const ConversionContext& ctx) {
   return j;
 }
 
-// 计划槽位：当前预设（改选优先，否则细分精配/大类默认）+ 全厂商下拉备选
+// Plan slot: current preset (manual re-selection wins, else subtype refine /
+// category default) + full-vendor dropdown alternatives
 Result<Json> plan_slot(const ConversionContext& ctx, const fil::FilamentPlan& plan, int i) {
   const fil::SourceSlot& s = plan.slots[static_cast<size_t>(i)];
   std::string cur;
@@ -91,7 +94,7 @@ Result<Json> plan_slot(const ConversionContext& ctx, const fil::FilamentPlan& pl
       has = true;
       break;
     }
-  if (!has) {  // 细分精配/机型兜底的预设不在大类清单时（如 PA-CF）也要可选可回切
+  if (!has) {  // subtype-refined / machine-fallback presets absent from the category list (e.g. PA-CF) must stay selectable and revertible
     Json prep = Json::array();
     prep.push_back(cur);
     for (const auto& e : options) prep.push_back(e);
@@ -113,7 +116,7 @@ Result<Json> plan_slot(const ConversionContext& ctx, const fil::FilamentPlan& pl
 
 }  // namespace
 
-// u1c::init 在 assets.cpp（资产面；与裁剪构建兼容）
+// u1c::init lives in assets.cpp (asset surface; compatible with trimmed builds)
 
 Result<Json> open_project(const std::string& path, const std::string& template_path,
                           const std::string& rules_path) {
@@ -123,7 +126,7 @@ Result<Json> open_project(const std::string& path, const std::string& template_p
     Result<Rules> rules = load_rules(rules_path);
     if (!rules) return fail(rules.error());
     ctx->rules = std::move(rules.value());
-    Result<void> opened = pipe::open_source(*ctx);  // 容器/配置读取、耗材槽识别
+    Result<void> opened = pipe::open_source(*ctx);  // container/config reading, filament slot detection
     if (!opened) return fail(opened.error());
     auto tmpl_r = tgen::load_template(
         template_path.empty() ? std::nullopt : std::optional<std::string>(template_path));
@@ -134,7 +137,7 @@ Result<Json> open_project(const std::string& path, const std::string& template_p
     ctx->template_cfg = std::move(tmpl.cfg);
     ctx->template_m = tmpl.m;
     const int sid = sessions().add(std::move(ctx));
-    auto held = sessions().get(sid);  // 只读摘要；与会话内互斥不冲突（此处无并发写者）
+    auto held = sessions().get(sid);  // read-only summary; no conflict with the in-session mutex (no concurrent writers here)
     const ConversionContext& c = *held;
     const int craft_total =
         static_cast<int>(collect_craft_keys(c.source_cfg, c.rules).keys.size());
@@ -159,7 +162,7 @@ Result<Json> open_project(const std::string& path, const std::string& template_p
     Json pp = Json::object();
     {
       const Json* psi = jget(c.source_cfg, "print_settings_id");
-      pp["source_name"] = (psi && truthy(*psi)) ? fmt::py_str(*psi) : "(未标注)";
+      pp["source_name"] = (psi && truthy(*psi)) ? fmt::py_str(*psi) : "(unlabeled)";
       pp["suggested"] = c.process_preset_id;
     }
     out["process_preset"] = std::move(pp);
@@ -182,7 +185,7 @@ Result<Json> set_machine_options(int sid, const std::string& machine_id) {
     if (!ctx) return bad_session(sid);
     std::lock_guard<std::mutex> lock(ctx->mu);
     if (Result<void> ok = pipe::apply_machine_selection(*ctx, machine_id); !ok)
-      return fail(ok.error());  // 校验 + 变异（与单发路径共用）
+      return fail(ok.error());  // validate + mutate (shared with the single-shot path)
     return Json{{"ok", true}};
   });
 }
@@ -240,7 +243,7 @@ Result<Json> set_filament_options(int sid, const Json& type_overrides) {
     if (!ctx) return bad_session(sid);
     std::lock_guard<std::mutex> lock(ctx->mu);
     if (Result<void> ok = pipe::apply_filament_overrides(*ctx, type_overrides); !ok)
-      return fail(ok.error());  // 校验 + 变异（与单发路径共用）
+      return fail(ok.error());  // validate + mutate (shared with the single-shot path)
     return Json{{"ok", true}};
   });
 }
@@ -261,7 +264,7 @@ Result<Json> diff_craft(int sid) {
       d.label = display_label(ck.target_key);
       if (ck.source_key != ck.target_key) {
         d.note = d.note.empty() ? "" : d.note + "; ";
-        d.note += "键名别名 " + ck.source_key + " → " + ck.target_key;
+        d.note += "key alias " + ck.source_key + " → " + ck.target_key;
       }
       diffs.push_back(diff_to_json(d));
     }
@@ -287,7 +290,7 @@ Result<Json> get_process_options(int sid) {
     Json out = Json::object();
     {
       const Json* psi = jget(ctx->source_cfg, "print_settings_id");
-      out["source_preset"] = (psi && truthy(*psi)) ? fmt::py_str(*psi) : "(未标注)";
+      out["source_preset"] = (psi && truthy(*psi)) ? fmt::py_str(*psi) : "(unlabeled)";
     }
     const Json* lh = jget(ctx->source_cfg, "layer_height");
     out["source_layer_height"] = lh ? *lh : Json(nullptr);
@@ -315,7 +318,7 @@ Result<Json> set_process_options(int sid, const std::string& preset_id) {
     if (!ctx) return bad_session(sid);
     std::lock_guard<std::mutex> lock(ctx->mu);
     if (Result<void> ok = pipe::apply_process_selection(*ctx, preset_id); !ok)
-      return fail(ok.error());  // 校验 + 变异（与单发路径共用）
+      return fail(ok.error());  // validate + mutate (shared with the single-shot path)
     return Json{{"ok", true}};
   });
 }
@@ -340,7 +343,7 @@ Result<Json> get_preset_options(int sid) {
     Json slots = Json::array();
     for (int i = 0; i < plan.out_count; ++i) {
       const fil::SourceSlot& s = plan.slots[static_cast<size_t>(i)];
-      // 两次 preset_for 均不带 warnings（此处不产生告警）
+      // both preset_for calls pass no warnings (none are produced here)
       Result<const presets::FilamentPreset*> suggested =
           fil::preset_for(s.category, ctx->rules, s.subtype, ctx->machine_id, nullptr);
       if (!suggested) return fail(suggested.error());
@@ -363,7 +366,7 @@ Result<Json> set_preset_options(int sid, const Json& preset_ids) {
     if (!ctx) return bad_session(sid);
     std::lock_guard<std::mutex> lock(ctx->mu);
     if (Result<void> ok = pipe::apply_preset_selection(*ctx, preset_ids); !ok)
-      return fail(ok.error());  // 校验 + 变异（与单发路径共用）
+      return fail(ok.error());  // validate + mutate (shared with the single-shot path)
     return Json{{"ok", true}};
   });
 }
@@ -378,7 +381,7 @@ Result<Json> convert(int sid, const std::string& out_path) {
 }
 
 Result<Json> close(int sid) {
-  sessions().remove(sid);  // 幂等：不存在也 OK
+  sessions().remove(sid);  // idempotent: OK even if absent
   return Json{{"ok", true}};
 }
 

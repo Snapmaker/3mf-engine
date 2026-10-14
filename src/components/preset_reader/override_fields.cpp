@@ -14,7 +14,7 @@ namespace u1c {
 namespace {
 
 struct Table {
-  std::map<std::string, OverrideField> fields;  // 键序确定（表已 sort_keys）
+  std::map<std::string, OverrideField> fields;  // key order deterministic (table written with sort_keys)
 };
 
 Result<Table> load_table() {
@@ -23,7 +23,7 @@ Result<Table> load_table() {
   if (!fsio::read_file(p, text))
     return fail(ErrKind::Io, "unable to read override fields table: " + text::py_path_str(p));
   Json raw;
-  // BOM 容错解析（与预设读取器同口径）：带 utf-8-sig 的再生 JSON 不应整表拒载
+  // BOM-tolerant parsing (same policy as the preset reader): a regenerated JSON with utf-8-sig must not be rejected wholesale
   if (!fmt::parse_json_text(text, raw))
     return fail(ErrKind::Io, "override fields table is not valid JSON: " + text::py_path_str(p));
   if (!raw.is_object())
@@ -49,7 +49,7 @@ Result<Table> load_table() {
       f.flow_variant = fv->get_ref<const std::string&>();
     t.fields[it.key()] = std::move(f);
   }
-  // meta.key_count 防截断（生成器写入键数；不等 = 文件损坏/版本错配）
+  // meta.key_count guards against truncation (the generator writes the key count; a mismatch = corrupted file/version mismatch)
   const Json* meta = raw.contains("meta") && raw.at("meta").is_object() ? &raw.at("meta") : nullptr;
   if (meta && meta->contains("key_count") && (*meta)["key_count"].is_number_integer()) {
     long long expect = (*meta)["key_count"].get<long long>();
@@ -63,7 +63,7 @@ Result<Table> load_table() {
 }
 
 const Result<Table>& table() {
-  static const Result<Table> t = load_table();  // 静态局部：线程安全、一次构建
+  static const Result<Table> t = load_table();  // static local: thread-safe, built once
   return t;
 }
 

@@ -1,7 +1,9 @@
-// u1c 公开 JSON 类型 —— 全内核统一 ordered_json（插入序保键）。
+// u1c public JSON type — the whole kernel standardizes on ordered_json
+// (insertion-ordered keys).
 //
-// 依赖 vendored 的 nlohmann/json.hpp（单头、header-only），随公开头一并分发；
-// 使用方需将 native/third_party/nlohmann 加入 include path（见 native/BUILD.md）。
+// Depends on the vendored nlohmann/json.hpp (single header, header-only), distributed
+// together with the public headers; consumers must add native/third_party/nlohmann to
+// their include path (see native/BUILD.md).
 #pragma once
 
 #include <nlohmann/json.hpp>

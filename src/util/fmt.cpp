@@ -27,15 +27,16 @@ std::string g(double v) {
   int n = std::snprintf(buf, sizeof buf, "%g", v);
   if (n <= 0) return {};
   std::string s(buf, static_cast<size_t>(n));
-  // 规范指数域到 f"{x:g}" 形态：前导零去净后再补足最少 2 位
-  // （实测 MSVC UCRT 输出 "1e-5"，目标为 "1e-05"；C99 亦规定 ≥2 位）
+  // Normalize the exponent field to the f"{x:g}" shape: strip leading zeros
+  // completely, then pad back to at least 2 digits (in practice MSVC UCRT
+  // outputs "1e-5" while the target is "1e-05"; C99 also mandates >= 2 digits)
   size_t e = s.find_first_of("eE");
   if (e != std::string::npos) {
     size_t p = e + 1;
     bool sign = p < s.size() && (s[p] == '+' || s[p] == '-');
     size_t d = e + 1 + (sign ? 1 : 0);
     size_t end = d;
-    while (end < s.size() && s[end] == '0') ++end;  // 去前导零
+    while (end < s.size() && s[end] == '0') ++end;  // strip leading zeros
     std::string digits = (end < s.size()) ? s.substr(end) : "0";
     if (digits.size() < 2) digits.insert(0, 2 - digits.size(), '0');
     s.resize(d);
@@ -45,14 +46,16 @@ std::string g(double v) {
 }
 
 std::string json_dump_py(const u1c::Json& j) {
-  // nlohmann dump(2) 与 json.dumps(indent=2) 的差异面由语料测试锁定；
-  // 当前数据域（字符串/整数/常见小数/中文）一致。replace 处理器：串可含
-  // 源文件的非 UTF-8 名称（cgltf/pugixml 均不校验），strict 会在成功路径
-  // 抛 type_error.316 吞掉已产出的结果
+  // The difference surface between nlohmann dump(2) and json.dumps(indent=2)
+  // is locked by corpus tests; the current data domain (strings/integers/
+  // common decimals/Chinese) matches. The replace error handler: strings can
+  // contain non-UTF-8 names from source files (neither cgltf nor pugixml
+  // validates), and strict would throw type_error.316 on the success path,
+  // swallowing the already-produced result
   return j.dump(2, ' ', false, u1c::Json::error_handler_t::replace);
 }
 
-std::string py_repr(const u1c::Json& v);  // 容器分支互递归（str(list)==repr(list)）
+std::string py_repr(const u1c::Json& v);  // mutual recursion for container branches (str(list)==repr(list))
 
 std::string py_str(const u1c::Json& v) {
   switch (v.type()) {
@@ -65,18 +68,20 @@ std::string py_str(const u1c::Json& v) {
     case u1c::Json::value_t::number_unsigned:
       return std::to_string(v.get<std::uint64_t>());
     case u1c::Json::value_t::number_float:
-      return v.dump();  // 最短往返 repr（str(float) 语义）
+      return v.dump();  // shortest round-trip repr (str(float) semantics)
     case u1c::Json::value_t::null:
       return "None";
     default:
-      return py_repr(v);  // str(list)/str(dict) == repr（"['a', 'b']"，非 JSON 形态）
+      return py_repr(v);  // str(list)/str(dict) == repr ("['a', 'b']", not JSON form)
   }
 }
 
 double round3(double x) {
-  // round(x, 3) 是按 double 的精确十进制展开做的正确舍入；
-  // x*1000 再取整会引入双舍入（0.0005 → 恰落 0.5 被 banker's 拉回 0，
-  // 期望 0.001）。%.3f 是正确舍入转换，往返一次即等价。
+  // round(x, 3) correctly rounds based on the double's exact decimal
+  // expansion; x*1000 followed by rounding introduces double rounding
+  // (0.0005 → lands exactly on 0.5 and banker's pulls it back to 0, while
+  // the expected result is 0.001). %.3f is a correctly-rounded conversion;
+  // one round trip is equivalent.
   if (!std::isfinite(x)) return x;
   char buf[64];
   int n = std::snprintf(buf, sizeof buf, "%.3f", x);
@@ -86,7 +91,8 @@ double round3(double x) {
 
 namespace {
 
-// repr(str) 的引号规则与逃逸（ASCII 打印字符原样，中文原样）
+// repr(str) quoting rules and escaping (ASCII printable characters as-is,
+// Chinese as-is)
 std::string repr_string_impl(const std::string& s) {
   bool has_sq = s.find('\'') != std::string::npos;
   bool has_dq = s.find('"') != std::string::npos;
@@ -144,7 +150,7 @@ std::string py_repr(const u1c::Json& v) {
       return out + "}";
     }
     default:
-      return py_str(v);  // bool/int/float 的 repr 与 str 相同
+      return py_str(v);  // bool/int/float repr is identical to str
   }
 }
 

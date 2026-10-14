@@ -1,15 +1,20 @@
-// u1c::Result —— 业务级错误的值通道（两级错误模型的上半层）：
-// 用户请求/用户数据的可预期失败（校验/解析/容器/会话）以 Result 显式返回，
-// 失败载荷为 u1c::Error（kind + message，文案即数据）；资产懒装载 Init 与
-// bad_alloc 等残余异常仍为异常形态，由公开入口的 guarded() 漏斗兜成 Result。
+// u1c::Result — the value channel for business-level errors (upper half of the two-level
+// error model): expected failures of user requests/user data (validation/parsing/
+// container/session) are returned explicitly as Result, the failure payload being
+// u1c::Error (kind + message, message text is data); residual exceptions such as Init
+// lazy loading and bad_alloc stay in throw form, funneled into a Result by guarded() at
+// the public entry points.
 //
-// API 对齐 std::expected<T, E>（C++23）：has_value/value/error/value_or 与
-// Fail(≈ unexpected) 一一对应。将来升 C++23 可整体替换为
-// `template <class T> using Result = std::expected<T, Error>;`，fail() 改为
-// 包 std::unexpected 的薄助手——调用点（if (!r) / r.value() / r.error() /
-// return fail(...)）零改动。唯一语义差异：expected::value() 无值时抛
-// bad_expected_access，本实现为断言——调用点一律先判 has_value()/bool。
-// monadic（and_then/or_else/transform）暂不提供，切换时由标准库补齐。
+// The API aligns with std::expected<T, E> (C++23): has_value/value/error/value_or and
+// Fail (≈ unexpected) correspond one-to-one. A future C++23 upgrade can replace this
+// wholesale with
+// `template <class T> using Result = std::expected<T, Error>;`, with fail() becoming a
+// thin helper wrapping std::unexpected — call sites (if (!r) / r.value() / r.error() /
+// return fail(...)) need zero changes. The only semantic difference: expected::value()
+// throws bad_expected_access when there is no value, this implementation asserts — call
+// sites always test has_value()/bool first.
+// Monadic operations (and_then/or_else/transform) are not provided for now; the standard
+// library fills them in at switch time.
 #pragma once
 
 #include <cassert>
@@ -22,8 +27,8 @@
 
 namespace u1c {
 
-// 失败载体：可隐式转换为任意 Result<T>，使 return fail(...) 在任何
-// Result 返回型下成立（≈ std::unexpected<Error>）
+// Failure carrier: implicitly convertible to any Result<T>, so that return fail(...)
+// works under any Result return type (≈ std::unexpected<Error>)
 struct Fail {
   Error error;
 };
@@ -36,8 +41,8 @@ struct Fail {
 template <class T>
 class [[nodiscard]] Result {
  public:
-  Result(T v) : v_(std::move(v)) {}            // 成功（隐式：return 值;）
-  Result(Fail f) : v_(std::move(f.error)) {}   // 失败（仅经 Fail 进入）
+  Result(T v) : v_(std::move(v)) {}            // success (implicit: return value;)
+  Result(Fail f) : v_(std::move(f.error)) {}   // failure (entered only via Fail)
 
   bool has_value() const { return v_.index() == 0; }
   explicit operator bool() const { return has_value(); }
@@ -61,12 +66,12 @@ class [[nodiscard]] Result {
   std::variant<T, Error> v_;
 };
 
-// 无值版（apply_*/save/open_source 等只判成败的路径）；≈ expected<void, E>
+// Void specialization (for paths that only test success/failure, e.g. apply_*/save/open_source); ≈ expected<void, E>
 template <>
 class [[nodiscard]] Result<void> {
  public:
-  Result() = default;                          // 成功
-  Result(Fail f) : err_(std::move(f.error)) {}  // 失败
+  Result() = default;                          // success
+  Result(Fail f) : err_(std::move(f.error)) {}  // failure
 
   bool has_value() const { return !err_.has_value(); }
   explicit operator bool() const { return has_value(); }
@@ -76,10 +81,11 @@ class [[nodiscard]] Result<void> {
   std::optional<Error> err_;
 };
 
-// 公共入口漏斗：残余异常（Init 懒装载 / bad_alloc / 第三方逃逸）→ Result 值。
-// f() 的返回型必须已是 Result<...>（lambda 写显式 -> Result<Json>，防
-// Fail 与值混排推导失败）。Error 原样保留 kind/message；std::exception 归为
-// Internal。
+// Public entry-point funnel: residual exceptions (Init lazy loading / bad_alloc /
+// third-party escapes) → Result values. f()'s return type must already be Result<...>
+// (write lambdas with an explicit -> Result<Json>, to prevent deduction failure when
+// Fail and values are mixed). Error keeps kind/message as-is; std::exception is
+// classified as Internal.
 template <class F>
 auto guarded(F&& f) -> decltype(f()) {
   try {
@@ -89,7 +95,7 @@ auto guarded(F&& f) -> decltype(f()) {
   } catch (std::exception& e) {
     return fail(ErrKind::Internal, e.what());
   } catch (...) {
-    return fail(ErrKind::Internal, "未知内部错误");
+    return fail(ErrKind::Internal, "unknown internal error");
   }
 }
 

@@ -1,26 +1,34 @@
-// glb_to_3mf_buffer 内存输出版对照 + 变换/几何/材质正确性（无框架 assert 式，
-// 风格同 mesh_buffer_test）。GLB 字节由内置构造器现场合成（12B 头 + JSON chunk
-// + BIN chunk，纯 stdlib 打包 ~90 行——e2e 的 make_demo_glbs.py 同思路）：
-//   0. sparse accessor 最小用例（M2 第一件事：验证 cgltf_unpack_floats 应用
-//      sparse——计划 R2 风险点）；
-//   1. 单位×1000 + Y-up→Z-up 锚点：恒等节点 component transform 逐字
-//      "1000 0 0 0 0 1000 0 -1000 0 0 0 0"（fmt12 %g 输出，e2e 同锚）；
-//   2. 欧拉 round-trip：7 组四元数（含万向锁 Y±90 / 近锁 89.999）解析产物
-//      transform 12 数 vs 期望 M_edge·M_root（测试独立实现矩阵代数，不复用
-//      内核代码）；
-//   3. matrix ≡ TRS 逐条目字节一致 + 剪切/零缩放报错；
-//   4. 镜像：混用符号 "_mirrored" 变体 + 绕序翻转；纯负不加后缀同样翻绕序；
-//   5. strip/fan 三角化、退化计数、材质色（0.5 线性 → #BCBCBC / 无材质
-//      → #808080）；
-//   6. buffer ≡ 文件版（条目级逐字节一致 + 报告除 output/source 外逐键一致）
-//      + 确定性；
-//   7. 错误面 12 条（分类 + 文案）；
-//   8. options 参数面（settings 四键 + color_overrides）+ glb_scan；
-//   9. max_colors 颜色上限（1-32，缺省 32）：40 色 ΔE 聚色（cluster）/
-//      max_colors=16 强制合并（forced_merge）/ ≤N 直通（trim/direct）/
-//      错误面 + 确定性（色表由 work/gen_maxcolors_table.py 离线生成，
-//      期望值经同脚本完整模拟 align_count 验证；测试内嵌独立 ΔE 自检）。
-// 用法：u1c_glb_tests，资产根默认取 exe/../..（= 仓库根）。
+// glb_to_3mf_buffer in-memory output parity + transform/geometry/material
+// correctness (framework-free assert style, same as mesh_buffer_test). GLB
+// bytes are synthesized inline by the built-in builder (12B header + JSON
+// chunk + BIN chunk, pure stdlib packing ~90 lines — same idea as e2e's
+// make_demo_glbs.py):
+//   0. minimal sparse accessor case (M2 first thing: verify cgltf_unpack_floats
+//      applies sparse — the planned R2 risk point);
+//   1. unit x1000 + Y-up→Z-up anchor: identity-node component transform
+//      verbatim "1000 0 0 0 0 1000 0 -1000 0 0 0 0" (fmt12 %g output, same
+//      anchor as e2e);
+//   2. Euler round-trip: 7 quaternions (incl. gimbal lock Y±90 / near-lock
+//      89.999) — the parsed transform's 12 numbers vs the expected
+//      M_edge·M_root (the test implements the matrix algebra independently,
+//      reusing no kernel code);
+//   3. matrix ≡ TRS byte-identical per entry + shear/zero-scale errors;
+//   4. mirroring: mixed-sign "_mirrored" variant + winding flip; pure
+//      negative adds no suffix but still flips winding;
+//   5. strip/fan triangulation, degenerate counting, material colors (0.5
+//      linear → #BCBCBC / no material → #808080);
+//   6. buffer ≡ file version (entry-level byte equality + report equality
+//      key by key except output/source) + determinism;
+//   7. error surface, 12 cases (classification + message text);
+//   8. options parameter surface (settings four keys + color_overrides) +
+//      glb_scan;
+//   9. max_colors color cap (1-32, default 32): 40 colors ΔE clustering
+//      (cluster) / max_colors=16 forced merge (forced_merge) / ≤N direct
+//      pass-through (trim/direct) / error surface + determinism (the color
+//      table is generated offline by work/gen_maxcolors_table.py; the
+//      expected values were verified by fully simulating align_count with
+//      the same script; the test embeds an independent ΔE self-check).
+// Usage: u1c_glb_tests; the asset root defaults to exe/../.. (= repo root).
 #include <algorithm>
 #include <array>
 #include <cmath>
@@ -69,8 +77,9 @@ bool has_dir(const std::string& p) {
 }
 
 std::string exe_asset_root() {
-  // 两跳探测：bin/.. 有 rules/ = standalone 仓根；否则 bin/../u1c-kernel
-  //（挂载方布局）；都落空返回第一跳，由 init 懒装载的错误文案兜底
+  // Two-hop probe: bin/.. with rules/ = standalone repo root; otherwise
+  // bin/../u1c-kernel (mounting-side layout); if neither hits, return the
+  // first hop — init's lazy-loading error message covers it
   std::string up = exe_dir() + "/..";
   if (has_dir(up + "/rules")) return up;
   if (has_dir(up + "/u1c-kernel/rules")) return up + "/u1c-kernel";
@@ -78,19 +87,21 @@ std::string exe_asset_root() {
 }
 
 std::string exe_presets_dir() {
-  // 预设快照消费方自备：挂载方布局在 bin/../presets/snapmaker；standalone
-  // 外借副本走缺省 <资产根>/presets/snapmaker，返回空即用缺省
+  // Preset snapshots are the consumer's responsibility: the mounting-side
+  // layout keeps them at bin/../presets/snapmaker; a standalone borrowed copy
+  // falls back to the default <asset root>/presets/snapmaker — return empty
+  // to use the default
   std::string p = exe_dir() + "/../presets/snapmaker";
   return has_dir(p) ? p : "";
 }
 
-// ---- GLB 容器打包 ----------------------------------------------------------
+// ---- GLB container packing -------------------------------------------------
 
 std::vector<uint8_t> pack_glb(const std::string& json, const std::vector<uint8_t>& bin) {
   std::string j = json;
-  while (j.size() % 4) j += ' ';  // JSON chunk 空格补齐
+  while (j.size() % 4) j += ' ';  // JSON chunk padded with spaces
   std::vector<uint8_t> b = bin;
-  while (b.size() % 4) b.push_back(0);  // BIN chunk 零补齐
+  while (b.size() % 4) b.push_back(0);  // BIN chunk zero-padded
   std::vector<uint8_t> out;
   auto u32 = [&out](uint32_t v) {
     for (int i = 0; i < 4; ++i) out.push_back(static_cast<uint8_t>(v >> (8 * i)));
@@ -127,8 +138,9 @@ std::string jquatf(const float v[4]) {
   return "[" + jnum(v[0]) + "," + jnum(v[1]) + "," + jnum(v[2]) + "," + jnum(v[3]) + "]";
 }
 
-// glTF 场景装配器：bufferView/accessor/material/mesh 逐段积累，build 组全文。
-// accessor 恒 buffer 0 内嵌（GLB BIN chunk），4 字节对齐。
+// glTF scene assembler: bufferView/accessor/material/mesh accumulate segment
+// by segment; build composes the full document. Accessors always embed in
+// buffer 0 (the GLB BIN chunk), 4-byte aligned.
 struct GlbBuilder {
   std::vector<uint8_t> bin;
   std::string views, accessors, materials, meshes;
@@ -145,7 +157,7 @@ struct GlbBuilder {
     return nviews - 1;
   }
 
-  // VEC3/FLOAT；sparse 非空则原样拼接 "sparse":{...} 片段
+  // VEC3/FLOAT; a non-empty sparse is appended verbatim as a "sparse":{...} fragment
   int pos_acc(const std::vector<float>& v, const std::string& sparse = "") {
     int bv = add_view(v.data(), v.size() * sizeof(float));
     if (naccs++) accessors += ",";
@@ -155,7 +167,7 @@ struct GlbBuilder {
     return naccs - 1;
   }
 
-  // VEC3/SHORT（5122）——POSITION 形态不支持的正例
+  // VEC3/SHORT (5122) — a well-formed shape POSITION does not support
   int pos_acc_short(const std::vector<int16_t>& v) {
     int bv = add_view(v.data(), v.size() * sizeof(int16_t));
     if (naccs++) accessors += ",";
@@ -197,8 +209,10 @@ struct GlbBuilder {
     return nmeshes - 1;
   }
 
-  // nodes：完整数组 JSON，或单个节点对象（'{' 开头自动包一层 []——nodes 是
-  // glTF 数组字段，漏包会退化成「数组位出现对象」→ cgltf 按 legacy glTF 报错）
+  // nodes: a full array JSON, or a single node object (a leading '{' is
+  // auto-wrapped in [] — nodes is a glTF array field; forgetting the wrap
+  // degrades to an "object in array position" → cgltf reports a legacy glTF
+  // error)
   std::vector<uint8_t> build(const std::string& nodes_in, const std::string& roots,
                              const std::string& extra = "", bool buffer_uri = false) {
     std::string nodes = nodes_in;
@@ -213,8 +227,8 @@ struct GlbBuilder {
   }
 };
 
-// 常用节点形态
-std::string node_leaf(int mesh) {  // 未命名叶
+// Common node shapes
+std::string node_leaf(int mesh) {  // unnamed leaf
   return "{\"mesh\":" + std::to_string(mesh) + "}";
 }
 std::string node_trs(const char* name, int mesh, const float t[3], const float q[4],
@@ -230,7 +244,7 @@ std::string node_matrix(const char* name, int mesh, const float m[16]) {
   return "{" + n + "\"mesh\":" + std::to_string(mesh) + ",\"matrix\":[" + vals + "]}";
 }
 
-// ---- 测试独立实现的矩阵代数（glTF 列向量 → 本仓行向量；不复用内核代码）-------
+// ---- Matrix algebra implemented independently by the test (glTF column vectors → this repo's row vectors; no kernel code reused) -------
 
 struct M3 {
   double a[3][3];
@@ -244,14 +258,14 @@ M3 transpose(const M3& x) {
     for (int j = 0; j < 3; ++j) o.a[i][j] = x.a[j][i];
   return o;
 }
-M3 mul3(const M3& A, const M3& B) {  // 矩阵积 A·B（行向量语义下先 A 后 B）
+M3 mul3(const M3& A, const M3& B) {  // matrix product A·B (A first then B under row-vector semantics)
   M3 o{};
   for (int i = 0; i < 3; ++i)
     for (int j = 0; j < 3; ++j)
       for (int k = 0; k < 3; ++k) o.a[i][j] += A.a[i][k] * B.a[k][j];
   return o;
 }
-// 四元数 (x,y,z,w) 的列向量旋转矩阵（标准右手主动式）
+// Column-vector rotation matrix of quaternion (x,y,z,w) (standard right-handed active)
 M3 quat_col(const double q[4]) {
   double x = q[0], y = q[1], z = q[2], w = q[3];
   double n = std::sqrt(x * x + y * y + z * z + w * w);
@@ -265,11 +279,12 @@ M3 rx_col(double rad) {
   return M3{{{1, 0, 0}, {0, c, -s}, {0, s, c}}};
 }
 
-// 合成根装配线性行向量矩阵 = diag(1000)·Rx_col(90°)ᵀ（顶点米 → mm + Y-up→Z-up）
+// Synthetic root assembly linear row-vector matrix = diag(1000)·Rx_col(90°)ᵀ (vertices m → mm + Y-up→Z-up)
 M3 root_linear() { return mul3(diag3(1000, 1000, 1000), transpose(rx_col(1.5707963267948966))); }
 
-// 叶节点期望 component transform（12 数行主序：3×3 线性 + 平移）
-// 线性 = (diag(s)·R_col(q)ᵀ)·root；平移 = t·root（根装配平移为 0）
+// Expected component transform of a leaf node (12 numbers row-major: 3x3
+// linear + translation). Linear = (diag(s)·R_col(q)ᵀ)·root; translation =
+// t·root (the root assembly translation is 0)
 std::array<double, 12> expected_leaf(const double q[4], const double s[3], const double t[3]) {
   M3 edge = mul3(diag3(s[0], s[1], s[2]), transpose(quat_col(q)));
   M3 root = root_linear();
@@ -282,7 +297,7 @@ std::array<double, 12> expected_leaf(const double q[4], const double s[3], const
   return out;
 }
 
-// ---- 产物解析（pugixml）-----------------------------------------------------
+// ---- Output parsing (pugixml) ------------------------------------------------
 
 std::vector<double> parse12(const char* s) {
   std::vector<double> out;
@@ -295,7 +310,7 @@ std::vector<double> parse12(const char* s) {
   return out;
 }
 
-// 3D/3dmodel.model 全部 component transform（容器序 × part 序）
+// All component transforms of 3D/3dmodel.model (container order x part order)
 std::vector<std::vector<double>> component_transforms(const u1c::ThreemfDoc& doc) {
   std::vector<std::vector<double>> out;
   const std::string* xml = doc.get_text("3D/3dmodel.model");
@@ -315,7 +330,7 @@ struct Tri {
   }
 };
 
-// 对象几何文件（3D/Objects/<stem>.model）的三角形 / 顶点
+// Triangles / vertices of an object geometry file (3D/Objects/<stem>.model)
 std::vector<Tri> object_triangles(const u1c::ThreemfDoc& doc, const char* entry) {
   std::vector<Tri> out;
   const std::string* xml = doc.get_text(entry);
@@ -343,7 +358,8 @@ std::vector<std::array<double, 3>> object_vertices(const u1c::ThreemfDoc& doc,
   return out;
 }
 
-// 两档案条目级相等（名字序 + 每条字节；整文件比较会被 zip 秒级时间戳干扰）
+// Entry-level archive equality (name order + per-entry bytes; a whole-file
+// comparison would be disturbed by zip's second-resolution timestamps)
 bool same_entries(const u1c::ThreemfDoc& a, const u1c::ThreemfDoc& b) {
   if (a.entries.size() != b.entries.size()) return false;
   for (size_t i = 0; i < a.entries.size(); ++i)
@@ -352,22 +368,22 @@ bool same_entries(const u1c::ThreemfDoc& a, const u1c::ThreemfDoc& b) {
   return true;
 }
 
-// buffer 产物写盘后装载
+// Buffer output written to disk then loaded
 u1c::Result<u1c::ThreemfDoc> load_buffer(const std::string& path,
                                          const std::vector<uint8_t>& bytes) {
   if (!u1c::fsio::write_file(
           path, std::string_view(reinterpret_cast<const char*>(bytes.data()), bytes.size())))
-    return u1c::fail(u1c::ErrKind::Io, "buffer 写盘失败: " + path);
+    return u1c::fail(u1c::ErrKind::Io, "failed to write buffer: " + path);
   return u1c::ThreemfDoc::load(path);
 }
 
-// 错误断言：kind + 文案子串
+// Error assertion: kind + message substring
 template <typename T>
 bool err_is(const u1c::Result<T>& r, u1c::ErrKind k, const char* needle) {
   return !r && r.error().kind == k && r.error().message.find(needle) != std::string::npos;
 }
 
-// 单三角形网格（非索引）的 GLB；q/s/t 装配叶节点（nullptr q = 恒等节点）
+// GLB of a single-triangle mesh (non-indexed); q/s/t assemble the leaf node (nullptr q = identity node)
 std::vector<uint8_t> tri_glb(const float q[4], const float s[3], const float t[3]) {
   GlbBuilder g;
   int pa = g.pos_acc({0, 0, 0, 0.1f, 0, 0, 0, 0.1f, 0});
@@ -387,12 +403,13 @@ int main() {
 
   const float kS45 = 0.7071067811865476f;
 
-  // ---- 0. sparse accessor（M2 第一件事：unpack_floats 应用 sparse）-----------
+  // ---- 0. sparse accessor (M2 first thing: unpack_floats applies sparse) ------
   {
     GlbBuilder g;
-    // 基础值顶点 1 = (9,9,9) 占位，sparse 替换为 (0.2,0,0)；顶点 0/2 原样
-    int siv = g.add_view(std::vector<uint32_t>{1}.data(), 4);         // 稀疏下标 1
-    int svv = g.add_view(std::vector<float>{0.2f, 0, 0}.data(), 12);  // 替换值
+    // Base values: vertex 1 = (9,9,9) placeholder, sparse replaces it with
+    // (0.2,0,0); vertices 0/2 stay as-is
+    int siv = g.add_view(std::vector<uint32_t>{1}.data(), 4);         // sparse index 1
+    int svv = g.add_view(std::vector<float>{0.2f, 0, 0}.data(), 12);  // replacement values
     std::string sparse = "{\"count\":1,\"indices\":{\"bufferView\":" + std::to_string(siv) +
                          ",\"componentType\":5125},\"values\":{\"bufferView\":" +
                          std::to_string(svv) + "}}";
@@ -400,71 +417,71 @@ int main() {
     g.add_mesh("[{\"attributes\":{\"POSITION\":" + std::to_string(spa) + "}}]");
     std::vector<uint8_t> glb = g.build(node_leaf(0), "[0]");
     u1c::Result<u1c::conv::ThreemfBuffer> r = u1c::conv::glb_to_3mf_buffer(glb);
-    check(r.has_value(), "0.1 sparse POSITION 转换成功",
+    check(r.has_value(), "0.1 sparse POSITION converts",
           r.has_value() ? "" : r.error().message);
     if (r) {
       u1c::Result<u1c::ThreemfDoc> doc = load_buffer(tmp + "/sparse.3mf", r.value().data);
-      check(doc.has_value(), "0.1 sparse 产物可开", doc.has_value() ? "" : doc.error().message);
+      check(doc.has_value(), "0.1 sparse output opens", doc.has_value() ? "" : doc.error().message);
       if (doc) {
         std::vector<std::array<double, 3>> v = object_vertices(doc.value(), "3D/Objects/mesh_1.model");
         check(v.size() == 3 &&
                   std::fabs(v[0][0] - 0) < 1e-6 && std::fabs(v[0][1] - 0) < 1e-6 &&
-                  std::fabs(v[1][0] - 0.2) < 1e-6 &&  // 被 sparse 替换的顶点
+                  std::fabs(v[1][0] - 0.2) < 1e-6 &&  // vertex replaced by sparse
                   std::fabs(v[2][1] - 0.1) < 1e-6,
-              "0.1 sparse 替换值生效（顶点 1 的占位值 9 被覆盖）");
+              "0.1 sparse replacement takes effect (vertex 1's placeholder 9 is overwritten)");
       }
     }
   }
 
-  // ---- 1. 单位×1000 + Y-up→Z-up 锚点（恒等节点）------------------------------
+  // ---- 1. unit x1000 + Y-up→Z-up anchor (identity node) ----------------------
   {
     std::vector<uint8_t> glb = tri_glb(nullptr, nullptr, nullptr);
     u1c::Result<u1c::conv::ThreemfBuffer> r = u1c::conv::glb_to_3mf_buffer(glb);
-    check(r.has_value(), "1.1 恒等节点转换成功",
+    check(r.has_value(), "1.1 identity node converts",
           r.has_value() ? "" : r.error().message);
     if (r) {
       const u1c::Json& rep = r.value().report;
-      check(rep.value("output", std::string()) == "<memory>", "1.1 报告 output = <memory>");
-      check(rep.value("unit", std::string()) == "millimeter", "1.1 单位 millimeter");
+      check(rep.value("output", std::string()) == "<memory>", "1.1 report output = <memory>");
+      check(rep.value("unit", std::string()) == "millimeter", "1.1 unit millimeter");
       check(!rep.contains("source") && !rep.contains("manifest"),
-            "1.1 内存版无 source/manifest 键");
+            "1.1 in-memory version has no source/manifest keys");
       check(rep.contains("assemblies") && rep["assemblies"].size() == 1,
-            "1.1 报告恒含合成根装配");
+            "1.1 report always contains the synthetic root assembly");
       check(rep["models"][0].value("triangles", -1) == 1 &&
                 rep["models"][0].value("vertices", -1) == 3 &&
                 rep["models"][0].value("dropped_degenerate", -1) == 0,
-            "1.1 单三角形模型行");
+            "1.1 single-triangle model row");
       u1c::Result<u1c::ThreemfDoc> doc = load_buffer(tmp + "/ident.3mf", r.value().data);
       std::vector<std::vector<double>> tf = component_transforms(doc.value());
-      // fmt12 %g 逐字锚点：(x,y,z)·diag(1000)·Rx(90°) = (1000x,−1000z,1000y)
+      // fmt12 %g verbatim anchor: (x,y,z)·diag(1000)·Rx(90°) = (1000x,−1000z,1000y)
       const char* anchor = "1000 0 0 0 0 1000 0 -1000 0 0 0 0";
       check(tf.size() == 1 && doc.value().get_text("3D/3dmodel.model")->find(anchor) !=
                                   std::string::npos,
-            "1.2 根变换锚点逐字命中（单位×1000 + Y-up→Z-up）");
+            "1.2 root transform anchor hits verbatim (unit x1000 + Y-up→Z-up)");
       std::vector<std::array<double, 3>> v = object_vertices(doc.value(), "3D/Objects/mesh_1.model");
       check(v.size() == 3 && std::fabs(v[1][0] - 0.1) < 1e-6 && std::fabs(v[2][1] - 0.1) < 1e-6,
-            "1.3 顶点保持 glTF 原值（米，不预乘 1000）");
+            "1.3 vertices keep glTF raw values (meters, no x1000 pre-scale)");
     }
   }
 
-  // ---- 2. 欧拉 round-trip（四元数 → 欧拉 → mat12 vs 期望矩阵）----------------
+  // ---- 2. Euler round-trip (quaternion → Euler → mat12 vs expected matrix) ----
   {
     struct Case {
       const char* name;
-      double q[4];   // 可未归一（实现侧归一；期望侧同样归一）
+      double q[4];   // may be unnormalized (the implementation normalizes; the expectation side normalizes too)
       double s[3];
       double t[3];
     };
     const double kPi = 3.141592653589793;
     std::vector<Case> cases = {
-        {"恒等", {0, 0, 0, 1}, {1, 1, 1}, {0, 0, 0}},
+        {"identity", {0, 0, 0, 1}, {1, 1, 1}, {0, 0, 0}},
         {"Z+90", {0, 0, kS45, kS45}, {1, 1, 1}, {0, 0, 0}},
-        {"Z+90+缩放+平移", {0, 0, kS45, kS45}, {2, 2, 2}, {0.5, -0.25, 0.75}},
-        {"Y+90 万向锁", {0, kS45, 0, kS45}, {1, 1, 1}, {0, 0, 0}},
-        {"Y+89.999 近锁", {0, std::sin(89.999 * kPi / 360), 0, std::cos(89.999 * kPi / 360)},
+        {"Z+90 + scale + translation", {0, 0, kS45, kS45}, {2, 2, 2}, {0.5, -0.25, 0.75}},
+        {"Y+90 gimbal lock", {0, kS45, 0, kS45}, {1, 1, 1}, {0, 0, 0}},
+        {"Y+89.999 near-lock", {0, std::sin(89.999 * kPi / 360), 0, std::cos(89.999 * kPi / 360)},
          {1, 1, 1}, {0, 0, 0}},
         {"X-90", {-kS45, 0, 0, kS45}, {1, 1, 1}, {0, 0, 0}},
-        {"任意四元数", {0.3, -0.2, 0.5, 0.7}, {1, 1, 1}, {0.3, 0.2, 0.1}},
+        {"arbitrary quaternion", {0.3, -0.2, 0.5, 0.7}, {1, 1, 1}, {0.3, 0.2, 0.1}},
     };
     for (size_t ci = 0; ci < cases.size(); ++ci) {
       const Case& c = cases[ci];
@@ -477,7 +494,7 @@ int main() {
       u1c::Result<u1c::conv::ThreemfBuffer> r =
           u1c::conv::glb_to_3mf_buffer(tri_glb(qf, sf, tf3));
       check(r.has_value(), std::string("2.").append(std::to_string(ci + 1)).append(" ")
-                    .append(c.name).append(" 转换成功").c_str(),
+                    .append(c.name).append(" converts").c_str(),
             r.has_value() ? "" : r.error().message);
       if (!r.has_value()) continue;
       u1c::Result<u1c::ThreemfDoc> doc = load_buffer(tmp + "/euler.3mf", r.value().data);
@@ -488,20 +505,20 @@ int main() {
       if (ok)
         for (int i = 0; i < 12; ++i)
           worst = std::max(worst, std::fabs(tfs[0][i] - want[i]));
-      // %g 6 位有效数字在 ~2000 量级的舍入 ≈ 0.005；代数误差 ≪ 1e-9
+      // %g 6 significant digits rounding at magnitude ~2000 ≈ 0.005; algebraic error ≪ 1e-9
       check(ok && worst < 1e-2,
             std::string("2.").append(std::to_string(ci + 1)).append(" ").append(c.name)
                 .append(" transform = M_edge·M_root").c_str(),
-            ok ? ("最大偏差 " + jnum(worst)).c_str() : "产物结构异常");
+            ok ? ("max deviation " + jnum(worst)).c_str() : "malformed output structure");
     }
   }
 
-  // ---- 3. matrix ≡ TRS + 剪切/零缩放 -----------------------------------------
+  // ---- 3. matrix ≡ TRS + shear/zero scale ------------------------------------
   {
     const float q[4] = {0, 0, kS45, kS45};       // Z+90°
     const float s[3] = {2, 2, 2};
     const float t[3] = {0.5f, -0.25f, 0.75f};
-    // 期望边矩阵（列主序 m[16]：m[4i+j] = L[i][j]，m[12..14] = t）
+    // Expected edge matrix (column-major m[16]: m[4i+j] = L[i][j], m[12..14] = t)
     const double qd[4] = {0, 0, kS45, kS45};
     M3 edge = mul3(diag3(2, 2, 2), transpose(quat_col(qd)));
     float m[16] = {};
@@ -516,7 +533,7 @@ int main() {
         u1c::conv::glb_to_3mf_buffer(gb.build(node_trs(nullptr, 0, t, q, s), "[0]"));
     u1c::Result<u1c::conv::ThreemfBuffer> r_mat =
         u1c::conv::glb_to_3mf_buffer(gb.build(node_matrix(nullptr, 0, m), "[0]"));
-    check(r_trs.has_value() && r_mat.has_value(), "3.1 matrix/TRS 双路转换成功",
+    check(r_trs.has_value() && r_mat.has_value(), "3.1 matrix/TRS dual path converts",
           r_trs.has_value() || r_mat.has_value() ? ""
                                                  : r_trs.error().message);
     if (r_trs && r_mat) {
@@ -525,9 +542,9 @@ int main() {
       u1c::Result<u1c::ThreemfDoc> d2 =
           load_buffer(tmp + "/mat.3mf", r_mat.value().data);
       check(d1.has_value() && d2.has_value() && same_entries(d1.value(), d2.value()),
-            "3.1 matrix 节点与等价 TRS 产物逐条目字节一致");
+            "3.1 matrix node and equivalent TRS outputs are byte-identical per entry");
     }
-    // 剪切（行向量 L = [[1,1,0],[0,1,0],[0,0,1]]：正交性破坏）
+    // Shear (row-vector L = [[1,1,0],[0,1,0],[0,0,1]]: orthogonality broken)
     {
       GlbBuilder g;
       int pa2 = g.pos_acc({0, 0, 0, 0.1f, 0, 0, 0, 0.1f, 0});
@@ -536,10 +553,10 @@ int main() {
       sh[0] = 1; sh[1] = 1; sh[5] = 1; sh[10] = 1; sh[15] = 1;
       u1c::Result<u1c::conv::ThreemfBuffer> e =
           u1c::conv::glb_to_3mf_buffer(g.build(node_matrix(nullptr, 0, sh), "[0]"));
-      check(err_is(e, u1c::ErrKind::InvalidArgument, "剪切"),
-            "3.2 剪切矩阵 → InvalidArgument", e.has_value() ? "" : e.error().message);
+      check(err_is(e, u1c::ErrKind::InvalidArgument, "contains shear"),
+            "3.2 shear matrix → InvalidArgument", e.has_value() ? "" : e.error().message);
     }
-    // 零缩放：全零 matrix / TRS scale(0,1,1)
+    // Zero scale: all-zero matrix / TRS scale(0,1,1)
     {
       GlbBuilder g;
       int pa3 = g.pos_acc({0, 0, 0, 0.1f, 0, 0, 0, 0.1f, 0});
@@ -547,19 +564,19 @@ int main() {
       float zero[16] = {};
       u1c::Result<u1c::conv::ThreemfBuffer> e1 =
           u1c::conv::glb_to_3mf_buffer(g.build(node_matrix(nullptr, 0, zero), "[0]"));
-      check(err_is(e1, u1c::ErrKind::InvalidArgument, "零缩放"),
-            "3.3 全零 matrix → InvalidArgument", e1.has_value() ? "" : e1.error().message);
+      check(err_is(e1, u1c::ErrKind::InvalidArgument, "zero scale"),
+            "3.3 all-zero matrix → InvalidArgument", e1.has_value() ? "" : e1.error().message);
       float zs[3] = {0, 1, 1};
       u1c::Result<u1c::conv::ThreemfBuffer> e2 = u1c::conv::glb_to_3mf_buffer(
           g.build(node_trs(nullptr, 0, t, q, zs), "[0]"));
-      check(err_is(e2, u1c::ErrKind::InvalidArgument, "零缩放"),
-            "3.4 TRS 零缩放 → InvalidArgument", e2.has_value() ? "" : e2.error().message);
+      check(err_is(e2, u1c::ErrKind::InvalidArgument, "zero scale"),
+            "3.4 TRS zero scale → InvalidArgument", e2.has_value() ? "" : e2.error().message);
     }
   }
 
-  // ---- 4. 镜像（负缩放两遍法）-------------------------------------------------
+  // ---- 4. Mirroring (negative scale, two-pass method) -------------------------
   {
-    // 混用：同 mesh 两实例，scale (1,1,1) 与 (-1,1,1)
+    // Mixed: two instances of the same mesh, scale (1,1,1) and (-1,1,1)
     GlbBuilder g;
     int pa = g.pos_acc({0, 0, 0, 0.1f, 0, 0, 0, 0.1f, 0});
     int ia = g.idx_acc({0, 1, 2});
@@ -571,13 +588,13 @@ int main() {
                         node_trs("b", 0, tz, qi, sn) + "]";
     u1c::Result<u1c::conv::ThreemfBuffer> r =
         u1c::conv::glb_to_3mf_buffer(g.build(nodes, "[0,1]"));
-    check(r.has_value(), "4.1 镜像混用转换成功", r.has_value() ? "" : r.error().message);
+    check(r.has_value(), "4.1 mixed mirroring converts", r.has_value() ? "" : r.error().message);
     if (r) {
       const u1c::Json& rep = r.value().report;
       check(rep["models"].size() == 2 &&
                 rep["models"][0].value("name", std::string()) == "box" &&
                 rep["models"][1].value("name", std::string()) == "box_mirrored",
-            "4.1 混用符号 → box / box_mirrored 两模型");
+            "4.1 mixed signs → two models box / box_mirrored");
       u1c::Result<u1c::ThreemfDoc> doc = load_buffer(tmp + "/mirror.3mf", r.value().data);
       std::vector<Tri> t0 = object_triangles(doc.value(), "3D/Objects/box.model");
       std::vector<Tri> t1 = object_triangles(doc.value(), "3D/Objects/box_mirrored.model");
@@ -586,17 +603,17 @@ int main() {
           object_vertices(doc.value(), "3D/Objects/box_mirrored.model");
       check(t0.size() == 1 && t1.size() == 1 && t0[0] == Tri{{0, 1, 2}} &&
                 t1[0] == Tri{{0, 2, 1}},
-            "4.2 镜像变体三角形逐组 (v1,v3,v2) 翻绕序");
+            "4.2 mirrored variant triangles flip winding per group (v1,v3,v2)");
       bool vsame = v0.size() == v1.size() && v0.size() == 3;
       for (size_t i = 0; vsame && i < v0.size(); ++i)
         vsame = v0[i] == v1[i];
-      check(vsame, "4.3 镜像变体顶点与原件一致（不复制顶点，只翻索引）");
+      check(vsame, "4.3 mirrored variant vertices identical to the original (no vertex duplication, index flip only)");
       const u1c::Json& objs = rep["objects"];
       check(objs.size() == 1 && objs[0].value("kind", std::string()) == "assembly" &&
                 objs[0]["parts"].size() == 2,
-            "4.4 单容器（根装配）双 part");
+            "4.4 single container (root assembly) with two parts");
     }
-    // 纯负：单实例 scale(-1,1,1) → 基名无后缀，绕序同样翻
+    // Pure negative: single instance scale(-1,1,1) → base name without suffix, winding still flips
     GlbBuilder g2;
     int pa2 = g2.pos_acc({0, 0, 0, 0.1f, 0, 0, 0, 0.1f, 0});
     int ia2 = g2.idx_acc({0, 1, 2});
@@ -607,18 +624,18 @@ int main() {
         g2.build(node_trs(nullptr, 0, tz, qi, sn), "[0]"));
     check(r2.has_value() && r2.value().report["models"].size() == 1 &&
               r2.value().report["models"][0].value("name", std::string()) == "box",
-          "4.5 纯负单模型不加 _mirrored 后缀",
+          "4.5 pure negative single model adds no _mirrored suffix",
           r2.has_value() ? "" : r2.error().message);
     if (r2) {
       u1c::Result<u1c::ThreemfDoc> doc = load_buffer(tmp + "/pureneg.3mf", r2.value().data);
       std::vector<Tri> t = object_triangles(doc.value(), "3D/Objects/box.model");
-      check(t.size() == 1 && t[0] == Tri{{0, 2, 1}}, "4.6 纯负绕序已翻");
+      check(t.size() == 1 && t[0] == Tri{{0, 2, 1}}, "4.6 pure negative winding flipped");
     }
   }
 
-  // ---- 5. strip/fan/退化/材质色 ----------------------------------------------
+  // ---- 5. strip/fan/degenerate/material colors ---------------------------------
   {
-    // strip：4 顶点 u16 索引 [0,1,2,3] → (0,1,2),(1,3,2)
+    // Strip: 4 vertices u16 indices [0,1,2,3] → (0,1,2),(1,3,2)
     GlbBuilder g;
     int pa = g.pos_acc({0, 0, 0, 0.1f, 0, 0, 0.1f, 0.1f, 0, 0, 0.1f, 0});
     int ia = g.idx_acc16({0, 1, 2, 3});
@@ -626,16 +643,16 @@ int main() {
                "},\"indices\":" + std::to_string(ia) + ",\"mode\":5}]");
     u1c::Result<u1c::conv::ThreemfBuffer> r =
         u1c::conv::glb_to_3mf_buffer(g.build(node_leaf(0), "[0]"));
-    check(r.has_value(), "5.1 strip 转换成功", r.has_value() ? "" : r.error().message);
+    check(r.has_value(), "5.1 strip converts", r.has_value() ? "" : r.error().message);
     if (r) {
       u1c::Result<u1c::ThreemfDoc> doc = load_buffer(tmp + "/strip.3mf", r.value().data);
       std::vector<Tri> t = object_triangles(doc.value(), "3D/Objects/mesh_1.model");
       check(t.size() == 2 && t[0] == Tri{{0, 1, 2}} && t[1] == Tri{{1, 3, 2}},
-            "5.1 strip 三角化（奇数位翻转保绕序）");
+            "5.1 strip triangulation (odd positions flip to keep winding)");
     }
   }
   {
-    // fan：[0,1,2,3] → (0,1,2),(0,2,3)
+    // Fan: [0,1,2,3] → (0,1,2),(0,2,3)
     GlbBuilder g;
     int pa = g.pos_acc({0, 0, 0, 0.1f, 0, 0, 0.1f, 0.1f, 0, 0, 0.1f, 0});
     int ia = g.idx_acc({0, 1, 2, 3});
@@ -643,16 +660,16 @@ int main() {
                "},\"indices\":" + std::to_string(ia) + ",\"mode\":6}]");
     u1c::Result<u1c::conv::ThreemfBuffer> r =
         u1c::conv::glb_to_3mf_buffer(g.build(node_leaf(0), "[0]"));
-    check(r.has_value(), "5.2 fan 转换成功", r.has_value() ? "" : r.error().message);
+    check(r.has_value(), "5.2 fan converts", r.has_value() ? "" : r.error().message);
     if (r) {
       u1c::Result<u1c::ThreemfDoc> doc = load_buffer(tmp + "/fan.3mf", r.value().data);
       std::vector<Tri> t = object_triangles(doc.value(), "3D/Objects/mesh_1.model");
       check(t.size() == 2 && t[0] == Tri{{0, 1, 2}} && t[1] == Tri{{0, 2, 3}},
-            "5.2 fan 三角化");
+            "5.2 fan triangulation");
     }
   }
   {
-    // 退化：idx [0,1,2, 0,1,1] → 1 三角 + dropped_degenerate=1
+    // Degenerate: idx [0,1,2, 0,1,1] → 1 triangle + dropped_degenerate=1
     GlbBuilder g;
     int pa = g.pos_acc({0, 0, 0, 0.1f, 0, 0, 0, 0.1f, 0});
     int ia = g.idx_acc({0, 1, 2, 0, 1, 1});
@@ -662,10 +679,10 @@ int main() {
         u1c::conv::glb_to_3mf_buffer(g.build(node_leaf(0), "[0]"));
     check(r.has_value() && r.value().report["models"][0].value("dropped_degenerate", -1) == 1 &&
               r.value().report["models"][0].value("triangles", -1) == 1,
-          "5.3 退化三角形过滤 + 计数", r.has_value() ? "" : r.error().message);
+          "5.3 degenerate triangle filtering + counting", r.has_value() ? "" : r.error().message);
   }
   {
-    // 材质色：0.5 线性灰 → #BCBCBC；无材质 → #808080（filament 槽色）
+    // Material colors: 0.5 linear gray → #BCBCBC; no material → #808080 (filament slot color)
     GlbBuilder g;
     int pa = g.pos_acc({0, 0, 0, 0.1f, 0, 0, 0, 0.1f, 0});
     int pb = g.pos_acc({0.5f, 0, 0, 0.6f, 0, 0, 0.5f, 0.1f, 0});
@@ -676,19 +693,19 @@ int main() {
     std::string nodes = "[{\"name\":\"gray\",\"mesh\":0},{\"name\":\"plain\",\"mesh\":1}]";
     u1c::Result<u1c::conv::ThreemfBuffer> r =
         u1c::conv::glb_to_3mf_buffer(g.build(nodes, "[0,1]"));
-    check(r.has_value(), "5.4 材质转换成功", r.has_value() ? "" : r.error().message);
+    check(r.has_value(), "5.4 materials convert", r.has_value() ? "" : r.error().message);
     if (r) {
       auto has_color = [&](const char* hex) {
         for (const auto& s : r.value().report["filament_slots"])
           if (s.value("color", std::string()) == hex) return true;
         return false;
       };
-      check(has_color("#BCBCBC"), "5.4 线性 0.5 → sRGB #BCBCBC（锚点）");
-      check(has_color("#808080"), "5.4 无材质默认 #808080");
+      check(has_color("#BCBCBC"), "5.4 linear 0.5 → sRGB #BCBCBC (anchor)");
+      check(has_color("#808080"), "5.4 no-material default #808080");
     }
   }
 
-  // ---- 6. buffer ≡ 文件版 + 确定性 -------------------------------------------
+  // ---- 6. buffer ≡ file version + determinism ---------------------------------
   {
     GlbBuilder g;
     int pa = g.pos_acc({0, 0, 0, 0.1f, 0, 0, 0, 0.1f, 0});
@@ -703,18 +720,18 @@ int main() {
     std::string out_path = tmp + "/case_file.3mf";
     u1c::Result<u1c::Json> fr = u1c::conv::glb_to_3mf(glb_path, out_path);
     u1c::Result<u1c::conv::ThreemfBuffer> br = u1c::conv::glb_to_3mf_buffer(glb);
-    check(fr.has_value() && br.has_value(), "6.1 文件/buffer 双路转换成功",
+    check(fr.has_value() && br.has_value(), "6.1 file/buffer dual path converts",
           fr.has_value() || br.has_value() ? "" : fr.error().message);
     if (fr && br) {
       u1c::Result<u1c::ThreemfDoc> fd = u1c::ThreemfDoc::load(out_path);
       u1c::Result<u1c::ThreemfDoc> bd = load_buffer(tmp + "/case_buf.3mf", br.value().data);
       check(fd.has_value() && bd.has_value() && same_entries(fd.value(), bd.value()),
-            "6.1 文件版与内存版产物条目级逐字节一致");
+            "6.1 file version and in-memory version outputs are byte-identical per entry");
       u1c::Json frn = fr.value();
       frn["output"] = "<memory>";
       frn.erase("source");
-      check(frn == br.value().report, "6.2 报告除 output/source 外逐键一致");
-      // 确定性：同请求跨调用条目字节恒等
+      check(frn == br.value().report, "6.2 report keys match except output/source");
+      // Determinism: the same request across calls yields identical entry bytes
       u1c::Result<u1c::conv::ThreemfBuffer> again = u1c::conv::glb_to_3mf_buffer(glb);
       bool det = again.has_value();
       if (det) {
@@ -722,28 +739,28 @@ int main() {
             load_buffer(tmp + "/case_buf2.3mf", again.value().data);
         det = d2.has_value() && bd.has_value() && same_entries(bd.value(), d2.value());
       }
-      check(det, "6.3 同请求跨调用条目字节恒等（p:UUID 种子确定性）");
+      check(det, "6.3 same request across calls yields identical entry bytes (p:UUID seed determinism)");
     }
   }
 
-  // ---- 7. 错误面 --------------------------------------------------------------
+  // ---- 7. Error surface ---------------------------------------------------------
   {
     std::vector<uint8_t> bad_magic(16, 'x');
-    check(err_is(u1c::conv::glb_to_3mf_buffer(bad_magic), u1c::ErrKind::Parse, "魔数"),
-          "7.1 坏魔数 → Parse", "");
+    check(err_is(u1c::conv::glb_to_3mf_buffer(bad_magic), u1c::ErrKind::Parse, "magic mismatch"),
+          "7.1 bad magic → Parse", "");
 
     check(err_is(u1c::conv::glb_to_3mf_buffer(pack_glb("{not json", {})),
-                  u1c::ErrKind::Parse, "GLB 解析失败"),
-          "7.2 坏 JSON → Parse", "");
+                  u1c::ErrKind::Parse, "GLB parse failed"),
+          "7.2 bad JSON → Parse", "");
 
     {
-      GlbBuilder g2;  // 结构健全的载体（空 meshes 会在 cgltf 指针修正期先失败）
+      GlbBuilder g2;  // structurally sound carrier (empty meshes would fail earlier during cgltf pointer fixup)
       int p = g2.pos_acc({0, 0, 0, 0.1f, 0, 0, 0, 0.1f, 0});
       g2.add_mesh("[{\"attributes\":{\"POSITION\":" + std::to_string(p) + "}}]");
       u1c::Result<u1c::conv::ThreemfBuffer> e = u1c::conv::glb_to_3mf_buffer(
           g2.build(node_leaf(0), "[0]",
                    ",\"extensionsRequired\":[\"KHR_draco_mesh_compression\"]"));
-      check(err_is(e, u1c::ErrKind::InvalidArgument, "不支持的必需扩展"),
+      check(err_is(e, u1c::ErrKind::InvalidArgument, "unsupported required extension"),
             "7.3 required draco → InvalidArgument", e.has_value() ? "" : e.error().message);
     }
 
@@ -762,7 +779,7 @@ int main() {
       g2.add_mesh("[{\"attributes\":{\"POSITION\":" + std::to_string(p) +
                   "},\"indices\":" + std::to_string(i) + "}]");
       check(err_is(u1c::conv::glb_to_3mf_buffer(g2.build(node_leaf(0), "[0]")),
-                    u1c::ErrKind::InvalidArgument, "POSITION 必须是"),
+                    u1c::ErrKind::InvalidArgument, "POSITION must be"),
             "7.5 POSITION 5122 → InvalidArgument", "");
     }
     {
@@ -772,8 +789,8 @@ int main() {
       g2.add_mesh("[{\"attributes\":{\"POSITION\":" + std::to_string(p) +
                   "},\"indices\":" + std::to_string(i) + "}]");
       check(err_is(u1c::conv::glb_to_3mf_buffer(g2.build(node_leaf(0), "[0]")),
-                    u1c::ErrKind::Parse, "非有限值"),
-            "7.6 NaN 顶点 → Parse", "");
+                    u1c::ErrKind::Parse, "not finite"),
+            "7.6 NaN vertex → Parse", "");
     }
     {
       GlbBuilder g2;
@@ -782,21 +799,22 @@ int main() {
       g2.add_mesh("[{\"attributes\":{\"POSITION\":" + std::to_string(p) +
                   "},\"indices\":" + std::to_string(i) + "}]");
       check(err_is(u1c::conv::glb_to_3mf_buffer(g2.build(node_leaf(0), "[0]")),
-                    u1c::ErrKind::Parse, "索引越界"),
-            "7.7 索引越界 → Parse", "");
+                    u1c::ErrKind::Parse, "index out of bounds"),
+            "7.7 index out of bounds → Parse", "");
     }
-    {  // 环：nodes[0] → nodes[1] → nodes[0]。cgltf 在解析期即拒（多父/环结构
-       // 非法）——更早于本仓 census 的 on_path 检查（后者是解析后的纵深防御）
+    {  // Cycle: nodes[0] → nodes[1] → nodes[0]. cgltf rejects at parse time
+       // (multi-parent/cyclic structure is illegal) — earlier than this repo's
+       // census on_path check (the latter is post-parse defense in depth)
       GlbBuilder g2;
       int p = g2.pos_acc({0, 0, 0, 0.1f, 0, 0, 0, 0.1f, 0});
       g2.add_mesh("[{\"attributes\":{\"POSITION\":" + std::to_string(p) + "}}]");
       std::string nodes = "[{\"mesh\":0,\"children\":[1]},{\"children\":[0]}]";
       u1c::Result<u1c::conv::ThreemfBuffer> e =
           u1c::conv::glb_to_3mf_buffer(g2.build(nodes, "[0]"));
-      check(err_is(e, u1c::ErrKind::Parse, "GLB 解析失败"),
-            "7.8 节点环 → 解析期拒绝（不悬挂不崩溃）", e.has_value() ? "" : e.error().message);
+      check(err_is(e, u1c::ErrKind::Parse, "GLB parse failed"),
+            "7.8 node cycle → rejected at parse time (no hang, no crash)", e.has_value() ? "" : e.error().message);
     }
-    {  // 深度 34 链（根 = 深度 0，叶在深度 33）
+    {  // Depth-34 chain (root = depth 0, leaf at depth 33)
       GlbBuilder g2;
       int p = g2.pos_acc({0, 0, 0, 0.1f, 0, 0, 0, 0.1f, 0});
       g2.add_mesh("[{\"attributes\":{\"POSITION\":" + std::to_string(p) + "}}]");
@@ -805,35 +823,35 @@ int main() {
         nodes += (i ? "," : "") + std::string("{\"children\":[") + std::to_string(i + 1) + "]}";
       nodes += ",{\"mesh\":0}]";
       check(err_is(u1c::conv::glb_to_3mf_buffer(g2.build(nodes, "[0]")),
-                    u1c::ErrKind::InvalidArgument, "层级过深"),
-            "7.9 层深 34 → InvalidArgument", "");
+                    u1c::ErrKind::InvalidArgument, "hierarchy too deep"),
+            "7.9 depth 34 → InvalidArgument", "");
     }
     {
       GlbBuilder g2;
       int p = g2.pos_acc({0, 0, 0, 0.1f, 0, 0, 0, 0.1f, 0});
       g2.add_mesh("[{\"attributes\":{\"POSITION\":" + std::to_string(p) + "}}]");
       check(err_is(u1c::conv::glb_to_3mf_buffer(g2.build("[]", "[]")),
-                    u1c::ErrKind::InvalidArgument, "场景为空"),
-            "7.10 空场景 → InvalidArgument", "");
+                    u1c::ErrKind::InvalidArgument, "scene is empty"),
+            "7.10 empty scene → InvalidArgument", "");
     }
     {
-      GlbBuilder g2;  // 仅点图元 → 全跳过 → 场景为空（无有效几何）
+      GlbBuilder g2;  // point primitives only → all skipped → scene is empty (no valid geometry)
       int p = g2.pos_acc({0, 0, 0, 0.1f, 0, 0, 0, 0.1f, 0});
       g2.add_mesh("[{\"attributes\":{\"POSITION\":" + std::to_string(p) + "},\"mode\":0}]");
       check(err_is(u1c::conv::glb_to_3mf_buffer(g2.build(node_leaf(0), "[0]")),
-                    u1c::ErrKind::InvalidArgument, "无有效几何"),
-            "7.11 仅点图元 → 无有效几何", "");
+                    u1c::ErrKind::InvalidArgument, "no valid geometry"),
+            "7.11 point primitives only → no valid geometry", "");
     }
     {
       check(err_is(u1c::conv::glb_to_3mf_buffer(std::vector<uint8_t>()),
-                    u1c::ErrKind::Parse, "魔数"),
-            "7.12 空字节 → Parse", "");
+                    u1c::ErrKind::Parse, "magic mismatch"),
+            "7.12 empty bytes → Parse", "");
     }
   }
 
-  // ---- 8. options 参数面（settings 四键 + color_overrides）+ glb_scan ----------
+  // ---- 8. options parameter surface (settings four keys + color_overrides) + glb_scan ----------
   {
-    // 载体：两 mesh（gray 材质 0.5 线性灰 / plain 无材质），双顶层节点
+    // Carrier: two meshes (gray material 0.5 linear gray / plain no material), two top-level nodes
     auto build_two = []() {
       GlbBuilder g;
       int pa = g.pos_acc({0, 0, 0, 0.1f, 0, 0, 0, 0.1f, 0});
@@ -852,39 +870,39 @@ int main() {
       return nullptr;
     };
 
-    // 8.1 settings 四键（nozzle 0.6 → resolved 回显 + 机型变体切换）
+    // 8.1 settings four keys (nozzle 0.6 → resolved echo + machine variant switch)
     {
       u1c::Json opt = u1c::Json{{"nozzle", "0.6"}};
       u1c::Result<u1c::conv::ThreemfBuffer> r =
           u1c::conv::glb_to_3mf_buffer(build_two(), opt);
-      check(r.has_value(), "8.1 options settings 转换成功",
+      check(r.has_value(), "8.1 options settings convert",
             r.has_value() ? "" : r.error().message);
       if (r) {
         const u1c::Json& st = r.value().report["settings"];
         check(st.value("nozzle", std::string()) == "0.6" &&
                   st.value("machine_id", std::string()) == "Snapmaker U1 (0.6 nozzle)",
-              "8.1 nozzle 0.6 → 机型变体 Snapmaker U1 (0.6 nozzle)");
+              "8.1 nozzle 0.6 → machine variant Snapmaker U1 (0.6 nozzle)");
       }
     }
 
-    // 8.2 color_overrides 全覆盖同色 → 单槽；部分覆盖 → 材质色保留
+    // 8.2 color_overrides: full override with one color → single slot; partial override → material color kept
     {
       u1c::Json both = u1c::Json{{"color_overrides",
                                   u1c::Json{{"gray", "#112233"}, {"plain", "#112233"}}}};
       u1c::Result<u1c::conv::ThreemfBuffer> r = u1c::conv::glb_to_3mf_buffer(build_two(), both);
-      check(r.has_value(), "8.2 全覆盖转换成功", r.has_value() ? "" : r.error().message);
+      check(r.has_value(), "8.2 full override converts", r.has_value() ? "" : r.error().message);
       if (r) {
         const u1c::Json& rep = r.value().report;
         check(rep["filament_slots"].size() == 1 &&
                   slot_of(rep, "#112233") != nullptr &&
                   (*slot_of(rep, "#112233"))["models"].size() == 2,
-              "8.2 全覆盖同色 → 单耗材槽含双部件");
+              "8.2 full override with one color → a single filament slot holding both parts");
         check(slot_of(rep, "#BCBCBC") == nullptr && slot_of(rep, "#808080") == nullptr,
-              "8.2 材质默认色不再分槽");
+              "8.2 material default colors no longer split into slots");
       }
       u1c::Json part = u1c::Json{{"color_overrides", u1c::Json{{"plain", "#445566"}}}};
       u1c::Result<u1c::conv::ThreemfBuffer> r2 = u1c::conv::glb_to_3mf_buffer(build_two(), part);
-      check(r2.has_value(), "8.2 部分覆盖转换成功", r2.has_value() ? "" : r2.error().message);
+      check(r2.has_value(), "8.2 partial override converts", r2.has_value() ? "" : r2.error().message);
       if (r2) {
         const u1c::Json& rep = r2.value().report;
         const u1c::Json* s1 = slot_of(rep, "#BCBCBC");
@@ -892,12 +910,13 @@ int main() {
         check(s1 && s2 && (*s1)["models"].size() == 1 &&
                   (*s1)["models"][0].get<std::string>() == "gray" &&
                   (*s2)["models"][0].get<std::string>() == "plain",
-              "8.2 部分覆盖：gray 保持材质色 #BCBCBC、plain 换 #445566");
+              "8.2 partial override: gray keeps material color #BCBCBC, plain switches to #445566");
       }
     }
 
-    // 8.3 options 参数面：全键表工艺键（正向落盘/回显）+ 错误面（非对象 /
-    //     未知键 / 坏值 / 坏色 / 未知部件）
+    // 8.3 options parameter surface: full-table process keys (positive landing/echo)
+    //     + error surface (non-object / unknown key / bad value / bad color /
+    //     unknown part)
     {
       std::vector<uint8_t> glb = build_two();
       u1c::Json craft = u1c::Json{{"nozzle", "0.6"},
@@ -906,14 +925,14 @@ int main() {
                                    {"ironing_type", "top"},
                                    {"initial_layer_speed", "35"}};
       u1c::Result<u1c::conv::ThreemfBuffer> ok_r = u1c::conv::glb_to_3mf_buffer(glb, craft);
-      check(ok_r.has_value(), "8.3 全键表工艺键转换成功",
+      check(ok_r.has_value(), "8.3 full-table process keys convert",
             ok_r.has_value() ? "" : ok_r.error().message);
       if (ok_r) {
         const u1c::Json& st = ok_r.value().report["settings"];
         check(st["nozzle"] == "0.6" && st["layer_height"] == "0.12" &&
                   st["wall_loops"] == "3" && st["ironing_type"] == "top" &&
                   st["initial_layer_speed"] == "35",
-              "8.3 settings 回显校验后原样（槽位键 + 直写工艺键）", st.dump());
+              "8.3 settings echoed verbatim after validation (slot keys + direct-write process keys)", st.dump());
         u1c::Result<u1c::ThreemfDoc> doc =
             load_buffer(tmp + "/craft.3mf", ok_r.value().data);
         bool land = false;
@@ -926,54 +945,54 @@ int main() {
                    cfg["printer_settings_id"] == "Snapmaker U1 (0.6 nozzle)";
           }
         }
-        check(land, "8.3 工艺键直写 project_settings（槽位键随机型链带入）",
+        check(land, "8.3 process keys written directly into project_settings (slot keys carried in via the machine chain)",
               doc.has_value() ? "" : doc.error().message);
       }
       u1c::Json arr = u1c::Json::array();
       arr.push_back("nozzle");
       check(err_is(u1c::conv::glb_to_3mf_buffer(glb, arr), u1c::ErrKind::InvalidArgument,
-                   "options: 必须是对象"),
-            "8.3 options 非对象 → InvalidArgument", "");
+                   "options: must be an object"),
+            "8.3 options non-object → InvalidArgument", "");
       u1c::Json unk = u1c::Json{{"threads", "8"}};
       check(err_is(u1c::conv::glb_to_3mf_buffer(glb, unk), u1c::ErrKind::InvalidArgument,
-                   "settings: 未知字段 threads"),
-            "8.3 未知 settings 键 → InvalidArgument（与 manifest/mesh 同文案）", "");
+                   "settings: unknown field threads"),
+            "8.3 unknown settings key → InvalidArgument (same message as manifest/mesh)", "");
       u1c::Json badnum = u1c::Json{{"wall_loops", 3}};
       check(err_is(u1c::conv::glb_to_3mf_buffer(glb, badnum), u1c::ErrKind::InvalidArgument,
-                   "settings.wall_loops: 必须是字符串"),
-            "8.3 数字值 → InvalidArgument（只检不归一）", "");
+                   "settings.wall_loops: must be a string"),
+            "8.3 numeric value → InvalidArgument (validate only, no normalization)", "");
       u1c::Json badenum = u1c::Json{{"ironing_type", "zzz"}};
       check(err_is(u1c::conv::glb_to_3mf_buffer(glb, badenum), u1c::ErrKind::InvalidArgument,
-                   "settings.ironing_type: 必须是以下值之一"),
-            "8.3 坏枚举 → InvalidArgument（表内 enum_values 裁决）", "");
+                   "settings.ironing_type: must be one of the following values"),
+            "8.3 bad enum → InvalidArgument (ruled by the table's enum_values)", "");
       u1c::Json badc = u1c::Json{{"color_overrides", u1c::Json{{"gray", "blue"}}}};
       check(err_is(u1c::conv::glb_to_3mf_buffer(glb, badc), u1c::ErrKind::InvalidArgument,
                    "#RRGGBB"),
-            "8.3 坏色 → InvalidArgument", "");
+            "8.3 bad color → InvalidArgument", "");
       u1c::Json ghost = u1c::Json{{"color_overrides", u1c::Json{{"no_such_part", "#112233"}}}};
       check(err_is(u1c::conv::glb_to_3mf_buffer(glb, ghost), u1c::ErrKind::InvalidArgument,
-                   "未知部件"),
-            "8.3 未知部件名 → InvalidArgument（防 scan/convert 配置漂移）", "");
+                   "unknown part"),
+            "8.3 unknown part name → InvalidArgument (guards against scan/convert config drift)", "");
     }
 
-    // 8.4 空对象 ≡ 无参（默认产物不变——v1 行为回归）
+    // 8.4 empty object ≡ no argument (default output unchanged — v1 behavior regression)
     {
       std::vector<uint8_t> glb = build_two();
       u1c::Result<u1c::conv::ThreemfBuffer> a = u1c::conv::glb_to_3mf_buffer(glb);
       u1c::Result<u1c::conv::ThreemfBuffer> b =
           u1c::conv::glb_to_3mf_buffer(glb, u1c::Json::object());
       u1c::Result<u1c::ThreemfDoc> da = a ? load_buffer(tmp + "/opt_a.3mf", a.value().data)
-                                          : u1c::Result<u1c::ThreemfDoc>(u1c::fail(u1c::ErrKind::Internal, "转换失败"));
+                                          : u1c::Result<u1c::ThreemfDoc>(u1c::fail(u1c::ErrKind::Internal, "conversion failed"));
       u1c::Result<u1c::ThreemfDoc> db = b ? load_buffer(tmp + "/opt_b.3mf", b.value().data)
-                                          : u1c::Result<u1c::ThreemfDoc>(u1c::fail(u1c::ErrKind::Internal, "转换失败"));
+                                          : u1c::Result<u1c::ThreemfDoc>(u1c::fail(u1c::ErrKind::Internal, "conversion failed"));
       check(a.has_value() && b.has_value() && da.has_value() && db.has_value() &&
                 same_entries(da.value(), db.value()),
-            "8.4 空对象与缺省参数产物逐条目一致");
+            "8.4 empty object and omitted argument produce identical outputs per entry");
     }
 
-    // 8.5 glb_scan：名单（含 _mirrored）+ 默认色 + 未引用告警 + 与转换一致
+    // 8.5 glb_scan: name list (incl. _mirrored) + default colors + unreferenced warning + consistency with conversion
     {
-      // 混用符号 + 一个未引用 mesh（mesh 2 不入场景）
+      // Mixed signs + one unreferenced mesh (mesh 2 not in the scene)
       GlbBuilder g;
       int pa = g.pos_acc({0, 0, 0, 0.1f, 0, 0, 0, 0.1f, 0});
       int ia = g.idx_acc({0, 1, 2});
@@ -991,7 +1010,7 @@ int main() {
           std::string_view(reinterpret_cast<const char*>(glb.data()), glb.size()));
 
       u1c::Result<u1c::Json> sc = u1c::conv::glb_scan(glb_path);
-      check(sc.has_value(), "8.5 glb_scan 成功", sc.has_value() ? "" : sc.error().message);
+      check(sc.has_value(), "8.5 glb_scan succeeds", sc.has_value() ? "" : sc.error().message);
       bool names_ok = false, colors_ok = false, warn_ok = false;
       if (sc) {
         const u1c::Json& ms = sc.value()["models"];
@@ -1003,13 +1022,13 @@ int main() {
                     ms[1].value("color", std::string()) == "#808080";
         warn_ok = false;
         for (const auto& w : sc.value()["warnings"])
-          if (w.get<std::string>().find("未被场景引用") != std::string::npos) warn_ok = true;
+          if (w.get<std::string>().find("is not referenced by the scene") != std::string::npos) warn_ok = true;
       }
-      check(names_ok, "8.5 scan 名单含镜像变体后缀（box / box_mirrored）");
-      check(colors_ok, "8.5 scan 默认色 = 材质推导（无材质 #808080）");
-      check(warn_ok, "8.5 scan warnings 含未引用网格告警");
+      check(names_ok, "8.5 scan name list contains the mirrored variant suffix (box / box_mirrored)");
+      check(colors_ok, "8.5 scan default color = material-derived (no material #808080)");
+      check(warn_ok, "8.5 scan warnings contain the unreferenced mesh warning");
 
-      // scan 名单 ≡ 转换报告名单（同一文件解析确定性）
+      // scan name list ≡ conversion report name list (deterministic parse of the same file)
       u1c::Result<u1c::conv::ThreemfBuffer> cv = u1c::conv::glb_to_3mf_buffer(glb);
       bool same = sc && cv;
       if (same) {
@@ -1019,25 +1038,27 @@ int main() {
           same = rm[i].value("name", std::string()) ==
                  sc.value()["models"][i].value("name", std::string());
       }
-      check(same, "8.5 scan 与 convert 模型名单逐字一致（color_overrides 键域）");
+      check(same, "8.5 scan and convert model name lists match verbatim (color_overrides key domain)");
 
-      // scan 错误面：文件缺失 → NotFound；坏魔数 → Parse
+      // scan error surface: missing file → NotFound; bad magic → Parse
       check(err_is(u1c::conv::glb_scan(tmp + "/no_such.glb"), u1c::ErrKind::NotFound,
                    "file not found"),
-            "8.5 scan 文件缺失 → NotFound", "");
+            "8.5 scan missing file → NotFound", "");
       std::string bad = tmp + "/scan_bad.glb";
       u1c::fsio::write_file(bad, "not a glb container");
-      check(err_is(u1c::conv::glb_scan(bad), u1c::ErrKind::Parse, "魔数"),
-            "8.5 scan 坏魔数 → Parse", "");
+      check(err_is(u1c::conv::glb_scan(bad), u1c::ErrKind::Parse, "magic mismatch"),
+            "8.5 scan bad magic → Parse", "");
     }
   }
 
-  // ---- 9. max_colors 颜色上限（1-32 缺省 32；>N 聚色到 ≤N） ------------------
+  // ---- 9. max_colors color cap (1-32, default 32; >N clusters colors down to ≤N) ------------------
   {
-    // 色表（work/gen_maxcolors_table.py 离线生成并验证）：21 远色头两两
-    // ΔE(CIE76) ≥ 41 > 聚色阈值 40（贪心零并簇）+ 19 近重色（对头 ∈ [8,15]、
-    // 对其余头 ≥ 41 → 贪心各归唯头簇）。factor = srgb_lin(byte/255)，9 位
-    // 十进制经 float32（cgltf_float）→ linear_to_srgb_byte 逐字节还原。
+    // Color table (generated and verified offline by work/gen_maxcolors_table.py):
+    // 21 far-color heads pairwise ΔE(CIE76) ≥ 41 > the clustering threshold 40
+    // (greedy merges zero clusters) + 19 near-duplicates (vs the head ∈ [8,15],
+    // vs all other heads ≥ 41 → greedy assigns each to its unique head
+    // cluster). factor = srgb_lin(byte/255); the 9 decimal digits pass through
+    // float32 (cgltf_float) → linear_to_srgb_byte restores them byte-exact.
     struct McColor { double f[3]; const char* hex; };
     const McColor far21[] = {
         {{0.00212468888, 0.0122864884, 0.0578054302}, "#071D44"},
@@ -1085,8 +1106,10 @@ int main() {
     };
     const int NFAR = 21, NDUP = 19, NTOTAL = 40;
 
-    // 独立 ΔE 自检（镜像 filament.cpp 公式，不复用内核代码）：远色两两
-    // ≥ 41、近重色对全体远色最近距 ∈ [8,15]（对头）——防色表誊抄漂移。
+    // Independent ΔE self-check (mirrors the filament.cpp formula, reusing no
+    // kernel code): far colors pairwise ≥ 41; each near-duplicate's nearest
+    // distance to all far colors ∈ [8,15] (its head) — guards against
+    // transcription drift in the color table.
     {
       auto lin = [](double u) {
         return u <= 0.04045 ? u / 12.92 : std::pow((u + 0.055) / 1.055, 2.4);
@@ -1121,14 +1144,14 @@ int main() {
           max_dup_head = std::max(max_dup_head, v < 20.0 ? v : 0);
           min_dup_other = std::min(min_dup_other, v < 20.0 ? 1e9 : v);
         }
-      check(min_far >= 41.0, "9.0 色表自检：远色两两 ΔE ≥ 41（阈值 40 上方）",
+      check(min_far >= 41.0, "9.0 color table self-check: far colors pairwise ΔE ≥ 41 (above threshold 40)",
             "min=" + jnum(min_far));
       check(max_dup_head >= 8.0 && max_dup_head <= 15.0,
-            "9.0 色表自检：每近重色对某头 ΔE ∈ [8,15]（贪心必并簇）");
-      check(min_dup_other >= 41.0, "9.0 色表自检：近重色对其余头 ΔE ≥ 41（不误并）");
+            "9.0 color table self-check: each near-duplicate has ΔE ∈ [8,15] to some head (greedy must merge)");
+      check(min_dup_other >= 41.0, "9.0 color table self-check: near-duplicates ΔE ≥ 41 to the other heads (no false merge)");
     }
 
-    // 载体：n 个远色（取前缀）+ 全部近重色 = 40 色平铺 GLB（每 mesh 一材质）
+    // Carrier: n far colors (prefix) + all near-duplicates = 40-color flat GLB (one material per mesh)
     auto build_n = [&](int nfar, bool with_dups) {
       GlbBuilder g;
       std::vector<int> pos = {g.pos_acc({0, 0, 0, 0.1f, 0, 0, 0, 0.1f, 0})};
@@ -1147,15 +1170,16 @@ int main() {
       for (int i = 0; i < nfar; ++i) push(far21[i]);
       if (with_dups)
         for (int i = 0; i < NDUP; ++i) push(dup19[i]);
-      return g.build(nodes, "[" + roots + "]");  // roots 须带括号（见 §1 用例）
+      return g.build(nodes, "[" + roots + "]");  // roots needs the brackets (see the §1 case)
     };
 
-    // 9.1 默认（缺省 32）：40 色 → 贪心 21 簇 ≤ 32 → cluster，merges=19；
-    //     槽色 = 远色头序（簇首），分组并集覆盖 0..39，跨调用确定性
+    // 9.1 Default (32): 40 colors → greedy 21 clusters ≤ 32 → cluster,
+    //     merges=19; slot colors = far-head order (cluster heads); the
+    //     grouping union covers 0..39; deterministic across calls
     {
       std::vector<uint8_t> glb = build_n(NFAR, true);
       u1c::Result<u1c::conv::ThreemfBuffer> r = u1c::conv::glb_to_3mf_buffer(glb);
-      check(r.has_value(), "9.1 40 色默认转换成功", r.has_value() ? "" : r.error().message);
+      check(r.has_value(), "9.1 40-color default converts", r.has_value() ? "" : r.error().message);
       if (r) {
         const u1c::Json& ca = r.value().report["count_align"];
         check(ca.value("n_source", -1) == NTOTAL && ca.value("m_template", -1) == 32 &&
@@ -1163,20 +1187,20 @@ int main() {
                   ca.value("status", std::string()) == "cluster" &&
                   ca.value("forced", true) == false &&
                   ca["merges"].size() == NDUP,
-              "9.1 count_align = 40→21 cluster（贪心并 19，未触发强制合并）");
+              "9.1 count_align = 40→21 cluster (greedy merges 19, forced merge not triggered)");
         const u1c::Json& slots = r.value().report["filament_slots"];
-        check(slots.size() == NFAR, "9.1 输出 21 槽（≤ 32）");
+        check(slots.size() == NFAR, "9.1 outputs 21 slots (≤ 32)");
         bool head_order = slots.size() == NFAR;
         for (int i = 0; head_order && i < NFAR; ++i)
           head_order = slots[i].value("color", std::string()) == far21[i].hex;
-        check(head_order, "9.1 槽色 = 远色头序（代表色取组内首个）");
+        check(head_order, "9.1 slot colors = far-head order (representative color is the first of each group)");
         std::vector<bool> hit(NTOTAL, false);
         int covered = 0;
         for (const auto& s : slots)
           for (int si : s["source_indices"]) {
             if (!hit[si]) { hit[si] = true; ++covered; }
           }
-        check(covered == NTOTAL, "9.1 分组并集恰覆盖 0..39（防丢色）");
+        check(covered == NTOTAL, "9.1 grouping union covers exactly 0..39 (no color loss)");
         u1c::Result<u1c::conv::ThreemfBuffer> r2 = u1c::conv::glb_to_3mf_buffer(glb);
         bool det = r2.has_value();
         if (det) {
@@ -1186,52 +1210,53 @@ int main() {
             det = s2[i].value("color", std::string()) ==
                   slots[i].value("color", std::string());
         }
-        check(det, "9.1 同请求跨调用槽色序列恒等（确定性）");
+        check(det, "9.1 same request across calls yields identical slot color sequences (deterministic)");
       }
     }
 
-    // 9.2 max_colors=16：21 簇 > 16 → 最近簇对强制合并到恰 16（forced_merge）
+    // 9.2 max_colors=16: 21 clusters > 16 → nearest cluster pairs force-merged down to exactly 16 (forced_merge)
     {
       std::vector<uint8_t> glb = build_n(NFAR, true);
       u1c::Json opt = u1c::Json{{"max_colors", 16}};
       u1c::Result<u1c::conv::ThreemfBuffer> r = u1c::conv::glb_to_3mf_buffer(glb, opt);
-      check(r.has_value(), "9.2 max_colors=16 转换成功", r.has_value() ? "" : r.error().message);
+      check(r.has_value(), "9.2 max_colors=16 converts", r.has_value() ? "" : r.error().message);
       if (r) {
         const u1c::Json& ca = r.value().report["count_align"];
         check(ca.value("n_source", -1) == NTOTAL && ca.value("m_template", -1) == 16 &&
                   ca.value("k_out", -1) == 16 &&
                   ca.value("status", std::string()) == "forced_merge" &&
                   ca.value("forced", false) == true && ca["merges"].size() == 14,
-              "9.2 count_align = 40→16 forced_merge（强制合并 5 次 + 贪心 19）");
+              "9.2 count_align = 40→16 forced_merge (5 forced merges + 19 greedy)");
       }
     }
 
-    // 9.3 ≤N 直通：12 色默认 → trim（k=12, m=32——旧模板 8 槽口径已放开）；
-    //     3 色 max_colors=3 → direct（n == m 不聚色）
+    // 9.3 ≤N direct pass-through: 12 colors default → trim (k=12, m=32 — the
+    //     old template 8-slot limit is lifted); 3 colors max_colors=3 →
+    //     direct (n == m, no clustering)
     {
       std::vector<uint8_t> glb12 = build_n(12, false);
       u1c::Result<u1c::conv::ThreemfBuffer> r12 = u1c::conv::glb_to_3mf_buffer(glb12);
-      check(r12.has_value(), "9.3 12 色默认转换成功", r12.has_value() ? "" : r12.error().message);
+      check(r12.has_value(), "9.3 12-color default converts", r12.has_value() ? "" : r12.error().message);
       if (r12) {
         const u1c::Json& ca = r12.value().report["count_align"];
         const u1c::Json& slots = r12.value().report["filament_slots"];
         check(ca.value("n_source", -1) == 12 && ca.value("m_template", -1) == 32 &&
                   ca.value("k_out", -1) == 12 &&
                   ca.value("status", std::string()) == "trim" && slots.size() == 12,
-              "9.3 12 色 ≤ 32 → trim 1:1 直通（不再受模板 8 槽约束）");
+              "9.3 12 colors ≤ 32 → trim 1:1 pass-through (no longer bound by the template 8-slot limit)");
       }
       std::vector<uint8_t> glb3 = build_n(3, false);
       u1c::Json opt3 = u1c::Json{{"max_colors", 3}};
       u1c::Result<u1c::conv::ThreemfBuffer> r3 = u1c::conv::glb_to_3mf_buffer(glb3, opt3);
-      check(r3.has_value(), "9.3 3 色 max_colors=3 转换成功", r3.has_value() ? "" : r3.error().message);
+      check(r3.has_value(), "9.3 3-color max_colors=3 converts", r3.has_value() ? "" : r3.error().message);
       if (r3) {
         const u1c::Json& ca = r3.value().report["count_align"];
         check(ca.value("k_out", -1) == 3 && ca.value("status", std::string()) == "direct",
-              "9.3 n == m → direct（1:1 不聚色）");
+              "9.3 n == m → direct (1:1, no clustering)");
       }
     }
 
-    // 9.4 错误面：0 / -1 / 33 / 1.5 / "16" / true → InvalidArgument "1-32"
+    // 9.4 Error surface: 0 / -1 / 33 / 1.5 / "16" / true → InvalidArgument "1-32"
     {
       std::vector<uint8_t> glb = build_n(2, false);
       const std::pair<u1c::Json, const char*> bads[] = {
@@ -1255,6 +1280,6 @@ int main() {
     std::printf("\nFAILED: %d\n", g_failed);
     return 2;
   }
-  std::printf("\n全部通过\n");
+  std::printf("\nall passed\n");
   return 0;
 }

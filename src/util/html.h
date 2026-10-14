@@ -1,6 +1,7 @@
-// html.unescape（internal）—— 项目信息字段清洗用。
-// 算法逐行为照抄 CPython Lib/html/__init__.py（命名表为生成快照 html_entities.inc）。
-// Python str 空白语义（py_strip 等）已迁 util/text.h。
+// html.unescape (internal) — used to clean project info fields.
+// The algorithm copies CPython Lib/html/__init__.py behavior line by line
+// (the named-entity table is the generated snapshot html_entities.inc).
+// Python str whitespace semantics (py_strip etc.) have moved to util/text.h.
 #pragma once
 
 #include <string>
@@ -8,8 +9,10 @@
 
 namespace u1c::html {
 
-// Python html.unescape(s)：命名 + 数字字符引用 → Unicode（UTF-8 出）。
-// 命名最长回退、数字引用宽译码/删除表、代理区与 >10FFFF → U+FFFD。
+// Python html.unescape(s): named + numeric character references → Unicode
+// (UTF-8 output). Longest-match fallback for named references, the wide
+// decode/delete table for numeric references, surrogates and >10FFFF →
+// U+FFFD.
 std::string unescape(std::string_view s);
 
 }  // namespace u1c::html

@@ -25,7 +25,7 @@ const std::string* ThreemfDoc::get_text(const std::string& name) const {
 
 void ThreemfDoc::set_text(std::string name, std::string data) {
   for (auto& e : entries) {
-    if (e.first == name) {  // dict 语义：同名覆值，占位不动
+    if (e.first == name) {  // dict semantics: same name overwrites the value in place, position unchanged
       e.second = std::move(data);
       return;
     }
@@ -81,7 +81,7 @@ Result<ThreemfDoc> ThreemfDoc::load_raw(const std::string& path) {
       return fail(ErrKind::Threemf, "not a valid 3mf/zip: " + text::py_path_str(path));
     }
     std::string name(stat.m_filename);
-    if (doc.has(name)) {  // 重名条目不静默遮蔽——往返会改文件内容且无诊断
+    if (doc.has(name)) {  // duplicate entries are not silently shadowed — a round trip would alter file content with no diagnostic
       mz_zip_reader_end(&zip);
       mz_free(data);
       return fail(ErrKind::Threemf,
@@ -104,8 +104,10 @@ Result<ThreemfDoc> ThreemfDoc::load(const std::string& path) {
   return doc;
 }
 
-// 内存打包：save 的 zip 组装前置（同条目序/同压缩级，落盘版即本产物写文件）。
-// pack 失败文案不再带 path（无路径语境；save 侧写文件失败仍带全路径）。
+// In-memory pack: the zip-assembly step ahead of save (same entry order /
+// same compression level; the on-disk version is this artifact written to a
+// file). pack failure messages no longer carry a path (no path context;
+// save-side write failures still carry the full path).
 Result<std::vector<uint8_t>> ThreemfDoc::pack() const {
   mz_zip_archive zip{};
   if (!mz_zip_writer_init_heap(&zip, 0, 0)) {
@@ -113,7 +115,7 @@ Result<std::vector<uint8_t>> ThreemfDoc::pack() const {
   }
   bool ok = true;
   for (const auto& [name, data] : entries) {
-    // zip-slip guard：不写出逃逸压缩包根的条目
+    // zip-slip guard: entries escaping the archive root are not written
     if (!name.empty() && name[0] == '/') continue;
     bool dotdot = false;
     size_t seg = 0;
@@ -143,7 +145,7 @@ Result<std::vector<uint8_t>> ThreemfDoc::pack() const {
 }
 
 Result<void> ThreemfDoc::save(const std::string& path) const {
-  // mkdir parents（忽略失败，写入时统一报错）
+  // mkdir parents (failures ignored; reported uniformly at write time)
   auto slash = path.find_last_of("/\\");
   if (slash != std::string::npos && slash > 0) fsio::make_dirs(path.substr(0, slash));
   Result<std::vector<uint8_t>> packed = pack();

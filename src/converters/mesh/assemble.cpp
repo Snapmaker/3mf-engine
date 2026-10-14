@@ -1,53 +1,79 @@
-// 组装核心（conv::detail）：Scene 场景树组装请求（assets 资源表 + nodes
-// 顶层森林）→ Orca 工程 3MF（步骤 3-9：settings 解析 → 模板/规则装载 →
-// project_settings 组装 → 逐资源对象文件 → 对象组展开/板心重定位/主文档 →
-// 打包 → 报告）。上游入口：stl/stl.cpp（manifest 清单文件版 + 内存字节版）、
-// mesh/mesh.cpp（内存索引网格）、glb/glb.cpp 与 threemf/generic.cpp（直建
-// 场景树）；数据模型与共用校验叶见 assemble.h。
+// Assembly core (conv::detail): a Scene scene-tree assembly request (assets
+// asset table + nodes top-level forest) -> Orca project 3MF (steps 3-9:
+// settings parsing -> template/rules loading -> project_settings assembly ->
+// per-asset object files -> object group expansion / plate-center relocation
+// / main document -> packaging -> report). Upstream entry points: stl/stl.cpp
+// (manifest file version + in-memory bytes version), mesh/mesh.cpp (in-memory
+// indexed meshes), glb/glb.cpp and threemf/generic.cpp (build the scene tree
+// directly); the data model and shared validation leaves are in assemble.h.
 //
-// 输出结构（对齐 Bambu/Orca 导出器 bbs_3mf.cpp 的多 part 对象格式）：
-// - 每个根装配 → 板上一个对象：3dmodel.model 里一个容器 <object>（多
-//   <component p:path> 指向各零件 mesh 文件，component transform = 装配链
-//   累积摆放），build 一个 <item>；不属于任何装配的模型各自成单 part 对象。
-//   零件 mesh 文件内 <object id> = 全局唯一 vid（component objectid 与
-//   model_settings <part id> 与之对应——Orca 按此匹配 volume 元数据）；
-// - 摆放：对象组世界包围盒中心 → printable_area 板中心（仅 XY 平移，语义
-//   同 Orca 切机 center_plate / 迁移管道几何重定位），Z 原样保留；平移写进
-//   item/assemble transform（mesh 顶点保持世界坐标，零件相对关系由
-//   component transform 承载）。多盘（manifest plate 字段，1..K 连续）时
-//   各盘组独立居中到 Orca 虚拟盘网格上的所在盘区域（列 +X、行 -Y、间距 =
-//   床尺寸 × 1.2，同 geo::kPlateGapRatio），model_settings 逐盘写 <plate>
-//   块（plater_id + model_instance 成员关系 = 盘归属权威）；全组在盘 1 =
-//   未设 plate 时与单盘路径逐字节一致；
-// - Metadata/model_settings.config：逐对象 name + extruder（1 基；Orca 0 =
-//   默认会被回落），多 part 对象逐 part 写 extruder（Orca 语义：单 volume
-//   对象的 part 级 extruder 加载时被擦除，多 part 才生效）+ matrix（4×4
-//   列向量约定 = m12 转置映射）；逐节点属性 property 落同文件——对象级写
-//   <object> 块、零件级写 <part> 块（<metadata key value>，全字符串稀疏，
-//   键域 = 工艺白名单无 role 键，步骤 3.5 表级校验）+ plate/assemble 实例表；
-// - Metadata/project_settings.config：模板 → 机型链 → 工艺链 → 层高默认写
-//   → 工艺键平铺覆盖（全键表驱动，layer_height 亦是普通工艺键）→
-//   耗材段（模型色去重 → 所选预设槽）→ different_settings_to_system，
-//   与迁移管道 convert() 同序走同一批公开接口（mpres/ppres/fil/pipe）。
-// - 输出包零模板 zip 条目直携：OPC 骨架（[Content_Types].xml / 根 .rels）为
-//   生成常量，模板空板缩略图与 slice_info 空壳不携带（Orca 保存/切片时自行
-//   再生成）；模板 3mf 只作为配置基线被读取。源 Core 缩略图（通用 3MF 路径
-//   独有）字节直迁为 Metadata/plate_1.png + model_settings thumbnail_file 键。
-// - 写侧分工：对象文件 mesh 体直接编码（批量顶点/三角形，性能关键面）；
-//   主文档 / 对象 rels / model_settings 走 pugixml（逃逸与良构由库保证，
-//   属性面 ' 与 > 不逃逸、控制字符写数字引用）。
+// Output structure (aligned with the multi-part object format of the
+// Bambu/Orca exporter bbs_3mf.cpp):
+// - Each root assembly -> one object on the plate: one container <object> in
+//   3dmodel.model (multiple <component p:path> pointing at the part mesh
+//   files, component transform = the assembly chain's accumulated
+//   placement), one <item> in build; models not in any assembly each become
+//   a single-part object. Inside a part mesh file, <object id> = the
+//   globally unique vid (component objectid and model_settings <part id>
+//   correspond to it -- Orca matches volume metadata on this);
+// - Placement: object group world bounding-box center -> the printable_area
+//   plate center (XY translation only, same semantics as Orca's
+//   machine-switch center_plate / the migration pipeline's geometry
+//   relocation), Z kept as-is; the translation goes into the item/assemble
+//   transform (mesh vertices stay in world coordinates; the parts' relative
+//   relationships are carried by the component transform). With multiple
+//   plates (manifest plate field, 1..K contiguous), each plate's groups are
+//   centered independently onto their plate region of Orca's virtual plate
+//   grid (columns +X, rows -Y, pitch = bed size x 1.2, same as
+//   geo::kPlateGapRatio), and model_settings writes one <plate> block per
+//   plate (plater_id + model_instance membership = the authoritative plate
+//   assignment); when all groups are on plate 1 / plate is unset, output is
+//   byte-for-byte identical to the single-plate path;
+// - Metadata/model_settings.config: per-object name + extruder (1-based;
+//   Orca 0 = default, gets fallen back), multi-part objects write extruder
+//   per part (Orca semantics: a single-volume object's part-level extruder
+//   is wiped on load, only effective for multi-part) + matrix (4x4
+//   column-vector convention = transposed mapping of m12); per-node property
+//   lands in the same file -- object level into the <object> block, part
+//   level into the <part> block (<metadata key value>, all strings, sparse,
+//   key domain = role-less keys of the process whitelist, table-level
+//   validation in step 3.5) + plate/assemble instance tables;
+// - Metadata/project_settings.config: template -> machine chain -> process
+//   chain -> layer-height default write -> flat process-key overrides (fully
+//   table-driven, layer_height is an ordinary process key too) -> filament
+//   segments (model colors deduped -> chosen preset slots) ->
+//   different_settings_to_system, same order and same batch of public
+//   interfaces as the migration pipeline's convert() (mpres/ppres/fil/pipe).
+// - The output archive carries zero template zip entries directly: the OPC
+//   skeleton ([Content_Types].xml / root .rels) are generated constants; the
+//   template's empty-plate thumbnail and the slice_info stub are not carried
+//   (Orca regenerates them itself on save/slice); the template 3mf is only
+//   read as the configuration baseline. The source Core thumbnail (unique
+//   to the generic 3MF path) is migrated byte-for-byte as
+//   Metadata/plate_1.png + the model_settings thumbnail_file key.
+// - Write-side split: the object files' mesh bodies are encoded directly
+//   (bulk vertices/triangles, a performance-critical face); the main
+//   document / object rels / model_settings go through pugixml (escaping
+//   and well-formedness guaranteed by the library; on the attribute face '
+//   and > are not escaped, control characters are written as numeric
+//   references).
 //
-// 3MF 硬约束落点：v1/v2/v3 MUST 互异 → 焊接后丢弃退化三角形并计数进报告；
-// transform 行向量约定 p' = p·M，4×3 行主序，末行平移；component/item 恒带
-// transform（对齐 Bambu 写出风格）。顶点 %.9g（float32 可精确往返，对齐
-// Orca 坐标写出精度）。
+// 3MF hard-constraint touchpoints: v1/v2/v3 MUST be pairwise distinct ->
+// degenerate triangles are dropped after welding and counted into the
+// report; transform row-vector convention p' = p*M, 4x3 row-major, last row
+// translation; component/item always carry a transform (aligned with
+// Bambu's write-out style). Vertices %.9g (a float32 round-trips exactly;
+// aligned with Orca's coordinate write-out precision).
 //
-// p:UUID 确定性：FNV-1a-128（清单派生 seed，版本 8/variant 位）——同清单在
-// pyd/CLI/DLL 三通道输出逐字节一致（e2e 按解压字节对比的前提）。
+// p:UUID determinism: FNV-1a-128 (manifest-derived seed, version 8/variant
+// bits) -- the same manifest produces byte-identical output across the
+// pyd/CLI/DLL channels (the premise of e2e comparing unpacked bytes).
 //
-// 资产前置：组装依赖模板/预设/规则，须先 u1c::init(仓库根)（否则
-// ErrKind::Init）。内存：上游逐模型流水供网格，对象文件 XML 与 zip 压缩堆
-// 整体驻留——数百 MB 级输入集峰值约输入总量的 2.5 倍。
+// Asset prerequisites: assembly depends on templates/presets/rules; call
+// u1c::init(repo root) first (otherwise ErrKind::Init). Memory: upstream
+// streams meshes per model; object-file XML and zip compression live on the
+// heap as a whole -- for inputs of hundreds of MB, the peak is about 2.5x
+// the total input.
 #include <algorithm>
 #include <array>
 #include <cmath>
@@ -61,7 +87,7 @@
 #include <vector>
 
 #ifdef _WIN32
-#include <intrin.h>  // _umul128（128 位乘法，见下 umul128）
+#include <intrin.h>  // _umul128 (128-bit multiplication, see umul128 below)
 #endif
 
 #include "converters/mesh/assemble.h"
@@ -85,14 +111,16 @@
 namespace u1c::conv::detail {
 namespace {
 
-using fmt::jget;      // 原本地副本收敛至 util
-using text::join;     // 同上
+using fmt::jget;      // formerly local copies, converged into util
+using text::join;     // same as above
 
-// 行向量 12 元素复合 mul12 见 assemble.h（generic 前端共用，自本匿名命名空间
-// 提升为头文件 inline）。
+// Row-vector 12-element composition mul12 is in assemble.h (shared with the
+// generic front end; promoted from this anonymous namespace into a header
+// inline).
 
-// 12 个数空格连接（%g 6 位，与 Orca 导出口径一致）；组合后的浮点残渣
-// （|v| < 1e-10）归零，单位阵保持 "1 0 0 0 1 0 0 0 1 0 0 0" 整洁形态。
+// 12 numbers joined by spaces (%g 6 digits, matching Orca's export
+// convention); floating-point residue after composition (|v| < 1e-10) zeroed
+// so the identity matrix keeps the tidy "1 0 0 0 1 0 0 0 1 0 0 0" form.
 std::string fmt12(const double m[12]) {
   std::string out;
   out.reserve(96);
@@ -107,15 +135,18 @@ std::string fmt12(const double m[12]) {
 
 constexpr double kIdent12[12] = {1, 0, 0, 0, 1, 0, 0, 0, 1, 0, 0, 0};
 
-// 顶点坐标 %.9g：float32 源值 9 位十进制有效数字可精确往返（Orca 同口径）
+// Vertex coordinates %.9g: a float32 source value round-trips exactly with
+// 9 significant decimal digits (same convention as Orca)
 std::string fmt9g(float v) {
   char buf[32];
   std::snprintf(buf, sizeof buf, "%.9g", static_cast<double>(v));
   return buf;
 }
 
-// 行向量 m12（末行平移）→ model_settings part matrix 的 16 数（列向量 4×4
-// 行主序串 = m12 转置映射，平移落第 3/7/11 位；Orca transform3d_from_string）
+// Row-vector m12 (last row translation) -> the 16 numbers of the
+// model_settings part matrix (column-vector 4x4 row-major string = transposed
+// mapping of m12, translation lands at positions 3/7/11; Orca
+// transform3d_from_string)
 std::string fmt_mat16(const double m[12]) {
   const int ix[16] = {0, 3, 6, 9, 1, 4, 7, 10, 2, 5, 8, 11, -1, -1, -1, -1};
   std::string out;
@@ -133,10 +164,10 @@ std::string fmt_mat16(const double m[12]) {
   return out;
 }
 
-// ---- 确定性 p:UUID（FNV-1a-128 + 版本 8/variant 位；只求稳定，无密码学）----
+// ---- Deterministic p:UUID (FNV-1a-128 + version 8/variant bits; stability only, no cryptography) ----
 
-// 128 位乘法：MSVC _umul128 / 非 MSVC __int128（结果同为精确 128 位积，
-// 跨平台逐位一致）
+// 128-bit multiplication: MSVC _umul128 / non-MSVC __int128 (both yield the
+// exact 128-bit product, bitwise-identical across platforms)
 inline uint64_t umul128(uint64_t a, uint64_t b, uint64_t* hi) {
 #ifdef _WIN32
   return _umul128(a, b, hi);
@@ -151,18 +182,18 @@ std::string uuid_of(const std::string& seed) {
   uint64_t h_hi = 0x6c62272e07bb0142ULL, h_lo = 0x62b821756295c58dULL;
   constexpr uint64_t p_hi = 0x0000000001000000ULL, p_lo = 0x000000000000013bULL;
   for (unsigned char c : seed) {
-    h_lo ^= c;  // FNV-1a：先异或后乘
+    h_lo ^= c;  // FNV-1a: xor first, then multiply
     uint64_t t_hi = 0, dummy = 0, cross = 0;
     uint64_t lo = umul128(h_lo, p_lo, &t_hi);
-    cross += umul128(h_lo, p_hi, &dummy);  // 返回值 = 对高 64 位的贡献
+    cross += umul128(h_lo, p_hi, &dummy);  // return value = contribution to the high 64 bits
     cross += umul128(h_hi, p_lo, &dummy);
     h_lo = lo;
-    h_hi = t_hi + cross;  // 无符号回绕 = 丢弃 ≥2^128 进位
+    h_hi = t_hi + cross;  // unsigned wrap-around = drop carries >=2^128
   }
   uint8_t b[16];
   std::memcpy(b, &h_hi, 8);
   std::memcpy(b + 8, &h_lo, 8);
-  b[6] = static_cast<uint8_t>((b[6] & 0x0f) | 0x80);  // version 8（自造命名哈希）
+  b[6] = static_cast<uint8_t>((b[6] & 0x0f) | 0x80);  // version 8 (custom naming hash)
   b[8] = static_cast<uint8_t>((b[8] & 0x3f) | 0x80);  // variant 10xx
   static const char* hex = "0123456789abcdef";
   std::string out;
@@ -177,12 +208,15 @@ std::string uuid_of(const std::string& seed) {
 
 }  // namespace
 
-namespace {  //（续）
+namespace {  // (continued)
 
-// ---- settings 解析（复用内核预设表；访问资产 → 需 u1c::init）----------------
+// ---- settings resolution (reuses the kernel preset tables; touching assets -> requires u1c::init) ----------------
 
-// 链默认层高基线（组装产物契约：工艺链后恒写 0.08，e2e/golden 断言面——
-// 用户层高 = 普通工艺键，在后续覆盖段直写顶掉基线；层高不再有 Settings 槽位）
+// Chain-default layer-height baseline (assembly artifact contract: always
+// writes 0.08 after the process chain, an e2e/golden assertion face -- the
+// user's layer height is an ordinary process key that directly overwrites
+// the baseline in the later override section; layer height no longer has a
+// Settings slot)
 constexpr const char* kChainLayerHeight = "0.08";
 
 struct ResolvedSettings {
@@ -195,44 +229,51 @@ Result<ResolvedSettings> resolve_settings(const Settings& s,
                                           std::vector<std::string>& warnings) {
   ResolvedSettings out;
 
-  // 喷嘴直径档位 → 机型变体（先校验再精确匹配，不带「就近回退」路径）
+  // Nozzle diameter tier -> machine variant (validate first, then exact
+  // match; no "nearest fallback" path)
   std::string nozzle = mpres::norm_nozzle(s.nozzle);
   std::vector<std::string> nozzles = mpres::variant_nozzles();
   if (nozzle.empty() ||
       std::find(nozzles.begin(), nozzles.end(), nozzle) == nozzles.end())
-    return fail(ErrKind::InvalidArgument, "manifest settings.nozzle: 未知喷嘴直径 " +
-                                              s.nozzle + "（可选: " + join("/", nozzles) + "）");
+    return fail(ErrKind::InvalidArgument, "manifest settings.nozzle: unknown nozzle diameter " +
+                                              s.nozzle + " (options: " + join("/", nozzles) + ")");
   out.machine = mpres::variant_for_nozzle(nozzle);
 
-  // 工艺预设：显式指定严格查该机型梯队；缺省先试 "0.20mm Standard@机型"
-  // （仅 0.4 变体存在），缺则回退机型 default_print_profile 并告警
+  // Process preset: an explicit one is looked up strictly within that
+  // machine's tier; the default first tries "0.20mm Standard@machine"
+  // (exists only for the 0.4 variant), falling back to the machine's
+  // default_print_profile with a warning
   if (!s.process_preset.empty()) {
     out.process = ppres::lookup(s.process_preset, out.machine.id);
     if (!out.process)
       return fail(ErrKind::InvalidArgument,
-                  "manifest settings.process_preset: 未知或不兼容工艺预设: " +
-                      s.process_preset + "（机型 " + out.machine.id + "）");
+                  "manifest settings.process_preset: unknown or incompatible process preset: " +
+                      s.process_preset + " (machine " + out.machine.id + ")");
   } else {
     out.process = ppres::lookup("0.20mm Standard @" + out.machine.id, out.machine.id);
     if (!out.process) {
       out.process = ppres::lookup(out.machine.default_print_profile, out.machine.id);
       if (out.process)
-        warnings.push_back("机型 " + out.machine.id + " 无 '0.20mm Standard' 档案，回退默认档案 " +
+        warnings.push_back("machine " + out.machine.id + " has no '0.20mm Standard' profile, falling back to default profile " +
                            out.machine.default_print_profile);
     }
   }
   if (!out.process)
-    return fail(ErrKind::InvalidArgument, "manifest settings.process_preset: 机型 " +
-                                              out.machine.id + " 无可用工艺预设（预设快照异常）");
+    return fail(ErrKind::InvalidArgument, "manifest settings.process_preset: machine " +
+                                              out.machine.id + " has no usable process preset (preset snapshot abnormal)");
 
-  // 耗材预设：不兼容机型时回退链镜像 fil::preset_for 步骤②③——② 同系喷嘴版
-  // （去喷嘴后缀规范名相同、或再加机型限定前缀：基础名 "Generic PLA" 的喷嘴
-  // 版叫 "Generic PLA @U1 0.6 nozzle"，规范名多 "@U1"），③ 同大类兼容预设
-  // （剔 Support/Breakaway/Benchy 专项，Snapmaker 品牌优先）；仍无则沿用原
-  // 预设参数（步骤④同语义）
+  // Filament preset: when incompatible with the machine, mirror the fallback
+  // chain of fil::preset_for steps 2/3 -- step 2: the same-family nozzle
+  // variant (same canonical name with the nozzle suffix removed, or further
+  // qualified with a machine prefix: the nozzle variant of the base name
+  // "Generic PLA" is called "Generic PLA @U1 0.6 nozzle", canonical name adds
+  // "@U1"); step 3: a compatible preset in the same category (dropping the
+  // special Support/Breakaway/Benchy entries, Snapmaker brand preferred); if
+  // still none, keep the original preset's parameters (step 4, same
+  // semantics)
   const presets::FilamentPreset* fp = presets::find_fil_preset(s.filament_preset);
   if (!fp)
-    return fail(ErrKind::InvalidArgument, "manifest settings.filament_preset: 未知耗材预设: " +
+    return fail(ErrKind::InvalidArgument, "manifest settings.filament_preset: unknown filament preset: " +
                                               s.filament_preset);
   out.filament_id = fp->id;
   auto compat_with = [&](const presets::FilamentPreset& p) {
@@ -240,14 +281,16 @@ Result<ResolvedSettings> resolve_settings(const Settings& s,
                      out.machine.id) != p.compatible_printers.end();
   };
   if (!compat_with(*fp)) {
-    // ② 同系喷嘴版（与 3mf 路径共享解析，家族语义见 presets::resolve_compatible）
+    // Step 2: the same-family nozzle variant (resolution shared with the 3mf
+    // path; family semantics see presets::resolve_compatible)
     if (std::optional<std::string> sib =
             presets::resolve_compatible(fp->id, out.machine.id)) {
       out.filament_id = *sib;
-      warnings.push_back("预设 " + fp->id + " 不兼容 " + out.machine.id +
-                         "，改选同系喷嘴版 " + *sib);
+      warnings.push_back("preset " + fp->id + " is incompatible with " + out.machine.id +
+                         ", switching to the same-family nozzle variant " + *sib);
     } else {
-      // ③ 同大类兼容预设（剔 Support/Breakaway/Benchy 专项，Snapmaker 品牌优先）
+      // Step 3: a compatible preset in the same category (drop the special
+      // Support/Breakaway/Benchy entries, Snapmaker brand preferred)
       std::vector<std::string> cands;
       for (const auto& p : presets::fil_presets())
         if (p.category == fp->category && compat_with(p) &&
@@ -259,8 +302,8 @@ Result<ResolvedSettings> resolve_settings(const Settings& s,
         for (const std::string& c : cands)
           if (c.rfind("Snapmaker", 0) == 0) branded.push_back(c);
         out.filament_id = branded.empty() ? cands[0] : branded[0];
-        warnings.push_back("预设 " + fp->id + " 不兼容 " + out.machine.id +
-                           "，改选同类兼容预设 " + out.filament_id);
+        warnings.push_back("preset " + fp->id + " is incompatible with " + out.machine.id +
+                           ", switching to the compatible preset " + out.filament_id + " in the same category");
       }
     }
   }
@@ -268,14 +311,18 @@ Result<ResolvedSettings> resolve_settings(const Settings& s,
   return out;
 }
 
-// ---- XML 生成 ----------------------------------------------------------------
-// 写侧分工：mesh 体（对象文件的顶点/三角形批量数据）保持直接编码——DOM 节点
-// 开销与树+字符串双驻留不可行；配置面 XML（主文档/rels/model_settings）走
-// pugixml，逃逸与良构由库保证。逃逸差异（属性面 ' 与 > 不逃逸、控制字符写
-// 数字引用）为语义等价的新基线。
+// ---- XML generation ----------------------------------------------------------------
+// Write-side split: mesh bodies (the object files' bulk vertex/triangle
+// data) stay directly encoded -- DOM node overhead plus tree+string double
+// residency is not viable; configuration-face XML (main document/rels/
+// model_settings) goes through pugixml, with escaping and well-formedness
+// guaranteed by the library. The escaping differences (on the attribute
+// face ' and > are not escaped; control characters are written as numeric
+// references) are the new, semantically equivalent baseline.
 
-// 手写路径专用逃逸（对象文件信封的 unit——白名单枚举，逃逸纯防御；配置面
-// 已由 pugixml 逃逸覆盖）
+// Escape for the hand-written paths only (the object-file envelope's unit --
+// a whitelisted enum, escaping is purely defensive; the configuration face
+// is already covered by pugixml escaping)
 std::string xml_escape(const std::string& s) {
   std::string out;
   out.reserve(s.size());
@@ -299,7 +346,8 @@ struct XmlStringWriter : pugi::xml_writer {
   }
 };
 
-// 声明节点（必建：无声明时 save 会自动补无 encoding 的缺省声明）
+// Declaration node (always created: without one, save auto-appends a
+// default declaration lacking encoding)
 void append_declaration(pugi::xml_document& doc) {
   pugi::xml_node decl = doc.append_child(pugi::node_declaration);
   decl.set_name("xml");
@@ -308,15 +356,17 @@ void append_declaration(pugi::xml_document& doc) {
 }
 
 /**
- * 序列化 + 两点形态归一。
- * @param doc         已建好的文档（须含声明节点）
- * @param indent      每层缩进串（主文档 " "、rels/ms "  "，对齐既有手写形态）
- * @param trailing_nl 根闭标签后留/剥换行（rels 对齐模板无尾随换行）
- * @return XML 文本（UTF-8）
- * 归一①：自闭合 " />"→"/>——只动属性表收尾（前一字符为 '"'）：pugixml
- * 属性值内 '>' 不逃逸（chartypex 只把 '>' 归入 pcdata 逃逸集），值内字面
- * " />" 全局替换会腐蚀设置值；归一②：format_indent 恒在根闭标签后补 \n，
- * 无尾随换行形态由本处剥除。
+ * Serialize + normalize two aspects of the form.
+ * @param doc         the built document (must contain a declaration node)
+ * @param indent      per-level indent string (main document " ", rels/ms "  ", matching the existing hand-written forms)
+ * @param trailing_nl keep/strip the newline after the root closing tag (rels matches the template's no trailing newline)
+ * @return XML text (UTF-8)
+ * Normalization 1: self-closing " />"->"/>" -- only touches the end of an
+ * attribute list (previous character is '"'): pugixml does not escape '>'
+ * inside attribute values (chartypex classifies '>' into the pcdata escape
+ * set only), and a global replace of the literal " />" would corrupt setting
+ * values; normalization 2: format_indent always appends \n after the root
+ * closing tag; the no-trailing-newline form is stripped here.
  */
 std::string to_xml(const pugi::xml_document& doc, const char* indent, bool trailing_nl) {
   XmlStringWriter w;
@@ -328,7 +378,7 @@ std::string to_xml(const pugi::xml_document& doc, const char* indent, bool trail
   return std::move(s);
 }
 
-// 属性挂载便捷（值按 UTF-8 拷入，属性序 = 挂载序）
+// Attribute attach convenience (values copied in as UTF-8; attribute order = attach order)
 inline void set_attr(pugi::xml_node n, const char* name, const std::string& value) {
   n.append_attribute(name).set_value(value.c_str());
 }
@@ -343,8 +393,9 @@ void append_vertex(std::string& xml, float x, float y, float z) {
   xml += "\"/>\n";
 }
 
-// 对象文件的 <model> 根开标签（core+p，对齐模板；配置面主文档
-// 的同形开标签由 build_main_xml 属性挂载产出）
+// Root open tag of the object files' <model> (core+p, matching the
+// template; the same-shaped open tag of the configuration-face main
+// document is produced by build_main_xml's attribute attaching)
 const char* kModelOpenFmt =
     "<model unit=\"{UNIT}\" xml:lang=\"en-US\""
     " xmlns=\"http://schemas.microsoft.com/3dmanufacturing/core/2015/02\""
@@ -358,14 +409,16 @@ std::string model_open(const std::string& unit) {
   return s;
 }
 
-// 对象显示名（Orca 对象列表用）：清单 name 去 .stl 后缀（与 Orca 导入 STL
-// 一致）；内存网格路径 name 即显示名（无后缀约定）
+// Object display name (used by Orca's object list): the manifest name minus
+// the .stl suffix (consistent with Orca's STL import); on the in-memory
+// mesh path the name is already the display name (no-suffix convention)
 std::string display_name_of(const std::string& name) {
   return ends_with(name, ".stl") ? name.substr(0, name.size() - 4) : name;
 }
 
-// 对象文件 stem：显示名净化（路径分隔符 → _，name 可含 / 的相对路径形态），
-// 冲突按 _2/_3 消解（仅路径形名称可能碰撞）
+// Object file stem: sanitized display name (path separators -> _, since
+// name may be a relative-path form containing /); collisions resolved with
+// _2/_3 (only path-shaped names can collide)
 std::string stem_of(const std::string& display, std::map<std::string, int>& used) {
   std::string stem;
   stem.reserve(display.size());
@@ -376,7 +429,9 @@ std::string stem_of(const std::string& display, std::map<std::string, int>& used
     used.emplace(stem, 1);
     return stem;
   }
-  // 生成名入池：后续字面同名资产不再与生成名撞车（撞则同对象路径互覆网格）
+  // Generated names enter the pool: later literal same-name assets no longer
+  // collide with generated names (a collision would make the same object
+  // path overwrite another's mesh)
   for (;;) {
     std::string cand = stem + "_" + std::to_string(++it->second);
     if (used.find(cand) == used.end()) {
@@ -386,32 +441,38 @@ std::string stem_of(const std::string& display, std::map<std::string, int>& used
   }
 }
 
-// ---- 场景树语义（盘号生效面）+ 顶层对象组展开 ----------------------------------
+// ---- Scene tree semantics (plate-number effectiveness surface) + top-level object group expansion ----------------------------------
 
-// check_scene 的先序走查产物：组槽表（先序 = 容器对象 id/UUID/报告序）与
-// 资源引用面。名字唯一性/引用域/深度等结构校验在上游合成层（scene_from_
-// nodes 或前端直建期），此处只承载核心消费面。
+// Product of check_scene's preorder walk: the group slot table (preorder =
+// container object id/UUID/report order) and the asset reference face.
+// Structural validation such as name uniqueness/reference domain/depth lives
+// in the upstream synthesis layer (scene_from_nodes or the front ends'
+// direct-build phase); this carries only the core's consumption face.
 struct TreeInfo {
   struct GroupSlot {
     std::string name;
     int plate = 0;
-    bool top = false;  // 顶层组（根装配）；false = 嵌套（plate 不生效面）
-    bool has_property = false;  // 节点属性非空（嵌套位 = property 不生效面）
+    bool top = false;  // top-level group (root assembly); false = nested (plate ineffective surface)
+    bool has_property = false;  // node property non-empty (nested position = property ineffective surface)
   };
-  std::vector<GroupSlot> groups;  // 全部组节点（含嵌套），先序
-  std::vector<bool> in_group;     // 资源是否被组引用（含组自带）
-  std::vector<int> member_plate;  // 资源 ← 末次引用叶的 plate（单槽末写胜）
-  std::vector<int> top_plate;     // 资源 ← 顶层叶 plate（独立模型生效位）
-  // v1 declare_parent 面（emit_parent_warnings 时消费）：成员引用序（组槽 →
-  // 资源下标，组自带居首、余按子序）+ 资源的首个引用组槽（先序首见胜）
+  std::vector<GroupSlot> groups;  // all group nodes (nested included), preorder
+  std::vector<bool> in_group;     // whether an asset is referenced by a group (group-owned included)
+  std::vector<int> member_plate;  // asset <- plate of the last referencing leaf (last write wins per slot)
+  std::vector<int> top_plate;     // asset <- top-level leaf plate (effective position for standalone models)
+  // v1 declare_parent face (consumed when emit_parent_warnings): member
+  // reference order (group slot -> asset index, group-owned first, the rest
+  // in child order) + each asset's first referencing group slot (preorder
+  // first-seen wins)
   std::vector<std::vector<size_t>> member_refs;
   std::vector<size_t> first_group;
 };
 
-// 盘号生效面（仅顶层叶/组）与 1..K 连续性 + 「不生效」告警——文案/序与
-// v1 check_semantics 逐字一致（parent 一致性族先槽序子序、member 族后资源
-// 序、nested 族再槽序，连续性错误经 bad() 带 manifest 前缀 = 各前端共用
-// 锚点）。
+// Plate-number effectiveness surface (top-level leaves/groups only) plus
+// 1..K contiguity and "ineffective" warnings -- message text/order
+// verbatim-identical to v1 check_semantics (the parent-consistency family
+// ordered by slot then child, the member family by asset, the nested family
+// by slot again; contiguity errors go through bad() with the manifest
+// prefix = the shared anchor for all front ends).
 Result<TreeInfo> check_scene(const Scene& sc, std::vector<std::string>& warnings) {
   constexpr size_t kNoGroup = static_cast<size_t>(-1);
   TreeInfo info;
@@ -421,8 +482,8 @@ Result<TreeInfo> check_scene(const Scene& sc, std::vector<std::string>& warnings
   info.first_group.assign(sc.assets.size(), kNoGroup);
   std::function<void(const TreeNode&, bool, size_t)> walk =
       [&](const TreeNode& n, bool top, size_t slot) {
-    if (n.children.empty()) {  // 叶：顶层位 = 独立模型生效位；组内 = 成员引用
-      if (!n.resource) return;  // 防御：空叶上游合成层已拒
+    if (n.children.empty()) {  // leaf: top-level position = effective position of the standalone model; in-group = member reference
+      if (!n.resource) return;  // defensive: empty leaves are already rejected by the upstream synthesis layer
       if (top) {
         info.top_plate[*n.resource] = n.plate;
       } else {
@@ -430,14 +491,14 @@ Result<TreeInfo> check_scene(const Scene& sc, std::vector<std::string>& warnings
         info.member_plate[*n.resource] = n.plate;
         info.member_refs[slot].push_back(*n.resource);
         if (info.first_group[*n.resource] == kNoGroup)
-          info.first_group[*n.resource] = slot;  // 首声明胜（v1 declare_parent）
+          info.first_group[*n.resource] = slot;  // first declaration wins (v1 declare_parent)
       }
       return;
     }
     size_t own = info.groups.size();
     info.groups.push_back(TreeInfo::GroupSlot{n.name, n.plate, top, !n.property.empty()});
     info.member_refs.emplace_back();
-    if (n.resource) {  // 组自带 = 成员引用（v1 首子位：恒等 part 居 children 首）
+    if (n.resource) {  // group-owned = member reference (v1 first-child position: the identity part sits first among children)
       info.in_group[*n.resource] = true;
       info.member_refs[own].push_back(*n.resource);
       if (info.first_group[*n.resource] == kNoGroup)
@@ -446,41 +507,43 @@ Result<TreeInfo> check_scene(const Scene& sc, std::vector<std::string>& warnings
     for (const TreeNode& c : n.children) walk(c, false, own);
   };
   for (const TreeNode& n : sc.nodes) walk(n, true, kNoGroup);
-  // parent 一致性告警（v1 check_semantics 同款文案/序：槽序 × 子序，首声明
-  // 组之外的引用逐个告警）——emit_parent_warnings 门控（v1 输出保真面）
+  // Parent-consistency warnings (same message text/order as v1
+  // check_semantics: slot order x child order, warning each reference
+  // outside the first-declared group) -- gated by emit_parent_warnings (the
+  // v1 output fidelity face)
   if (sc.emit_parent_warnings)
     for (size_t g = 0; g < info.groups.size(); ++g)
       for (size_t r : info.member_refs[g])
         if (info.first_group[r] != g)
-          warnings.push_back("模型 " + sc.assets[r].name + " 出现在装配 '" +
+          warnings.push_back("model " + sc.assets[r].name + " appears in the children of assembly '" +
                              info.groups[g].name +
-                             "' 的 children 中但未声明对应 parent，以 children 为准");
+                             "' but does not declare the corresponding parent; children take precedence");
   for (size_t i = 0; i < sc.assets.size(); ++i)
     if (info.in_group[i] && info.member_plate[i] > 0)
       warnings.push_back("models[" + std::to_string(i) + "] (" + sc.assets[i].name +
-                         ") 是装配成员，plate 不生效（盘归属由根装配决定）");
+                         ") is an assembly member; plate has no effect (plate assignment is decided by the root assembly)");
   for (size_t i = 0; i < info.groups.size(); ++i)
     if (!info.groups[i].top && info.groups[i].plate > 0)
       warnings.push_back("assemblies[" + std::to_string(i) + "] (" + info.groups[i].name +
-                         ") 是嵌套装配，plate 不生效（盘归属由根装配决定）");
+                         ") is a nested assembly; plate has no effect (plate assignment is decided by the root assembly)");
   for (size_t i = 0; i < info.groups.size(); ++i)
     if (!info.groups[i].top && info.groups[i].has_property)
       warnings.push_back("assemblies[" + std::to_string(i) + "] (" + info.groups[i].name +
-                         ") 是嵌套装配，property 不生效（属性级设置挂根装配/组内叶）");
-  {  // 连续性：有效盘 = 顶层叶/组的 plate（未设 = 1），>1 盘时须恰为 1..K
+                         ") is a nested assembly; property has no effect (property-level settings attach to the root assembly / in-group leaves)");
+  {  // contiguity: effective plates = plates of top-level leaves/groups (unset = 1); when >1 plate, they must be exactly 1..K
     std::vector<int> plates;
     bool any_set = false;
     for (size_t i = 0; i < sc.assets.size(); ++i) {
       if (info.top_plate[i] <= 0) continue;
       any_set = true;
-      plates.push_back(info.top_plate[i]);  // 顶层叶与组引用互斥（合成层已拒）
+      plates.push_back(info.top_plate[i]);  // top-level leaf and group references are mutually exclusive (rejected by the synthesis layer)
     }
     for (const TreeInfo::GroupSlot& g : info.groups) {
       if (g.plate <= 0) continue;
       any_set = true;
-      if (g.top) plates.push_back(g.plate);  // 嵌套位已告警，不进有效盘集合
+      if (g.top) plates.push_back(g.plate);  // nested positions already warned; not added to the effective plate set
     }
-    if (any_set) {  // 未设 plate 的独立组按隐式盘 1 一并计入
+    if (any_set) {  // standalone groups with unset plate count in as implicit plate 1
       for (size_t i = 0; i < sc.assets.size(); ++i)
         if (info.top_plate[i] <= 0 && !info.in_group[i]) plates.push_back(1);
       for (const TreeInfo::GroupSlot& g : info.groups)
@@ -493,7 +556,7 @@ Result<TreeInfo> check_scene(const Scene& sc, std::vector<std::string>& warnings
           if (!list.empty()) list += ',';
           list += std::to_string(p);
         }
-        return bad("plate", "盘号必须从 1 连续（当前: " + list + "）");
+        return bad("plate", "plate numbers must be contiguous starting from 1 (current: " + list + ")");
       }
     }
   }
@@ -502,50 +565,55 @@ Result<TreeInfo> check_scene(const Scene& sc, std::vector<std::string>& warnings
 
 struct PartPlace {
   size_t model_ix;
-  int instance_id;   // 同资源第几个实例（0 基，跨组递增；报告/UUID 用）
-  double m[12];      // 世界摆放（装配链累积，行向量）
-  Json property = Json::object();  // 零件级属性（来自组内叶节点；组自带资源的
-                                  // 恒等首 part 恒空——组 property 走对象级）
+  int instance_id;   // which instance of the asset (0-based, incremented across groups; used by report/UUID)
+  double m[12];      // world placement (assembly-chain accumulated, row-vector)
+  Json property = Json::object();  // part-level property (from the in-group leaf node; the group-owned asset's
+                                  // identity first part is always empty -- the group's property goes to object level)
 };
 
 struct ObjectGroup {
   bool is_assembly = false;
-  size_t asm_ix = static_cast<size_t>(-1);    // is_assembly：组槽下标（先序）
-  size_t model_ix = static_cast<size_t>(-1);  // 独立资源：assets 下标
-  Json property = Json::object();  // 对象级属性（根组/顶层叶节点携带）
+  size_t asm_ix = static_cast<size_t>(-1);    // is_assembly: group slot index (preorder)
+  size_t model_ix = static_cast<size_t>(-1);  // standalone asset: index into assets
+  Json property = Json::object();  // object-level property (carried by the root group / top-level leaf node)
   std::vector<PartPlace> parts;
 };
 
-// 叶模型世界变换 = p·X(叶)·X(父组)·…·X(顶层组)（行向量，先叶后父——树边
-// 语义：嵌套组的 xf 即入边变换，组自身不再叠加）。不属于任何组的资源各自
-// 成单 part 对象（资源序，恒在所有根组之后；无节点引用的资源 = 恒等变换，
-// v1 平铺语义）。被多个组引用的资源在各容器内各产生一个 part 实例；组自带
-// 资源 = 恒等变换的首 part（恒等阵也照乘祖先链）。组槽号 = 先序（与
-// check_scene 压槽同序，报告回显/容器 id/UUID 派生用）。
+// Leaf model world transform = p*X(leaf)*X(parent group)*...*X(top-level
+// group) (row-vector, leaf first then parents -- tree-edge semantics: a
+// nested group's xf is its incoming-edge transform; the group itself adds
+// nothing more). Assets not in any group each become a single-part object
+// (asset order, always after all root groups; assets referenced by no node
+// = identity transform, v1 flat semantics). An asset referenced by multiple
+// groups yields one part instance per container; a group-owned asset = an
+// identity-transform first part (the identity matrix is still multiplied
+// through the ancestor chain). Group slot numbers = preorder (same order as
+// check_scene's slot filling; used for report echo/container id/UUID
+// derivation).
 std::vector<ObjectGroup> expand_scene(const Scene& sc, const TreeInfo& info) {
   std::vector<ObjectGroup> groups;
-  std::map<size_t, int> instance_counter;  // 资源下标 → 已用实例数
+  std::map<size_t, int> instance_counter;  // asset index -> instance count used
   auto take_instance = [&](size_t ix) { return instance_counter[ix]++; };
-  size_t slot = 0;  // 组槽游标（进组即占，先序）
+  size_t slot = 0;  // group slot cursor (occupied on group entry, preorder)
   std::vector<const TreeNode*> top_node(sc.assets.size(), nullptr);
   std::function<void(const TreeNode&, const double*, ObjectGroup&)> emit_group;
   std::function<void(const TreeNode&, const double*, ObjectGroup&)> emit_child =
       [&](const TreeNode& n, const double* suffix, ObjectGroup& g) {
         double own[12], next[12];
         n.xf.mat12(own);
-        mul12(own, suffix, next);  // 本层：own · ancestors
+        mul12(own, suffix, next);  // this level: own * ancestors
         if (n.children.empty()) {
-          if (!n.resource) return;  // 无资源叶不落件（check_scene 同口径）
+          if (!n.resource) return;  // a leaf without an asset places no part (same treatment in check_scene)
           PartPlace p{*n.resource, take_instance(*n.resource), {}, n.property};
           std::memcpy(p.m, next, sizeof p.m);
           g.parts.push_back(p);
           return;
         }
-        ++slot;  // 嵌套组进组占槽
+        ++slot;  // nested group entering, occupies a slot
         emit_group(n, next, g);
       };
   emit_group = [&](const TreeNode& n, const double* suffix, ObjectGroup& g) {
-    if (n.resource) {  // 自带资源的组：恒等变换首 part（恒等阵也照乘祖先链）
+    if (n.resource) {  // group with its own asset: identity-transform first part (the identity matrix is still multiplied through the ancestor chain)
       double ident[12], pm[12];
       Xf{}.mat12(ident);
       mul12(ident, suffix, pm);
@@ -556,29 +624,29 @@ std::vector<ObjectGroup> expand_scene(const Scene& sc, const TreeInfo& info) {
     for (const TreeNode& c : n.children) emit_child(c, suffix, g);
   };
   for (const TreeNode& n : sc.nodes) {
-    if (n.children.empty()) {  // 顶层叶：独立资源变换（资源序统一收口，见下）
+    if (n.children.empty()) {  // top-level leaf: standalone asset transform (uniformly collected in asset order, see below)
       if (n.resource) top_node[*n.resource] = &n;
       continue;
     }
     ObjectGroup g;
     g.is_assembly = true;
-    g.asm_ix = slot++;  // 根组槽位先占，子树递归续占（先序）
-    g.property = n.property;  // 根组节点属性 = 对象级
+    g.asm_ix = slot++;  // root group takes its slot first, the subtree keeps taking slots recursively (preorder)
+    g.property = n.property;  // root group node property = object level
     double ax[12];
-    n.xf.mat12(ax);  // 根组自身 xf 直取（不乘恒等，位级对齐 v1）
+    n.xf.mat12(ax);  // root group's own xf taken directly (no identity multiply; bit-level aligned with v1)
     emit_group(n, ax, g);
     if (!g.parts.empty()) groups.push_back(std::move(g));
   }
-  for (size_t i = 0; i < sc.assets.size(); ++i) {  // 不属于任何组的资源直放
+  for (size_t i = 0; i < sc.assets.size(); ++i) {  // assets not in any group placed directly
     if (info.in_group[i]) continue;
     ObjectGroup g;
     g.model_ix = i;
-    if (top_node[i]) g.property = top_node[i]->property;  // 顶层叶属性 = 对象级
+    if (top_node[i]) g.property = top_node[i]->property;  // top-level leaf property = object level
     double mx[12];
     if (top_node[i])
-      top_node[i]->xf.mat12(mx);  // 顶层叶 = 独立模型自身变换
+      top_node[i]->xf.mat12(mx);  // top-level leaf = the standalone model's own transform
     else
-      std::memcpy(mx, kIdent12, sizeof mx);  // 无节点引用 = 恒等（平铺语义）
+      std::memcpy(mx, kIdent12, sizeof mx);  // referenced by no node = identity (flat semantics)
     PartPlace p{i, take_instance(i), {}};
     std::memcpy(p.m, mx, sizeof p.m);
     g.parts.push_back(p);
@@ -587,13 +655,13 @@ std::vector<ObjectGroup> expand_scene(const Scene& sc, const TreeInfo& info) {
   return groups;
 }
 
-// ---- 对象文件生成（mesh 体直接编码）--------------------------------------------
+// ---- Object file generation (mesh bodies encoded directly) --------------------------------------------
 
 /**
- * 对象文件 3D/Objects/<stem>.model：单资源 mesh 体。
- * @param vid 零件对象 id（全局唯一；component objectid / model_settings part id
- *            与之对应——Orca 按此匹配 volume 元数据）
- * @return XML 文本（手写形态：缩进 1 空格/层，顶点 %.9g，尾随换行）
+ * Object file 3D/Objects/<stem>.model: single-asset mesh body.
+ * @param vid part object id (globally unique; component objectid / model_settings part id
+ *            correspond to it -- Orca matches volume metadata on this)
+ * @return XML text (hand-written form: 1-space indent per level, vertices %.9g, trailing newline)
  */
 std::string build_object_xml(const AssetEntry& mo, const ParsedStl& ps,
                              const std::string& unit, size_t vid) {
@@ -620,13 +688,13 @@ std::string build_object_xml(const AssetEntry& mo, const ParsedStl& ps,
   return xml;
 }
 
-// ---- 配置面 XML 生成（pugixml）--------------------------------------------------
+// ---- Configuration-face XML generation (pugixml) --------------------------------------------------
 
 /**
- * 主文档 3D/3dmodel.model：容器对象（components 指针零件文件）+ build items，
- * 纯结构无批量几何。
- * @param item_tf 逐组 build/assemble item 的板心平移 transform 串
- * @return XML 文本（缩进 1 空格/层，尾随换行）
+ * Main document 3D/3dmodel.model: container objects (components pointing at
+ * the part files) + build items, pure structure without bulk geometry.
+ * @param item_tf plate-center translation transform string of each group's build/assemble item
+ * @return XML text (1-space indent per level, trailing newline)
  */
 std::string build_main_xml(const Scene& sc, const std::vector<ObjectGroup>& groups,
                           const TreeInfo& info, const std::vector<std::string>& stems,
@@ -640,8 +708,9 @@ std::string build_main_xml(const Scene& sc, const std::vector<ObjectGroup>& grou
   model.append_attribute("xmlns") = "http://schemas.microsoft.com/3dmanufacturing/core/2015/02";
   model.append_attribute("xmlns:p") = "http://schemas.microsoft.com/3dmanufacturing/production/2015/06";
   model.append_attribute("requiredextensions") = "p";
-  // Application/Snapmaker_Orca:3mfVersion 带值，其余 7 键空文本（挂空 pcdata
-  // 保持开闭形态；键集合对齐模板，无 CreationDate/DesignerUserId/ModificationDate）
+  // Application/Snapmaker_Orca:3mfVersion carry values, the other 7 keys empty
+  // text (empty pcdata attached to keep the open/close form; the key set
+  // matches the template, no CreationDate/DesignerUserId/ModificationDate)
   auto add_meta = [&](const char* name, const char* value) {
     pugi::xml_node m = model.append_child("metadata");
     m.append_attribute("name") = name;
@@ -653,9 +722,10 @@ std::string build_main_xml(const Scene& sc, const std::vector<ObjectGroup>& grou
                         "License", "Origin", "Title"})
     add_meta(k, "");
   pugi::xml_node resources = model.append_child("resources");
-  // 种子去重：显示名可折叠（"cube.stl" 与 "cube" 都得 "cube"），撞名时附资产
-  // 下标——UUID 唯一性（production 扩展）不再被同显示名串味；不撞名保持原
-  // 种子（golden 字节不变）
+  // Seed dedup: display names can fold ("cube.stl" and "cube" both yield
+  // "cube"); on collision append the asset index -- UUID uniqueness (the
+  // production extension) is no longer tainted by identical display names;
+  // without collision the original seed is kept (golden bytes unchanged)
   std::map<std::string, int> seed_use;
   for (const std::string& d : displays) ++seed_use[d];
   auto obj_seed = [&](size_t model_ix) {
@@ -663,7 +733,7 @@ std::string build_main_xml(const Scene& sc, const std::vector<ObjectGroup>& grou
     if (seed_use[s] > 1) s += "#" + std::to_string(model_ix);
     return s;
   };
-  for (size_t g = 0; g < groups.size(); ++g) {  // 容器 id 在 mesh vid（2..2+n-1）后：2+n+g
+  for (size_t g = 0; g < groups.size(); ++g) {  // container ids come after the mesh vids (2..2+n-1): 2+n+g
     const ObjectGroup& grp = groups[g];
     std::string seed = grp.is_assembly ? "asm/" + info.groups[grp.asm_ix].name
                                         : obj_seed(grp.model_ix);
@@ -698,8 +768,8 @@ std::string build_main_xml(const Scene& sc, const std::vector<ObjectGroup>& grou
 }
 
 /**
- * 3D/_rels/3dmodel.model.rels：逐对象文件的 Relationship 表。
- * @return XML 文本（缩进 1 空格/层，无尾随换行——对齐模板）
+ * 3D/_rels/3dmodel.model.rels: relationship table for each object file.
+ * @return XML text (1-space indent per level, no trailing newline -- matching the template)
  */
 std::string build_rels_xml(const std::vector<std::string>& stems) {
   pugi::xml_document doc;
@@ -716,27 +786,29 @@ std::string build_rels_xml(const std::vector<std::string>& stems) {
   return to_xml(doc, " ", false);
 }
 
-// build_model_settings_xml 的只读输入聚合（assemble 步骤 5-7 产物）
+// Read-only input aggregate for build_model_settings_xml (products of
+// assemble steps 5-7)
 struct MsInputs {
   const std::vector<ObjectGroup>& groups;
   const TreeInfo& info;
   const std::vector<std::string>& displays;
   const std::vector<ParsedStl>& parsed;
-  const std::vector<int>& src_to_out;       // 源色槽 → 输出槽
-  const std::vector<int>& model_color_slot;  // 资源 → 源色槽
-  const std::vector<std::string>& item_tf;   // 逐组板心平移 transform 串
-  const std::vector<int>& group_plate;       // 逐组生效盘（1 基）
-  std::string filament_maps;                 // 输出槽 → 工具头（1 基）轮转串
+  const std::vector<int>& src_to_out;       // source color slot -> output slot
+  const std::vector<int>& model_color_slot;  // asset -> source color slot
+  const std::vector<std::string>& item_tf;   // plate-center translation transform string per group
+  const std::vector<int>& group_plate;       // effective plate per group (1-based)
+  std::string filament_maps;                 // output slot -> toolhead (1-based) rotation string
   int plate_count = 1;
-  size_t n = 0;               // 资源数（part id = 2+i，对象 id = 2+n+g）
-  bool has_thumbnail = false;  // 源 Core 缩略图直迁（仅主盘写 thumbnail_file）
+  size_t n = 0;               // asset count (part id = 2+i, object id = 2+n+g)
+  bool has_thumbnail = false;  // source Core thumbnail migrated directly (thumbnail_file written for the main plate only)
 };
 
 /**
- * Metadata/model_settings.config：逐对象 name/extruder/property + 逐 part
- * name/matrix/extruder/property/mesh_stat + 逐盘 plate 块（model_instance
- * 成员关系 = 盘归属权威）+ assemble 实例表。
- * @return XML 文本（缩进 2 空格/层，尾随换行）
+ * Metadata/model_settings.config: per-object name/extruder/property + per-part
+ * name/matrix/extruder/property/mesh_stat + one plate block per plate
+ * (model_instance membership = the authoritative plate assignment) + the
+ * assemble instance table.
+ * @return XML text (2-space indent per level, trailing newline)
  */
 std::string build_model_settings_xml(const MsInputs& in) {
   pugi::xml_document doc;
@@ -758,19 +830,19 @@ std::string build_model_settings_xml(const MsInputs& in) {
     set_attr(obj, "id", std::to_string(2 + in.n + g));
     kv(obj, "name", gname);
     kv(obj, "extruder", std::to_string(first_ext));
-    for (auto it = grp.property.begin(); it != grp.property.end(); ++it)  // 对象级属性
+    for (auto it = grp.property.begin(); it != grp.property.end(); ++it)  // object-level property
       kv(obj, it.key(), it.value().get_ref<const std::string&>());
     for (const PartPlace& p : grp.parts) {
       size_t i = p.model_ix;
-      int ext = in.src_to_out[static_cast<size_t>(in.model_color_slot[i])] + 1;  // 1 基（0=默认）
+      int ext = in.src_to_out[static_cast<size_t>(in.model_color_slot[i])] + 1;  // 1-based (0 = default)
       pugi::xml_node part = obj.append_child("part");
       set_attr(part, "id", std::to_string(2 + i));
       part.append_attribute("subtype") = "normal_part";
       kv(part, "name", in.displays[i]);
       kv(part, "matrix", fmt_mat16(p.m));
-      if (multi)  // 单 part 对象 part 级 extruder 加载时会被 Orca 擦除，不写
+      if (multi)  // single-part objects' part-level extruder is wiped by Orca on load; not written
         kv(part, "extruder", std::to_string(ext));
-      for (auto it = p.property.begin(); it != p.property.end(); ++it)  // 零件级属性
+      for (auto it = p.property.begin(); it != p.property.end(); ++it)  // part-level property
         kv(part, it.key(), it.value().get_ref<const std::string&>());
       pugi::xml_node stat = part.append_child("mesh_stat");
       stat.append_attribute("edges_fixed") = "0";
@@ -780,8 +852,10 @@ std::string build_model_settings_xml(const MsInputs& in) {
       stat.append_attribute("backwards_edges") = "0";
     }
   }
-  // 盘块逐盘写（plater_id 升序）；缩略图仅直迁源缩略图时写（模板空板预览
-  // 不携带），多盘仅主盘（源图只有一张）
+  // Plate blocks written per plate (plater_id ascending); the thumbnail is
+  // written only when the source thumbnail is migrated directly (the
+  // template's empty-plate preview is not carried); with multiple plates
+  // only the main plate (there is only one source image)
   for (int p = 1; p <= in.plate_count; ++p) {
     pugi::xml_node plate = config.append_child("plate");
     kv(plate, "plater_id", std::to_string(p));
@@ -809,7 +883,7 @@ std::string build_model_settings_xml(const MsInputs& in) {
   return to_xml(doc, "  ", true);
 }
 
-// ---- 包围盒与板心 -----------------------------------------------------------
+// ---- Bounding boxes and plate center -----------------------------------------------------------
 
 struct BBox {
   double mn[3] = {0, 0, 0};
@@ -831,7 +905,7 @@ struct BBox {
   }
 };
 
-// 模型局部包围盒（焊接后顶点）
+// Model local bounding box (post-weld vertices)
 BBox mesh_bbox(const Mesh& mesh) {
   BBox b;
   const float* p = mesh.pos.data();
@@ -843,7 +917,8 @@ BBox mesh_bbox(const Mesh& mesh) {
   return b;
 }
 
-// 摆放后世界包围盒：局部包围盒 8 角点过 12 元素行向量变换
+// Post-placement world bounding box: the local box's 8 corners through the
+// 12-element row-vector transform
 BBox placed_bbox(const BBox& local, const double m[12]) {
   BBox b;
   for (int c = 0; c < 8; ++c) {
@@ -857,8 +932,9 @@ BBox placed_bbox(const BBox& local, const double m[12]) {
   return b;
 }
 
-// printable_area（["0.5x1", ...] 或 "0.5x1|..." 形）→ 板包围盒 + 中心（多盘
-// 虚拟盘网格间距取床尺寸）；解析失败置 ok=false（bb/center 不写
+// printable_area (form ["0.5x1", ...] or "0.5x1|...") -> plate bounding box
+// + center (the multi-plate virtual plate grid pitch takes the bed size); on
+// parse failure sets ok=false (bb/center not written)
 void plate_area_of(const Json& cfg, double bb[4], double center[2], bool& ok) {
   ok = false;
   const Json* pa = jget(cfg, "printable_area");
@@ -885,7 +961,7 @@ void plate_area_of(const Json& cfg, double bb[4], double center[2], bool& ok) {
       double p[2] = {std::stod(pt.substr(0, sep)), std::stod(pt.substr(sep + 1))};
       b.extend(p);
     } catch (const std::exception&) {
-      return;  // 坏条目 → 整体视为不可解析
+      return;  // bad entry -> the whole thing is treated as unparseable
     }
   }
   if (b.empty) return;
@@ -902,12 +978,12 @@ void plate_area_of(const Json& cfg, double bb[4], double center[2], bool& ok) {
 
 }  // namespace
 
-// ---- settings 解析（manifest settings 与内存网格/glb options 共用）------------
+// ---- settings parsing (shared by manifest settings and in-memory mesh/glb options) ------------
 
 namespace {
 
-// 白名单 type → 校验规则分派（Orca PrintConfig type 面；未知 type 走 coString
-// 规则——任意字符串）
+// Whitelist type -> validation rule dispatch (Orca PrintConfig type face;
+// unknown types take the coString rule -- any string)
 bool is_vector_type(const std::string& t) {
   return t == "coFloats" || t == "coInts" || t == "coStrings" || t == "coBools" ||
          t == "coPercents" || t == "coFloatsOrPercents" || t == "coEnums";
@@ -917,11 +993,15 @@ bool is_numeric_type(const std::string& t) {
   return t == "coFloat" || t == "coInt" || t == "coPercent" || t == "coFloatOrPercent";
 }
 
-// 单标量按 type 只检不归一（path = 错误文案路径，如 "settings.wall_loops"）：
-// 内核要求输入已是落盘形态（Orca 预设文件 JSON 面——全字符串），数字/布尔
-// 等 JSON 形态由调用方自行转换后再传入。向量型在此映射到元素标量型
-//（coFloats→coFloat 数值校验、coBools→coBool 等）——数组逐元素与向量键的
-// 标量直通共用同一规则面；coEnums 表内无 enum_values，按 coString 兜底。
+// Single scalar validated by type, validate-only no normalization (path =
+// error message path, e.g. "settings.wall_loops"): the kernel requires the
+// input to already be the on-disk form (the Orca preset file JSON face --
+// all strings); JSON forms such as numbers/booleans are converted by the
+// caller before being passed in. Vector types are mapped here to their
+// element scalar type (coFloats->coFloat numeric validation, coBools->
+// coBool, etc.) -- array element-wise checks and scalar pass-through of
+// vector keys share the same rule face; coEnums has no enum_values in the
+// table, falls back to coString.
 Result<Json> validate_scalar(const Json& v, const OverrideField& f,
                              const std::string& path) {
   std::string t = f.type;
@@ -931,101 +1011,110 @@ Result<Json> validate_scalar(const Json& v, const OverrideField& f,
   else if (t == "coFloatsOrPercents") t = "coFloatOrPercent";
   else if (t == "coBools") t = "coBool";
   else if (t == "coEnums") t = "coString";
-  if (!v.is_string()) return bad(path, "必须是字符串（内核只检不归一，须传落盘形态）");
+  if (!v.is_string()) return bad(path, "must be a string (the kernel validates without normalizing; pass the on-disk form)");
   const std::string& s = v.get_ref<const std::string&>();
   if (t == "coBool") {
     if (s == "0" || s == "1") return v;
-    return bad(path, "必须是 \"0\" 或 \"1\"");
+    return bad(path, "must be \"0\" or \"1\"");
   }
   if (t == "coEnum" && !f.enum_values.empty()) {
     if (std::find(f.enum_values.begin(), f.enum_values.end(), s) != f.enum_values.end())
       return v;
-    return bad(path, "必须是以下值之一: " + join(", ", f.enum_values));
+    return bad(path, "must be one of the following values: " + join(", ", f.enum_values));
   }
   if (is_numeric_type(t)) {
-    // 百分比原形 "80%" 合法（values_differ 剥 % 比数值，与链值同形），但须可
-    // 解析（py_num_percent 剥尾 % 后 strtod，先例 presets.cpp）
+    // The percent form "80%" is legal as-is (values_differ strips % and
+    // compares numerically, same shape as chain values), but it must be
+    // parseable (py_num_percent strips the trailing % then strtod; precedent
+    // presets.cpp)
     if (presets::py_num_percent(v).has_value()) return v;
-    return bad(path, "不是合法数值: " + s);
+    return bad(path, "not a valid number: " + s);
   }
-  return v;  // coString 及未知 type：任意字符串（含空串）
+  return v;  // coString and unknown types: any string (including the empty string)
 }
 
 }  // namespace
 
-// 表驱动单键解析：键在表 → 按表内 role/type 只检不归一分派；不在表 →
-// 「未知字段」。settings（manifest/内存网格/glb options）与 3mf 两条路径
-//（generic 组装/迁移）共用同一函数同表同文案——键域/槽位/规则全在表，
-// 唯一代码特例键 = space_info（平台溯源块，见 parse_space_info）。
+// Table-driven single-key parsing: key in the table -> dispatched by the
+// table's role/type, validate-only no normalization; not in the table ->
+// "unknown field". settings (manifest/in-memory mesh/glb options) and the
+// two 3mf paths (generic assembly / migration) share the same function,
+// table, and message text -- key domain/slots/rules all live in the table;
+// the only code-special-cased key is space_info (the platform provenance
+// block, see parse_space_info).
 Result<SettingsField> parse_settings_field(const std::string& key, const Json& v) {
   const std::string path = "settings." + key;
   Result<std::optional<OverrideField>> field = override_field(key);
-  if (!field) return fail(field.error());  // Io：白名单表缺失/损坏
+  if (!field) return fail(field.error());  // Io: whitelist table missing/corrupt
   if (!field.value().has_value())
-    return bad("settings", "未知字段 " + key);  // 与 reject_unknown 同文案
+    return bad("settings", "unknown field " + key);  // same message text as reject_unknown
   const OverrideField& f = *field.value();
-  if (!f.role.empty()) {  // 槽位键（表内 role 标去向：预设档案名槽）
+  if (!f.role.empty()) {  // slot key (the table's role marks the destination: the preset profile-name slot)
     if (!v.is_string() || v.get_ref<const std::string&>().empty())
-      return bad(path, "必须是非空字符串");
+      return bad(path, "must be a non-empty string");
     return SettingsField{f.role, v};
   }
   if (is_vector_type(f.type) && v.is_array()) {
-    if (v.empty()) return bad(path, "数组不能为空");
-    for (size_t i = 0; i < v.size(); ++i) {  // 逐元素按元素型校验，原样透传
+    if (v.empty()) return bad(path, "array must not be empty");
+    for (size_t i = 0; i < v.size(); ++i) {  // element-wise validation by element type, pass-through verbatim
       Result<Json> e = validate_scalar(v[i], f, path + "[" + std::to_string(i) + "]");
       if (!e) return fail(e.error());
     }
     return SettingsField{std::string(), v};
   }
-  // 向量型给标量 = 单值直通（预设同形态）；标量型按 type 校验——均原样透传
+  // Scalar given for a vector type = single-value pass-through (same form as
+  // presets); scalar types validated by type -- both pass through verbatim
   Result<Json> s = validate_scalar(v, f, path);
   if (!s) return fail(s.error());
   return SettingsField{std::string(), v};
 }
 
-// 节点属性单键校验（TreeNode.property 的表级叶）：与 parse_settings_field
-// 同表同规则，另拒三类——保留键 extruder（挤出机由模型颜色派生）、槽位键
-// （工程全局量）、向量键数组形态（逐节点属性仅标量）。
+// Node-property single-key validation (table-level leaf of TreeNode.property):
+// same table and rules as parse_settings_field, additionally rejecting three
+// kinds -- the reserved key extruder (the extruder is derived from model
+// colors), slot keys (project-global quantities), and array forms of vector
+// keys (per-node properties are scalar only).
 Result<void> parse_node_property(const std::string& key, const Json& v,
                                const std::string& path) {
   if (key == "extruder")
-    return bad(path, "extruder 由模型颜色派生（颜色去重→耗材槽→工具头），不支持逐节点设置");
+    return bad(path, "extruder is derived from model colors (color dedup -> filament slot -> toolhead); per-node setting is not supported");
   Result<std::optional<OverrideField>> field = override_field(key);
-  if (!field) return fail(field.error());  // Io：白名单表缺失/损坏
-  if (!field.value().has_value()) return bad(path, "未知字段 " + key);
+  if (!field) return fail(field.error());  // Io: whitelist table missing/corrupt
+  if (!field.value().has_value()) return bad(path, "unknown field " + key);
   const OverrideField& f = *field.value();
   if (!f.role.empty())
-    return bad(path, "槽位键 " + key + "（" + f.role + "）是工程全局量，不支持逐节点设置");
+    return bad(path, "slot key " + key + " (" + f.role + ") is a project-global quantity; per-node setting is not supported");
   if (v.is_array())
-    return bad(path, "暂不支持向量键（数组形态）——逐节点属性仅标量字符串");
-  if (!v.is_string()) return bad(path, "必须是字符串（内核只检不归一，须传落盘形态）");
+    return bad(path, "vector keys (array form) are not supported yet -- per-node properties are scalar strings only");
+  if (!v.is_string()) return bad(path, "must be a string (the kernel validates without normalizing; pass the on-disk form)");
   Result<Json> s = validate_scalar(v, f, path);
   if (!s) return fail(s.error());
   return {};
 }
 
-// space_info 溯源块解析（settings 唯一非工艺特例键）：三键结构校验后整块
-// 透传（extendInfo 内容任意）——给定（含空对象）→ 组装落包
-// Metadata/space_info.json。
+// space_info provenance block parsing (the only non-process special-case key
+// in settings): three-key structure validation then whole-block pass-through
+// (extendInfo content is arbitrary) -- given (including the empty object) ->
+// the assembly packs Metadata/space_info.json.
 Result<Json> parse_space_info(const Json& si) {
-  if (!si.is_object()) return bad("settings.space_info", "必须是对象");
+  if (!si.is_object()) return bad("settings.space_info", "must be an object");
   if (Result<void> ok = reject_unknown(
           si, {"project_id", "export_id", "extendInfo"}, "settings.space_info");
       !ok)
     return fail(ok.error());
   if (si.contains("project_id") && !si.at("project_id").is_string())
-    return bad("settings.space_info.project_id", "必须是字符串");
+    return bad("settings.space_info.project_id", "must be a string");
   if (si.contains("export_id") && !si.at("export_id").is_string())
-    return bad("settings.space_info.export_id", "必须是字符串");
+    return bad("settings.space_info.export_id", "must be a string");
   if (si.contains("extendInfo") && !si.at("extendInfo").is_object())
-    return bad("settings.space_info.extendInfo", "必须是对象");
+    return bad("settings.space_info.extendInfo", "must be an object");
   return si;
 }
 
 Result<Settings> parse_settings(const Json& sj) {
   Settings s;
   for (auto it = sj.begin(); it != sj.end(); ++it) {
-    if (it.key() == "space_info") {  // 平台溯源块：非工艺键，解析后整块透传
+    if (it.key() == "space_info") {  // platform provenance block: not a process key; parsed then passed through whole
       Result<Json> si = parse_space_info(*it);
       if (!si) return fail(si.error());
       s.space_info = std::move(si.value());
@@ -1034,7 +1123,7 @@ Result<Settings> parse_settings(const Json& sj) {
     Result<SettingsField> f = parse_settings_field(it.key(), *it);
     if (!f) return fail(f.error());
     const std::string& role = f.value().role;
-    if (role.empty()) {  // 直写工艺键（见 assemble 覆盖段）
+    if (role.empty()) {  // direct-write process key (see the assemble override section)
       s.overrides[it.key()] = std::move(f.value().value);
     } else if (role == "nozzle") {
       s.nozzle = f.value().value.get_ref<const std::string&>();
@@ -1042,16 +1131,19 @@ Result<Settings> parse_settings(const Json& sj) {
       s.filament_preset = f.value().value.get_ref<const std::string&>();
     } else if (role == "process_preset") {
       s.process_preset = f.value().value.get_ref<const std::string&>();
-    } else {  // 表内出现了代码不识的槽位名 = 表与代码版本错配
-      return bad("settings." + it.key(), "未知槽位 " + role);
+    } else {  // the table contains a slot name the code does not know = table/code version mismatch
+      return bad("settings." + it.key(), "unknown slot " + role);
     }
   }
   return s;
 }
 
-// OPC 骨架常量：[Content_Types].xml 字节同模板对应条目（Default 声明含未
-// 携带的 png/gcode 亦无害——OPC 允许未引用的扩展声明，Orca 回存缩略图时
-// 直接可用）；根 .rels 仅取 3dmodel 主关系，无尾随换行（对齐模板书写风格）。
+// OPC skeleton constants: [Content_Types].xml is byte-identical to the
+// template's corresponding entry (Default declarations covering the
+// not-carried png/gcode are harmless -- OPC allows unreferenced extension
+// declarations, and Orca can use them directly when saving the thumbnail
+// back); the root .rels keeps only the 3dmodel main relationship, no
+// trailing newline (matching the template's writing style).
 constexpr const char* kContentTypesXml =
     "<?xml version=\"1.0\" encoding=\"UTF-8\"?>\n"
     "<Types xmlns=\"http://schemas.openxmlformats.org/package/2006/content-types\">\n"
@@ -1069,7 +1161,7 @@ constexpr const char* kRootRelsXml =
     "microsoft.com/3dmanufacturing/2013/01/3dmodel\"/>\n"
     "</Relationships>";
 
-// ---- 组装核心（步骤 3-9，manifest 路径与内存网格路径共用）---------------------
+// ---- Assembly core (steps 3-9, shared by the manifest path and the in-memory mesh path) ---------------------
 
 Result<Json> assemble(const Scene& sc, const std::string& out,
                       const std::function<Result<ParsedStl>(size_t i)>& load_mesh,
@@ -1080,12 +1172,12 @@ Result<Json> assemble(const Scene& sc, const std::string& out,
   if (!info_r) return fail(info_r.error());
   TreeInfo info = std::move(info_r.value());
 
-  // 3. settings 解析（喷嘴/工艺/耗材/层高；首次触资产，未 init → ErrKind::Init）
+  // 3. settings resolution (nozzle/process/filament/layer height; first asset touch, without init -> ErrKind::Init)
   Result<ResolvedSettings> res_r = resolve_settings(sc.settings, warnings);
   if (!res_r) return fail(res_r.error());
   ResolvedSettings res = std::move(res_r.value());
 
-  // 3.5 逐节点属性校验（表级叶 parse_node_property；GLB/通用 3MF 恒空直过）
+  // 3.5 per-node property validation (table-level leaf parse_node_property; always empty for GLB/generic 3MF, passes straight through)
   std::function<Result<void>(const TreeNode&, const std::string&)> check_node =
       [&](const TreeNode& n, const std::string& where) -> Result<void> {
     for (auto it = n.property.begin(); it != n.property.end(); ++it) {
@@ -1103,12 +1195,14 @@ Result<Json> assemble(const Scene& sc, const std::string& out,
     if (!v) return fail(v.error());
   }
 
-  // 4. 模板 + 规则装载（复用模板生成器/预设读取器的资产面；template_path/
-  //    rules_path 空 = 内置默认——stl/mesh 前端产物不变，通用 3MF 路径透传）
+  // 4. Template + rules loading (reuses the template generator/preset
+  //    reader asset faces; empty template_path/rules_path = built-in
+  //    defaults -- stl/mesh front-end artifacts unchanged, the generic 3MF
+  //    path passes them through)
   Result<tgen::LoadedTemplate> tmpl_r = tgen::load_template(
       template_path.empty() ? std::nullopt : std::optional<std::string>(template_path));
   if (!tmpl_r) return fail(tmpl_r.error());
-  Json template_cfg = std::move(tmpl_r.value().cfg);  // 仅取配置基线，zip 条目零直携
+  Json template_cfg = std::move(tmpl_r.value().cfg);  // only the configuration baseline is taken; zero zip entries carried directly
   int template_m = 0;
   if (const Json* colors = jget(template_cfg, "filament_colour")) {
     if (colors->is_array()) template_m = static_cast<int>(colors->size());
@@ -1118,16 +1212,21 @@ Result<Json> assemble(const Scene& sc, const std::string& out,
   if (!rules_r) return fail(rules_r.error());
   Rules rules = std::move(rules_r.value());
 
-  // 5. project_settings 组装（顺序对齐迁移 convert()：模板 → 机型链 → 工艺链
-  //    → 层高覆盖 → 工艺键平铺覆盖 → 耗材段 → different_settings_to_system 重建）
+  // 5. project_settings assembly (order aligned with migration convert():
+  //    template -> machine chain -> process chain -> layer-height override ->
+  //    flat process-key overrides -> filament segments ->
+  //    different_settings_to_system rebuild)
   Json out_cfg = template_cfg;
   mpres::apply_machine_overlay(out_cfg, res.machine);
   ppres::apply_process_overlay(out_cfg, *res.process);
-  out_cfg["layer_height"] = kChainLayerHeight;  // 链默认基线，就地覆盖保持键位
-  Json base_cfg = out_cfg;  // 基线快照 = 覆盖前（write_diff 的 override 分支比 out vs base，见 process_diff_keys）
-  // 工艺键平铺覆盖（settings 里无 role 的键，layer_height 亦是）：逐键直写——不走
-  // overlay_chain（那跳过模板 cfg 缺失键，白名单有键不在模板）；白名单 ∩ 耗材
-  // 段键 = ∅，后段先清后写不吞覆盖键。map 键序确定 → 产物/报告可复现。
+  out_cfg["layer_height"] = kChainLayerHeight;  // chain-default baseline, overwritten in place to keep the key position
+  Json base_cfg = out_cfg;  // baseline snapshot = before overrides (write_diff's override branch compares out vs base; see process_diff_keys)
+  // Flat process-key overrides (role-less keys in settings, layer_height
+  // included): written key by key -- not via overlay_chain (that skips keys
+  // missing from the template cfg; the whitelist has keys absent from the
+  // template); the whitelist and filament-segment keys are disjoint, so the
+  // later section's clear-then-write does not swallow override keys. Map
+  // key order is deterministic -> artifacts/reports are reproducible.
   std::vector<std::string> override_keys;
   Json events = Json::array();
   for (const auto& kv : sc.settings.overrides) {
@@ -1136,10 +1235,12 @@ Result<Json> assemble(const Scene& sc, const std::string& out,
     events.push_back(Json{{"stage", "overrides"}, {"key", kv.first}, {"to", kv.second}});
   }
 
-  // 耗材计划：模型色精确去重（首见序）→ align_count（>目标槽数时贪心聚色 +
-  // 强制合并，阈值取规则表；N ≤ M 直通 1:1）。目标 = max_colors（GLB 前端的
-  // 颜色上限，缺省 32）或模板槽数（其余前端——行为不变）
-  std::vector<std::string> distinct_colors;                  // 首见序（大写 #RRGGBB）
+  // Filament plan: exact dedup of model colors (first-seen order) ->
+  // align_count (when > target slot count, greedy color clustering + forced
+  // merges, thresholds from the rules table; N <= M passes 1:1 straight
+  // through). Target = max_colors (the GLB front end's color cap, default
+  // 32) or the template slot count (other front ends -- behavior unchanged)
+  std::vector<std::string> distinct_colors;                  // first-seen order (uppercase #RRGGBB)
   std::vector<int> model_color_slot(sc.assets.size(), 0);
   for (size_t i = 0; i < sc.assets.size(); ++i) {
     std::string color = fil::normalize_color(sc.assets[i].color);
@@ -1167,7 +1268,7 @@ Result<Json> assemble(const Scene& sc, const std::string& out,
   Json diff = cmod::write_diff_to_system(out_cfg, res.process->id, res.machine.id, preset_ids,
                                          base_cfg, CraftPlan{}, events, override_keys);
 
-  // 6. 逐资源解析几何 → 对象文件 XML（逐文件释放缓冲与焊接表）
+  // 6. Per-asset geometry parsing -> object file XML (buffers and weld tables released per file)
   const size_t n = sc.assets.size();
   std::map<std::string, int> stem_used;
   std::vector<std::string> stems(n), displays(n), obj_xml(n);
@@ -1176,7 +1277,7 @@ Result<Json> assemble(const Scene& sc, const std::string& out,
   long long total_triangles = 0;
   for (size_t i = 0; i < n; ++i) {
     const AssetEntry& mo = sc.assets[i];
-    Result<ParsedStl> mesh_r = load_mesh(i);  // 几何源注入：STL 文件 / 内存网格
+    Result<ParsedStl> mesh_r = load_mesh(i);  // geometry source injection: STL file / in-memory mesh
     if (!mesh_r) return fail(mesh_r.error());
     parsed[i] = std::move(mesh_r.value());
 
@@ -1186,13 +1287,17 @@ Result<Json> assemble(const Scene& sc, const std::string& out,
     total_triangles += static_cast<long long>(parsed[i].mesh.idx.size() / 3);
   }
 
-  // 7. 对象组展开 + 板心重定位 + 主文档 + rels + model_settings
+  // 7. Object group expansion + plate-center relocation + main document + rels + model_settings
   std::vector<ObjectGroup> groups = expand_scene(sc, info);
 
-  // 摆放重定位：各盘组的世界包围盒中心 → 所在盘区域中心（仅 XY，语义同
-  // Orca 切机 center_plate / 迁移管道几何重定位；Z 不动）。多盘 = Orca 虚拟
-  // 盘网格（列 +X、行 -Y、间距 = 床尺寸 × 1.2，同 geo::kPlateGapRatio）；
-  // 全组在盘 1（未设 plate）时退化为原全局单 shift —— 产物逐字节不变
+  // Placement relocation: each plate's groups' world bounding-box center ->
+  // the center of their plate region (XY only, same semantics as Orca's
+  // machine-switch center_plate / the migration pipeline's geometry
+  // relocation; Z untouched). Multiple plates = Orca's virtual plate grid
+  // (columns +X, rows -Y, pitch = bed size x 1.2, same as
+  // geo::kPlateGapRatio); with all groups on plate 1 (plate unset) this
+  // degenerates to the original single global shift -- artifact
+  // byte-for-byte unchanged
   std::vector<int> group_plate(groups.size(), 1);
   int plate_count = 1;
   for (size_t g = 0; g < groups.size(); ++g) {
@@ -1202,7 +1307,7 @@ Result<Json> assemble(const Scene& sc, const std::string& out,
     plate_count = std::max(plate_count, group_plate[g]);
   }
   BBox all;
-  std::vector<BBox> plate_all(plate_count);  // 各盘组包围盒（与 all 同序累积）
+  std::vector<BBox> plate_all(plate_count);  // per-plate group bounding boxes (accumulated in the same order as all)
   for (size_t g = 0; g < groups.size(); ++g) {
     BBox& u = plate_all[group_plate[g] - 1];
     for (const PartPlace& p : groups[g].parts) {
@@ -1220,27 +1325,27 @@ Result<Json> assemble(const Scene& sc, const std::string& out,
   double plate_c[2] = {0, 0};
   double bed_bb[4] = {0, 0, 0, 0};
   plate_area_of(out_cfg, bed_bb, plate_c, plate_ok);
-  // 各盘区域中心相对主盘中心的偏移（虚拟盘网格，多盘才非零）
+  // Offset of each plate region's center relative to the main plate center (virtual plate grid; non-zero only with multiple plates)
   std::vector<double> plate_dx(plate_count, 0.0), plate_dy(plate_count, 0.0);
   if (plate_ok && plate_count > 1) {
     long long cols = std::max(1LL, static_cast<long long>(std::ceil(
                                        std::sqrt(static_cast<double>(plate_count)))));
-    double pitch_w = (bed_bb[2] - bed_bb[0]) * 1.2;  // 间距系数同 geo::kPlateGapRatio
+    double pitch_w = (bed_bb[2] - bed_bb[0]) * 1.2;  // pitch factor same as geo::kPlateGapRatio
     double pitch_h = (bed_bb[3] - bed_bb[1]) * 1.2;
     for (int p = 1; p <= plate_count; ++p) {
       plate_dx[p - 1] = ((p - 1) % cols) * pitch_w;
-      plate_dy[p - 1] = -((p - 1) / cols) * pitch_h;  // 行沿 -Y（PartPlate 网格）
+      plate_dy[p - 1] = -((p - 1) / cols) * pitch_h;  // rows run along -Y (PartPlate grid)
     }
   }
   std::vector<std::array<double, 3>> shift_of(plate_count, {0.0, 0.0, 0.0});
   if (!plate_ok) {
-    warnings.push_back("project_settings.printable_area 缺失或不可解析，跳过板心重定位");
+    warnings.push_back("project_settings.printable_area is missing or unparseable, skipping plate-center relocation");
   } else {
     for (int p = 1; p <= plate_count; ++p) {
       if (plate_all[p - 1].empty) continue;
       double c[3];
       plate_all[p - 1].center(c);
-      // 偏移为零不加（x + 0.0 会翻 -0.0 符号位，单盘须与旧算式逐位一致）
+      // Zero offsets are not added (x + 0.0 flips the -0.0 sign bit; the single-plate case must match the old formula bit for bit)
       double sx = plate_c[0] - c[0], sy = plate_c[1] - c[1];
       if (plate_dx[p - 1] != 0.0) sx += plate_dx[p - 1];
       if (plate_dy[p - 1] != 0.0) sy += plate_dy[p - 1];
@@ -1264,8 +1369,9 @@ Result<Json> assemble(const Scene& sc, const std::string& out,
   std::string main_xml = build_main_xml(sc, groups, info, stems, displays, item_tf, n);
   std::string rels_xml = build_rels_xml(stems);
 
-  // 工具头数取机型链 nozzle_diameter 数组长（与 remap_model_settings 同源），
-  // filament_maps = 输出槽 → 工具头（1 基）轮转
+  // Toolhead count taken from the machine chain's nozzle_diameter array
+  // length (same source as remap_model_settings); filament_maps = output
+  // slot -> toolhead (1-based) rotation
   int toolheads = 4;
   {
     const Json* nd = jget(res.machine.config, "nozzle_diameter");
@@ -1278,7 +1384,9 @@ Result<Json> assemble(const Scene& sc, const std::string& out,
     filament_maps += std::to_string((i % toolheads) + 1);
   }
 
-  // 多盘：wipe_tower_x/y 为按盘数组（迁移管道同语义），模板单元素复制到盘数
+  // Multiple plates: wipe_tower_x/y become per-plate arrays (same semantics
+  // as the migration pipeline); the template's single element is replicated
+  // to the plate count
   if (plate_count > 1) {
     for (const char* k : {"wipe_tower_x", "wipe_tower_y"}) {
       if (!out_cfg.contains(k)) continue;
@@ -1295,12 +1403,17 @@ Result<Json> assemble(const Scene& sc, const std::string& out,
       groups, info, displays, parsed, src_to_out, model_color_slot, item_tf, group_plate,
       std::move(filament_maps), plate_count, n, !sc.plate_thumbnail_png.empty()});
 
-  // 8. 打包（固定条目序；OPC 骨架为生成常量，模板 zip 条目零直携）；
-  //    out_buf 非空 = 内存输出版（pack 进 buffer，不落盘——wasm 等无文件系统宿主）
+  // 8. Packaging (fixed entry order; the OPC skeleton as generated
+  //    constants, zero template zip entries carried directly);
+  //    non-empty out_buf = in-memory output version (packed into the
+  //    buffer, not written to disk -- for hosts without a filesystem such
+  //    as wasm)
   ThreemfDoc doc;
   doc.set_text("[Content_Types].xml", kContentTypesXml);
-  // 源缩略图直迁（通用 3MF 路径；stl/mesh 恒空不携带——Orca 保存/切片时
-  // 自行再生成）；条目位对齐模板布局（骨架 → 缩略图 → 3D → 元数据）
+  // Source thumbnail migrated directly (generic 3MF path; always empty for
+  // stl/mesh and not carried -- Orca regenerates it itself on save/slice);
+  // entry position aligned with the template layout (skeleton -> thumbnail
+  // -> 3D -> metadata)
   if (!sc.plate_thumbnail_png.empty())
     doc.set_text("Metadata/plate_1.png", sc.plate_thumbnail_png);
   doc.set_text(MODEL, std::move(main_xml));
@@ -1309,18 +1422,19 @@ Result<Json> assemble(const Scene& sc, const std::string& out,
     doc.set_text("3D/Objects/" + stems[i] + ".model", std::move(obj_xml[i]));
   doc.set_json(PROJECT_SETTINGS, out_cfg);
   doc.set_text(MODEL_SETTINGS, std::move(ms_xml));
-  // 平台溯源块：给定（含空对象）才携带，条目位对齐模板 Metadata 区段末
+  // Platform provenance block: carried only when given (including the empty
+  // object); entry position at the end of the template's Metadata section
   if (sc.settings.space_info) doc.set_json(SPACE_INFO, *sc.settings.space_info);
   doc.set_text("_rels/.rels", kRootRelsXml);
-  if (out_buf) {  // 内存输出版：与落盘同一 pack 产物（ThreemfDoc::save = pack + 写文件）
+  if (out_buf) {  // in-memory output version: the same pack artifact as on-disk (ThreemfDoc::save = pack + write file)
     Result<std::vector<uint8_t>> packed = doc.pack();
     if (!packed) return fail(packed.error());
     *out_buf = std::move(packed.value());
   } else if (Result<void> saved = doc.save(out); !saved) return fail(saved.error());
 
-  // 9. 报告
+  // 9. Report
   Json rep = Json::object();
-  if (!source_path.empty()) rep["source"] = source_path;  // 源键名对齐 glb/generic
+  if (!source_path.empty()) rep["source"] = source_path;  // source key name aligned with glb/generic
   rep["output"] = out_buf ? "<memory>" : out;
   rep["unit"] = sc.unit;
   {
@@ -1329,8 +1443,9 @@ Result<Json> assemble(const Scene& sc, const std::string& out,
     sj["machine_id"] = res.machine.id;
     sj["filament_preset"] = res.filament_id;
     sj["process_preset"] = res.process->id;
-    sj["layer_height"] = kChainLayerHeight;  // 基线回显
-    // 工艺键平铺回显（校验后原样；用户给了 layer_height 时在此覆盖基线值）
+    sj["layer_height"] = kChainLayerHeight;  // baseline echo
+    // Flat process-key echo (verbatim after validation; a user-supplied
+    // layer_height overwrites the baseline value here)
     for (const auto& kv : sc.settings.overrides) sj[kv.first] = kv.second;
     rep["settings"] = std::move(sj);
   }
@@ -1340,7 +1455,7 @@ Result<Json> assemble(const Scene& sc, const std::string& out,
   for (size_t i = 0; i < n; ++i) {
     Json row = Json::object();
     row["name"] = sc.assets[i].name;
-    if (!source_path.empty()) {  // STL 文件专属事实，内存网格路径无此二键
+    if (!source_path.empty()) {  // STL file exclusive facts; the in-memory mesh path has neither key
       row["binary"] = parsed[i].binary;
       row["bytes"] = parsed[i].bytes;
     }
@@ -1356,12 +1471,13 @@ Result<Json> assemble(const Scene& sc, const std::string& out,
   }
   rep["models"] = std::move(models_rep);
   if (!info.groups.empty()) {
-    // 存在组即发组名序（先序，含嵌套）；平铺请求不发（旧契约不变）
+    // Emit the group name order whenever groups exist (preorder, nested
+    // included); flat requests do not emit it (old contract unchanged)
     Json asms = Json::array();
     for (const TreeInfo::GroupSlot& g : info.groups) asms.push_back(g.name);
     rep["assemblies"] = std::move(asms);
   }
-  {  // 板上对象（容器/独立）与 part 归属；extruder 为 1 基（0=默认）
+  {  // On-plate objects (container/standalone) and part membership; extruder is 1-based (0 = default)
     Json objs = Json::array();
     for (size_t g = 0; g < groups.size(); ++g) {
       const ObjectGroup& grp = groups[g];
@@ -1370,8 +1486,8 @@ Result<Json> assemble(const Scene& sc, const std::string& out,
       row["kind"] = grp.is_assembly ? "assembly" : "model";
       row["name"] = grp.is_assembly ? info.groups[grp.asm_ix].name
                                     : displays[grp.model_ix];
-      if (plate_count > 1) row["plate"] = group_plate[g];  // 多盘才回显（旧形状零变化）
-      if (!grp.property.empty()) row["property"] = grp.property;  // 对象级属性（非空才发）
+      if (plate_count > 1) row["plate"] = group_plate[g];  // echoed only with multiple plates (old shape unchanged)
+      if (!grp.property.empty()) row["property"] = grp.property;  // object-level property (emitted only when non-empty)
       Json parts = Json::array();
       for (const PartPlace& p : grp.parts) {
         Json pr = Json::object();
@@ -1380,7 +1496,7 @@ Result<Json> assemble(const Scene& sc, const std::string& out,
         pr["instance_id"] = p.instance_id;
         pr["extruder"] =
             src_to_out[static_cast<size_t>(model_color_slot[p.model_ix])] + 1;
-        if (!p.property.empty()) pr["property"] = p.property;  // 零件级属性（非空才发）
+        if (!p.property.empty()) pr["property"] = p.property;  // part-level property (emitted only when non-empty)
         parts.push_back(std::move(pr));
       }
       row["parts"] = std::move(parts);
@@ -1388,7 +1504,7 @@ Result<Json> assemble(const Scene& sc, const std::string& out,
     }
     rep["objects"] = std::move(objs);
   }
-  {  // 板心重定位（对象组包围盒中心 → printable_area 中心，仅 XY）
+  {  // Plate-center relocation (object group bounding-box center -> printable_area center, XY only)
     Json pl = Json::object();
     if (plate_ok) {
       pl["plate_center"] = Json::array({plate_c[0], plate_c[1]});
@@ -1403,7 +1519,7 @@ Result<Json> assemble(const Scene& sc, const std::string& out,
       pl["group_center"] = nullptr;
     }
     pl["shift"] = Json::array({shift[0], shift[1], shift[2]});
-    if (plate_count > 1) {  // 各盘明细（既有三键沿旧语义 = 主盘/盘 1）
+    if (plate_count > 1) {  // per-plate detail (the existing three keys keep their old semantics = main plate/plate 1)
       Json plates_rep = Json::array();
       for (int p = 1; p <= plate_count; ++p) {
         Json prow = Json::object();
@@ -1456,7 +1572,7 @@ Result<Json> assemble(const Scene& sc, const std::string& out,
   {
     Json ca = Json::object();
     ca["n_source"] = static_cast<int>(distinct_colors.size());
-    ca["m_template"] = target_m;  // 有效对齐目标（模板槽数；GLB = max_colors）
+    ca["m_template"] = target_m;  // effective alignment target (template slot count; GLB = max_colors)
     ca["k_out"] = plan.out_count;
     ca["status"] = plan.status;
     ca["forced"] = plan.forced;

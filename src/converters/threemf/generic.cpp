@@ -1,23 +1,36 @@
-// 通用 3MF（纯模型）→ U1 工程 3MF 的解析前端：任意来源 3MF 的 3MF Core
-// 场景（object mesh / components 组件树 / build item 变换 / 多实例 / p:path
-// 跨文件引用 / unit 单位换算）解析并直建组装核心 Scene 场景树（assets +
-// nodes），直送 conv::detail::assemble（与 stl/mesh 前端共用步骤 3-9，输出
-// 结构/默认参数/板心重定位/p:UUID 确定性全同）。分发见 single_shot.cpp（源
-// zip 无 Metadata/project_settings.config 时启用）；公开探测面 probe_3mf 亦
-// 在此。源缩略图（Core 规范 thumbnail part，rels 声明优先、惯用名回退）字节
-// 直迁为 Metadata/plate_1.png——模板只出配置基线，缩略图一律从源。
+// Parsing front end for generic (pure-model) 3MF → U1 project 3MF: parses
+// the 3MF Core scene of an arbitrary-source 3MF (object mesh / components
+// tree / build item transforms / multiple instances / p:path cross-file
+// references / unit conversion) and directly builds the assembly core's Scene
+// scene tree (assets + nodes), sent straight to conv::detail::assemble
+// (shares steps 3-9 with the stl/mesh front ends; output structure/default
+// parameters/plate-center relocation/p:UUID determinism are all identical).
+// Dispatch is in single_shot.cpp (enabled when the source zip has no
+// Metadata/project_settings.config); the public probing surface probe_3mf is
+// also here. The source thumbnail (Core spec thumbnail part; rels declaration
+// first, customary-name fallback) is carried over byte-for-byte as
+// Metadata/plate_1.png — the template only provides the config baseline;
+// thumbnails always come from the source.
 //
-// 解析约定（对齐本目录 geometry.cpp 的只读解析器）：
-//  - pugixml 前序遍历 + local-name 匹配（容忍 "p:object" 等前缀形态）；
-//  - transform 12 浮点行主序 4×3，p'=p·M；组件链复合 next = own·ancestors
-//    （与 expand_scene/xform_mul 同向），组装侧经 Xf::raw 仿射直通；
-//  - 单位归一：顶点 × 文件因子、该文件内所有 transform 平移分量 × 同因子
-//    （线性部不动）——物理点逐边正确，包内单位不一致也成立；输出恒 mm；
-//  - v1/v2/v3 缺失/非整数/越界 → Parse 硬错；退化三元组在 Layout 构建期
-//    过滤并计数（语义对齐 mesh.cpp / parse_stl 的 dropped_degenerate）。
+// Parsing conventions (aligned with the read-only parsers in geometry.cpp of
+// this directory):
+//  - pugixml pre-order traversal + local-name matching (tolerates prefixed
+//    forms like "p:object");
+//  - transform is 12 floats, row-major 4×3, p'=p·M; component-chain
+//    composition next = own·ancestors (same direction as
+//    expand_scene/xform_mul); on the assembly side it passes through as an
+//    affine via Xf::raw;
+//  - Unit normalization: vertices × file factor, and the translation
+//    components of all transforms in that file × the same factor (linear part
+//    untouched) — physical points are correct edge by edge, and it holds even
+//    when units are inconsistent within the package; output is always mm;
+//  - v1/v2/v3 missing/non-integer/out-of-range → hard Parse error; degenerate
+//    triples are filtered and counted at Layout build time (semantics aligned
+//    with dropped_degenerate in mesh.cpp / parse_stl).
 //
-// 报告 = assemble 内存模式形态 + 尾插 "mode":"generic"、"source" 两键
-//（宿主以 mode 键判别；迁移路径报告形状不动——golden 回放把门）。
+// Report = assemble in-memory-mode shape + the two appended keys
+// "mode":"generic" and "source" (the host discriminates on the mode key; the
+// migration-path report shape is untouched — golden replay gates it).
 #include "converters/threemf/generic.h"
 
 #include <algorithm>
@@ -40,7 +53,7 @@
 #include "components/preset_reader/presets.h"
 #include "u1c/error.hpp"
 #include "util/fmt.h"
-#include "util/text.h"  // is_py_ws/py_split：空白谓词与 geometry 侧统一（ASCII，免 locale）
+#include "util/text.h"  // is_py_ws/py_split: whitespace predicates unified with the geometry side (ASCII, locale-free)
 
 namespace u1c::conv::detail {
 namespace {
@@ -48,7 +61,7 @@ namespace {
 using u1c::conv::Request;
 using u1c::conv::SourceForm;
 
-// ---- XML 遍历原语（对齐 geometry.cpp）-----------------------------------------
+// ---- XML traversal primitives (aligned with geometry.cpp) -----------------------------------------
 
 void iter_local(const pugi::xml_node& node, const char* name,
                 const std::function<void(const pugi::xml_node&)>& fn) {
@@ -67,7 +80,7 @@ std::optional<std::string> attr_str(const pugi::xml_node& n, const char* name) {
   return std::string(a.value());
 }
 
-// component 的 p:path 跨文件引用（无前缀 / p:path / }path 三形态）
+// component's p:path cross-file reference (three forms: unprefixed / p:path / }path)
 std::optional<std::string> path_attr(const pugi::xml_node& el) {
   for (pugi::xml_attribute a : el.attributes()) {
     std::string k = a.name();
@@ -93,7 +106,7 @@ std::string strip_ws(const std::string& s) {
   return s.substr(b, e - b);
 }
 
-// 12 浮点 transform（缺省=单位阵；非 12 数/坏值/非有限 → nullopt）
+// 12-float transform (default = identity; not 12 numbers/bad value/non-finite → nullopt)
 std::optional<std::array<double, 12>> parse_tf12(const pugi::xml_node& el) {
   auto attr = attr_str(el, "transform");
   if (!attr) {
@@ -113,7 +126,7 @@ std::optional<std::array<double, 12>> parse_tf12(const pugi::xml_node& el) {
   return out;
 }
 
-// 三角形下标：非负整数（严格全数字，超 uint32 → nullopt）
+// Triangle index: non-negative integer (strictly all digits; above uint32 → nullopt)
 std::optional<uint32_t> parse_index(const std::string& s) {
   if (s.empty()) return std::nullopt;
   uint64_t v = 0;
@@ -125,7 +138,7 @@ std::optional<uint32_t> parse_index(const std::string& s) {
   return static_cast<uint32_t>(v);
 }
 
-// 3MF unit → 毫米因子（caller 已过 known_unit 白名单）
+// 3MF unit → millimeter factor (caller has already passed the known_unit whitelist)
 double unit_scale(const std::string& u) {
   if (u == "micron") return 0.001;
   if (u == "centimeter") return 10.0;
@@ -135,7 +148,7 @@ double unit_scale(const std::string& u) {
   return 1.0;  // millimeter
 }
 
-// 路径切段（'/' 与 '\\' 均按分隔符；空段跳过）
+// Split path into segments ('/' and '\\' both count as separators; empty segments skipped)
 std::vector<std::string> split_segs(const std::string& s) {
   std::vector<std::string> out;
   for (size_t b = 0, i = 0; i <= s.size(); ++i) {
@@ -154,8 +167,10 @@ bool has_dotdot_seg(const std::string& path) {
   return false;
 }
 
-// p:path → zip 条目名：前导 '/' = 包根相对；否则相对引用文件所在目录
-//（3MF 规范路径相对引用方 model part；'.' 段跳过，'..' 由调用方先行拒绝）
+// p:path → zip entry name: a leading '/' = relative to the package root;
+// otherwise relative to the directory of the referencing file (3MF spec
+// paths are relative to the referencing model part; '.' segments skipped,
+// '..' rejected beforehand by the caller)
 std::string resolve_model_path(const std::string& from_entry, const std::string& rel) {
   std::vector<std::string> parts;
   if (rel.empty() || rel[0] != '/') {
@@ -170,8 +185,9 @@ std::string resolve_model_path(const std::string& from_entry, const std::string&
   return out;
 }
 
-// OPC 部件名百分号解码（%XX，两位十六进制合法才替换，其余原样）——合规
-// 导出器对空格/中文做 URI 编码，不解码则永不匹配 zip 条目名
+// Percent-decoding of OPC part names (%XX; replaced only when both hex
+// digits are valid, otherwise kept as-is) — conforming exporters URI-encode
+// spaces/Chinese; without decoding they would never match zip entry names
 std::string percent_decode(const std::string& s) {
   auto hexv = [](char c) -> int {
     if (c >= '0' && c <= '9') return c - '0';
@@ -195,21 +211,21 @@ std::string percent_decode(const std::string& s) {
   return out;
 }
 
-// ---- 场景模型 ------------------------------------------------------------------
+// ---- Scene model ------------------------------------------------------------------
 
 struct GMesh {
-  std::vector<double> pos;    // 3N（已 ×文件单位因子）
-  std::vector<uint32_t> idx;  // 3T（越界已拒；退化保留至 Layout 期过滤计数）
+  std::vector<double> pos;    // 3N (already × file unit factor)
+  std::vector<uint32_t> idx;  // 3T (out-of-range already rejected; degenerates kept until Layout-time filter/count)
 };
 
 struct GComp {
   std::string objectid;
-  double m[12];      // 已 ×该文件平移因子（线性部不动）
-  std::string path;  // 跨文件引用（已解析为 zip 条目名；空 = 同文件）
+  double m[12];      // already × this file's translation factor (linear part untouched)
+  std::string path;  // cross-file reference (resolved to a zip entry name; empty = same file)
 };
 
 struct GObject {
-  std::string name;  // object@name / @partname（已剥空白；可为空）
+  std::string name;  // object@name / @partname (whitespace stripped; may be empty)
   bool has_mesh = false;
   bool has_comps = false;
   GMesh mesh;
@@ -218,7 +234,7 @@ struct GObject {
 
 struct GItem {
   std::string objectid;
-  double m[12];  // 已 ×根文件平移因子
+  double m[12];  // already × the root file's translation factor
   bool printable = true;
 };
 
@@ -226,16 +242,17 @@ struct GFile {
   std::string unit;
   double scale = 1.0;
   std::map<std::string, GObject> objects;
-  std::vector<GItem> items;  // 本文件 <build><item>（仅根文件的被消费）
+  std::vector<GItem> items;  // this file's <build><item> (only the root file's are consumed)
 };
 
-// 源 3MF 解析场景（与组装核心的 Scene 场景树重名，故名 SrcScene）
+// Source 3MF parsing scene (named SrcScene to avoid clashing with the assembly
+// core's Scene scene tree)
 struct SrcScene {
-  std::string root;                    // 根模型 zip 条目名
-  std::map<std::string, GFile> files;  // 按需解析缓存（含根）
+  std::string root;                    // root model zip entry name
+  std::map<std::string, GFile> files;  // on-demand parse cache (incl. root)
 };
 
-// ---- 根模型发现（_rels/.rels → fallback 常规路径）-------------------------------
+// ---- Root model discovery (_rels/.rels → fallback conventional paths) -------------------------------
 
 Result<std::string> find_root_model(const ThreemfDoc& doc) {
   if (const std::string* rels = doc.get_text("_rels/.rels")) {
@@ -253,20 +270,23 @@ Result<std::string> find_root_model(const ThreemfDoc& doc) {
         if (doc.has(raw)) return raw;
         std::string dec = percent_decode(raw);
         if (dec != raw && doc.has(dec)) return dec;
-        return raw;  // 均不在包内：保留原名，后续「条目缺失」同文报错
+        return raw;  // Neither is in the package: keep the original name; the later "3MF entry missing" error is the same either way
       }
     }
   }
   if (doc.has(MODEL)) return std::string(MODEL);
   return fail(ErrKind::Parse,
-              "缺少 3D 模型（无 3dmodel relationship 且无 3D/3dmodel.model）");
+              "missing 3D model (no 3dmodel relationship and no 3D/3dmodel.model)");
 }
 
-// ---- 源缩略图（3MF Core 规范 thumbnail part；字节直迁，不重编码）----------------
-// _rels/.rels 的 thumbnail relationship（Type 后缀 /thumbnail）指向的条目；
-// 条目缺失时宽松回退 Metadata/thumbnail.png 惯用名。rels 相对包根（源为
-// _rels/.rels），前导 '/' 剥去即 zip 条目名。无 → nullopt（输出零缩略图，
-// Orca 保存/切片自行再生成）。
+// ---- Source thumbnail (3MF Core spec thumbnail part; carried over
+// byte-for-byte, not re-encoded) ----------------
+// The entry pointed to by the thumbnail relationship in _rels/.rels (Type
+// suffix /thumbnail); on a missing entry, leniently fall back to the
+// customary name Metadata/thumbnail.png. rels are relative to the package
+// root (the source's is _rels/.rels); strip the leading '/' to get the zip
+// entry name. None → nullopt (zero thumbnails in the output; Orca regenerates
+// them on save/slice).
 std::optional<std::string> find_thumbnail(const ThreemfDoc& doc) {
   if (const std::string* rels = doc.get_text("_rels/.rels")) {
     pugi::xml_document d;
@@ -289,39 +309,39 @@ std::optional<std::string> find_thumbnail(const ThreemfDoc& doc) {
   return std::nullopt;
 }
 
-// ---- 单模型文件解析（顶点/三角形/组件/build item，全量单位归一）------------------
+// ---- Single model-file parsing (vertices/triangles/components/build items, full unit normalization) ------------------
 
 Result<GFile> parse_model_file(const ThreemfDoc& doc, const std::string& entry,
                                std::vector<std::string>& warnings) {
   const std::string* text = doc.get_text(entry);
   if (!text) {
-    // OPC 百分号编码部件名（comp 跨文件 p:path）：未命中再试解码形式
+    // OPC percent-encoded part names (comp cross-file p:path): on a miss, retry the decoded form
     std::string dec = percent_decode(entry);
     if (dec != entry) text = doc.get_text(dec);
   }
-  if (!text) return fail(ErrKind::Parse, "3MF 条目缺失: " + entry);
+  if (!text) return fail(ErrKind::Parse, "3MF entry missing: " + entry);
   pugi::xml_document d;
   if (!d.load_string(text->c_str()))
-    return fail(ErrKind::Parse, "模型 XML 解析失败: " + entry);
+    return fail(ErrKind::Parse, "failed to parse model XML: " + entry);
   pugi::xml_node root = d.document_element();
-  if (root.empty()) return fail(ErrKind::Parse, "模型 XML 无根元素: " + entry);
+  if (root.empty()) return fail(ErrKind::Parse, "model XML has no root element: " + entry);
 
   GFile f;
   f.unit = attr_str(root, "unit").value_or("millimeter");
   if (!known_unit(f.unit))
-    return fail(ErrKind::Parse, "未知 unit: " + f.unit + "（" + entry + "）");
+    return fail(ErrKind::Parse, "unknown unit: " + f.unit + " (" + entry + ")");
   f.scale = unit_scale(f.unit);
   if (f.scale != 1.0)
-    warnings.push_back("模型文件 " + entry + " unit=" + f.unit + "，已按因子 " +
-                       fmt::g(f.scale) + " 归一到毫米");
+    warnings.push_back("model file " + entry + " unit=" + f.unit + ", normalized to "
+                       "millimeters by factor " + fmt::g(f.scale));
 
-  std::optional<Fail> err;  // 前序无短路：记首错统一失败
+  std::optional<Fail> err;  // Pre-order without short-circuit: record the first error, fail once at the end
   static const char* const kCoord[3] = {"x", "y", "z"};
   static const char* const kIdx[3] = {"v1", "v2", "v3"};
   iter_local(root, "object", [&](const pugi::xml_node& obj) {
     if (err) return;
     auto oid = attr_str(obj, "id");
-    if (!oid) return;  // 无 id 不可被引用，容忍跳过
+    if (!oid) return;  // Without an id it cannot be referenced; tolerate and skip
     GObject def;
     def.name = strip_ws(attr_str(obj, "name").value_or(""));
     if (def.name.empty()) def.name = strip_ws(attr_str(obj, "partname").value_or(""));
@@ -331,12 +351,12 @@ Result<GFile> parse_model_file(const ThreemfDoc& doc, const std::string& entry,
       double c[3] = {0, 0, 0};
       for (int i = 0; i < 3; ++i) {
         pugi::xml_attribute a = v.attribute(kCoord[i]);
-        if (a.empty()) continue;  // 缺属性 → 0（spec 默认）
+        if (a.empty()) continue;  // Missing attribute → 0 (spec default)
         auto x = presets::py_float(a.value());
-        // 有限性在缩放后再查（× 因子可放大为 Inf）
+        // Finiteness is checked after scaling (× factor can amplify to Inf)
         if (!x || !std::isfinite(*x * f.scale)) {
-          err = fail(ErrKind::Parse, "顶点坐标非法: " + std::string(a.value()) + "（" + entry +
-                                         " 对象 " + *oid + "）");
+          err = fail(ErrKind::Parse, "invalid vertex coordinate: " + std::string(a.value()) +
+                                         " (" + entry + " object " + *oid + ")");
           return;
         }
         c[i] = *x;
@@ -354,20 +374,21 @@ Result<GFile> parse_model_file(const ThreemfDoc& doc, const std::string& entry,
       for (int i = 0; i < 3; ++i) {
         pugi::xml_attribute a = t.attribute(kIdx[i]);
         if (a.empty()) {
-          err = fail(ErrKind::Parse, "三角形缺少 " + std::string(kIdx[i]) + "（" + entry +
-                                         " 对象 " + *oid + "）");
+          err = fail(ErrKind::Parse, "triangle missing " + std::string(kIdx[i]) + " (" + entry +
+                                         " object " + *oid + ")");
           return;
         }
         auto x = parse_index(a.value());
         if (!x) {
-          err = fail(ErrKind::Parse, "三角形 " + std::string(kIdx[i]) + " 非法: " + a.value() +
-                                         "（" + entry + " 对象 " + *oid + "）");
+          err = fail(ErrKind::Parse, "triangle " + std::string(kIdx[i]) + " invalid: " +
+                                         a.value() + " (" + entry + " object " + *oid + ")");
           return;
         }
         if (static_cast<size_t>(*x) >= nv) {
           err = fail(ErrKind::Parse,
-                     "三角形索引越界: " + std::string(kIdx[i]) + "=" + a.value() + "（顶点数 " +
-                         std::to_string(nv) + "，" + entry + " 对象 " + *oid + "）");
+                     "triangle index out of range: " + std::string(kIdx[i]) + "=" + a.value() +
+                         " (vertex count " + std::to_string(nv) + ", " + entry + " object " +
+                         *oid + ")");
           return;
         }
         tri[i] = *x;
@@ -387,21 +408,22 @@ Result<GFile> parse_model_file(const ThreemfDoc& doc, const std::string& entry,
       auto cid = attr_str(c, "objectid");
       if (!cid || cid->empty()) {
         err = fail(ErrKind::Parse,
-                   "component 缺少 objectid（" + entry + " 对象 " + *oid + "）");
+                   "component missing objectid (" + entry + " object " + *oid + ")");
         return;
       }
       comp.objectid = *cid;
       auto tf = parse_tf12(c);
       if (!tf) {
         err = fail(ErrKind::Parse,
-                   "transform 非法（须 12 个有限数）（" + entry + " 对象 " + *oid + "）");
+                   "invalid transform (must be 12 finite numbers) (" + entry + " object " +
+                       *oid + ")");
         return;
       }
       std::copy(tf->begin(), tf->end(), comp.m);
-      for (int i = 9; i < 12; ++i) comp.m[i] *= f.scale;  // 单位归一只动平移
+      for (int i = 9; i < 12; ++i) comp.m[i] *= f.scale;  // unit normalization touches only translation
       if (auto p = path_attr(c)) {
         if (has_dotdot_seg(*p)) {
-          err = fail(ErrKind::Parse, "非法组件引用路径: " + *p);
+          err = fail(ErrKind::Parse, "illegal component reference path: " + *p);
           return;
         }
         comp.path = resolve_model_path(entry, *p);
@@ -410,13 +432,14 @@ Result<GFile> parse_model_file(const ThreemfDoc& doc, const std::string& entry,
     });
     def.has_comps = !def.comps.empty();
     if (def.has_mesh && def.has_comps)
-      warnings.push_back("对象 " + *oid + "（" + entry +
-                         "）同时含 mesh 与 components（规格违例），取 mesh");
+      warnings.push_back("object " + *oid + " (" + entry +
+                         ") has both mesh and components (spec violation); mesh wins");
     f.objects[*oid] = std::move(def);
   });
   if (err) return std::move(*err);
 
-  // build item（仅根文件的被消费；引用文件的 build 按规格忽略）
+  // build items (only the root file's are consumed; referenced files' builds
+  // are ignored per spec)
   iter_local(root, "build", [&](const pugi::xml_node& build) {
     if (err) return;
     for (pugi::xml_node it = build.first_child(); it; it = it.next_sibling()) {
@@ -426,15 +449,15 @@ Result<GFile> parse_model_file(const ThreemfDoc& doc, const std::string& entry,
       if (!local || std::strcmp(local, "item") != 0) continue;
       auto oid = attr_str(it, "objectid");
       if (!oid || oid->empty()) {
-        err = fail(ErrKind::Parse, "build item 缺少 objectid（" + entry + "）");
+        err = fail(ErrKind::Parse, "build item missing objectid (" + entry + ")");
         return;
       }
       GItem gi;
       gi.objectid = *oid;
       auto tf = parse_tf12(it);
       if (!tf) {
-        err = fail(ErrKind::Parse, "build item transform 非法（须 12 个有限数）（" +
-                                       entry + " 对象 " + *oid + "）");
+        err = fail(ErrKind::Parse, "build item transform invalid (must be 12 finite numbers) (" +
+                                       entry + " object " + *oid + ")");
         return;
       }
       std::copy(tf->begin(), tf->end(), gi.m);
@@ -447,16 +470,16 @@ Result<GFile> parse_model_file(const ThreemfDoc& doc, const std::string& entry,
   return f;
 }
 
-// ---- build item → 叶零件列表（DFS，组件链累积世界变换）--------------------------
+// ---- build items → leaf part list (DFS, world transform accumulated along the component chain) --------------------------
 
 struct PartRef {
-  std::string file;  // zip 条目名
+  std::string file;  // zip entry name
   std::string oid;
-  double world[12];  // 叶对象局部 → 世界（行向量，已含全部单位归一）
+  double world[12];  // leaf object local → world (row vector; includes all unit normalization)
 };
 
 struct FlatItem {
-  std::string root_name;  // item 根对象显示名（装配命名用；空 = object_<oid>）
+  std::string root_name;  // item root object display name (for assembly naming; empty = object_<oid>)
   std::vector<PartRef> parts;
 };
 
@@ -475,8 +498,10 @@ Result<std::vector<FlatItem>> flatten_items(const ThreemfDoc& doc, SrcScene& sce
   const GFile& rf = *root_f.value();
 
   std::vector<FlatItem> flat;
-  // DAG 共享子件按引用重复展开——实例数可指数膨胀（内存/CPU 双杀），总访问
-  // 封顶 10 万，超限按结构损坏拒绝
+  // DAG-shared subparts are expanded repeatedly per reference — the instance
+  // count can grow exponentially (kills both memory and CPU); total visits
+  // are capped at 100k, and exceeding the cap is rejected as structural
+  // corruption
   constexpr size_t kMaxVisits = 100000;
   size_t visits = 0;
   std::function<Result<void>(const std::string&, const std::string&, const double*, int,
@@ -484,19 +509,20 @@ Result<std::vector<FlatItem>> flatten_items(const ThreemfDoc& doc, SrcScene& sce
       walk = [&](const std::string& file, const std::string& oid, const double world[12],
                  int depth, std::set<std::pair<std::string, std::string>>& stack,
                  FlatItem& fi) -> Result<void> {
-        if (depth > 64) return fail(ErrKind::Parse, "组件层级过深（> 64）");
+        if (depth > 64) return fail(ErrKind::Parse, "component nesting too deep (> 64)");
         if (++visits > kMaxVisits)
-          return fail(ErrKind::Parse, "组件展开实例数超上限（100000）——引用图过大");
+          return fail(ErrKind::Parse,
+                      "component expansion instance count exceeds cap (100000): reference graph too large");
         Result<GFile*> fr = load_file(file);
         if (!fr) return fail(fr.error());
         auto oit = fr.value()->objects.find(oid);
-        visited.insert({file, oid});  // 途经即引用（容器算可达——未引用统计口径）
+        visited.insert({file, oid});  // Any node passed through counts as referenced (containers count as reachable — criterion for the unreferenced tally)
         if (oit == fr.value()->objects.end())
-          return fail(ErrKind::Parse, "引用了未定义的对象 id=" + oid + "（" + file + "）");
+          return fail(ErrKind::Parse, "references undefined object id=" + oid + " (" + file + ")");
         const GObject& obj = oit->second;
-        if (obj.has_mesh) {  // mesh 优先（含 mesh+components 违例的裁决）
+        if (obj.has_mesh) {  // mesh first (also the verdict for mesh+components violations)
           if (obj.mesh.idx.empty())
-            return fail(ErrKind::Parse, "对象 id=" + oid + "（" + file + "）无三角形");
+            return fail(ErrKind::Parse, "object id=" + oid + " (" + file + ") has no triangles");
           PartRef p;
           p.file = file;
           p.oid = oid;
@@ -506,14 +532,14 @@ Result<std::vector<FlatItem>> flatten_items(const ThreemfDoc& doc, SrcScene& sce
         }
         if (obj.comps.empty())
           return fail(ErrKind::Parse,
-                      "对象 id=" + oid + "（" + file + "）既无 mesh 也无 components");
+                      "object id=" + oid + " (" + file + ") has neither mesh nor components");
         for (const GComp& c : obj.comps) {
-          std::string nf = c.path.empty() ? file : c.path;  // c.path 已解析为 zip 条目名
+          std::string nf = c.path.empty() ? file : c.path;  // c.path is already resolved to a zip entry name
           if (stack.count({nf, c.objectid}))
             return fail(ErrKind::Parse,
-                        "组件循环引用: 对象 id=" + c.objectid + "（" + nf + "）");
+                        "component cycle: object id=" + c.objectid + " (" + nf + ")");
           double next[12];
-          mul12(c.m, world, next);  // 本层 own · ancestors（行向量）
+          mul12(c.m, world, next);  // this level's own · ancestors (row vector)
           stack.insert({nf, c.objectid});
           Result<void> ok = walk(nf, c.objectid, next, depth + 1, stack, fi);
           stack.erase({nf, c.objectid});
@@ -524,7 +550,7 @@ Result<std::vector<FlatItem>> flatten_items(const ThreemfDoc& doc, SrcScene& sce
 
   for (const GItem& it : rf.items) {
     if (!it.printable) {
-      warnings.push_back("build item 对象 " + it.objectid + " 标记 printable=0，已跳过");
+      warnings.push_back("build item object " + it.objectid + " marked printable=0, skipped");
       continue;
     }
     FlatItem fi;
@@ -536,13 +562,14 @@ Result<std::vector<FlatItem>> flatten_items(const ThreemfDoc& doc, SrcScene& sce
     if (!fi.parts.empty()) flat.push_back(std::move(fi));
   }
   if (flat.empty())
-    return fail(ErrKind::Parse, "3MF build 无 item（无可转换对象）");
+    return fail(ErrKind::Parse, "3MF build has no items (nothing to convert)");
   return flat;
 }
 
-// ---- 命名（对象名 → 唯一模型/装配名）--------------------------------------------
+// ---- Naming (object name → unique model/assembly name) --------------------------------------------
 
-// 非法字符→'_'、截 180（退到 UTF-8 码点边界）、剥首尾空白；空 → fallback
+// Illegal chars → '_', truncate to 180 (backing off to a UTF-8 code point
+// boundary), strip leading/trailing whitespace; empty → fallback
 std::string sanitize_name(const std::string& raw, const std::string& fallback) {
   std::string s;
   s.reserve(raw.size());
@@ -572,41 +599,47 @@ std::string unique_name(const std::string& base, std::set<std::string>& used) {
   }
 }
 
-// ---- Request 改选 → 组装 Settings 映射 ------------------------------------------
+// ---- Request re-selection → assembly Settings mapping ------------------------------------------
 
 Result<Settings> map_settings(const Request& req) {
-  Settings st;  // 默认：nozzle 0.4 / Generic PLA / 0.20mm Standard 随机型
+  Settings st;  // Defaults: nozzle 0.4 / Generic PLA / 0.20mm Standard follows the machine
   if (req.machine_id) {
     const mpres::MachinePreset* p = mpres::lookup(*req.machine_id);
     if (!p) {
       std::string nozzles;
       for (const std::string& n : mpres::variant_nozzles())
         nozzles += (nozzles.empty() ? "" : " / ") + n;
-      return fail(ErrKind::InvalidArgument, "未知机型: " + *req.machine_id + "（可选: " +
-                                                nozzles + "）");
+      return fail(ErrKind::InvalidArgument, "unknown machine: " + *req.machine_id +
+                                                " (options: " + nozzles + ")");
     }
     st.nozzle = p->nozzle;
   }
   if (req.process_preset) st.process_preset = *req.process_preset;
   if (req.filament_overrides)
-    return fail(ErrKind::InvalidArgument, "通用 3MF 无源工程耗材槽，filament_overrides 不可用");
+    return fail(ErrKind::InvalidArgument,
+                "generic 3MF has no source-project filament slots; filament_overrides is unavailable");
   if (req.filament_presets) {
     const Json& a = *req.filament_presets;
     if (!a.is_array() || a.size() != 1 || !a[0].is_string() ||
         a[0].get_ref<const std::string&>().empty())
       return fail(ErrKind::InvalidArgument,
-                  "通用 3MF 路径 filament_presets 仅接受单个耗材预设（输出槽由几何统一取预设）");
+                  "generic 3MF path: filament_presets accepts only a single filament preset "
+                  "(output slots take the preset uniformly from geometry)");
     st.filament_preset = a[0].get_ref<const std::string&>();
   }
-  // 全键表驱动透传覆盖：与 settings 平铺键同表同函数同文案（键域/槽位/校验
-  // 全由表裁决）。直写工艺键（layer_height 亦是）进 overrides 随组装链直写；
-  // 槽位键折进对应 Settings 槽——与同名请求字段同槽，重复指定 err（同槽两面
-  // 只许给一面）。空/缺省 = 无覆盖（不触表）
+  // Fully table-driven pass-through overrides: same table, same function,
+  // same messages as flat settings keys (key domain/slots/validation all
+  // decided by the table). Direct-write process keys (layer_height included)
+  // go into overrides and are written directly along the assembly chain; slot
+  // keys fold into the corresponding Settings slot — the same slot as the
+  // same-named request field; specifying both is an err (two faces of one
+  // slot, only one may be given). Empty/default = no overrides (table not
+  // touched)
   if (req.overrides && !req.overrides->empty()) {
     for (auto it = req.overrides->begin(); it != req.overrides->end(); ++it) {
       Result<SettingsField> f = parse_settings_field(it.key(), *it);
       if (!f) return fail(f.error());
-      if (f.value().role.empty()) {  // 直写工艺键
+      if (f.value().role.empty()) {  // direct-write process key
         st.overrides[it.key()] = std::move(f.value().value);
         continue;
       }
@@ -615,42 +648,44 @@ Result<Settings> map_settings(const Request& req) {
       if (r == "nozzle") {
         if (req.machine_id)
           return fail(ErrKind::InvalidArgument,
-                      "manifest settings.nozzle: 与请求字段 machine_id 重复指定");
+                      "manifest settings.nozzle: duplicated with request field machine_id");
         st.nozzle = val;
       } else if (r == "process_preset") {
         if (req.process_preset)
           return fail(ErrKind::InvalidArgument,
-                      "manifest settings.process_preset: 与请求字段 process_preset 重复指定");
+                      "manifest settings.process_preset: duplicated with request field process_preset");
         st.process_preset = val;
       } else if (r == "filament_preset") {
         if (req.filament_presets)
           return fail(ErrKind::InvalidArgument,
-                      "manifest settings.filament_preset: 与请求字段 filament_presets 重复指定");
+                      "manifest settings.filament_preset: duplicated with request field filament_presets");
         st.filament_preset = val;
-      } else {  // 表与代码版本错配（parse_settings 同文案）
+      } else {  // table/code version mismatch (same message as parse_settings)
         return fail(ErrKind::InvalidArgument,
-                    "manifest settings." + it.key() + ": 未知槽位 " + r);
+                    "manifest settings." + it.key() + ": unknown slot " + r);
       }
     }
   }
   return st;
 }
 
-// ---- Layout：场景 → Scene 场景树 + 就绪网格 ---------------------------------------
+// ---- Layout: scene → Scene scene tree + ready meshes ---------------------------------------
 
 struct Layout {
-  Scene sc;                      // assets 资源表 + nodes 顶层森林（顶层叶与
-                                 // 根组按 item 序交错——展开期叶按资源序居
-                                 // 所有根组后，序不变）
-  std::vector<Mesh> meshes;      // 与 sc.assets 平行（退化已过滤，float 就绪）
-  std::vector<size_t> dropped;   // 退化三角形计数（进报告与 mesh_stat）
+  Scene sc;                      // assets resource table + nodes top-level
+                                 // forest (top-level leaves and root groups
+                                 // interleave in item order — at expansion
+                                 // time leaves sit after all root groups in
+                                 // resource order, order unchanged)
+  std::vector<Mesh> meshes;      // parallel to sc.assets (degenerates filtered, float-ready)
+  std::vector<size_t> dropped;   // degenerate triangle counts (into the report and mesh_stat)
 };
 
 Result<Layout> build_layout(const SrcScene& scene, const std::vector<FlatItem>& items,
                             const Request& req) {
   using Key = std::pair<std::string, std::string>;  // (file, oid)
 
-  // 逐 item 的叶 key 序（决定模型注册序 = 命名/UUID 派生序）
+  // Per-item leaf key order (determines model registration order = naming/UUID derivation order)
   std::vector<std::vector<Key>> item_keys;
   item_keys.reserve(items.size());
   std::map<Key, size_t> model_ix;
@@ -668,13 +703,13 @@ Result<Layout> build_layout(const SrcScene& scene, const std::vector<FlatItem>& 
     }
     item_keys.push_back(std::move(ks));
   }
-  // 逐 key 全局实例数（独立模型 vs 装配的裁决依据）
+  // Per-key global instance count (the criterion for standalone model vs assembly)
   std::vector<size_t> inst(keys.size(), 0);
   for (const auto& ks : item_keys)
     for (const Key& k : ks) ++inst[model_ix.at(k)];
 
   Layout lay;
-  lay.sc.unit = "millimeter";  // 解析期已归一
+  lay.sc.unit = "millimeter";  // already normalized during parsing
   lay.meshes.resize(keys.size());
   lay.dropped.assign(keys.size(), 0);
   std::set<std::string> used_names;
@@ -685,42 +720,45 @@ Result<Layout> build_layout(const SrcScene& scene, const std::vector<FlatItem>& 
   for (size_t i = 0; i < keys.size(); ++i) {
     AssetEntry e;
     e.name = unique_name(model_base_name(keys[i]), used_names);
-    e.color = "#808080";  // v1 固定灰（材质扩展颜色映射为后续项）
+    e.color = "#808080";  // v1 fixed gray (material-to-color mapping is a later item)
     lay.sc.assets.push_back(std::move(e));
 
-    // 几何就绪：double→float + 退化三元组过滤（语义对齐 mesh.cpp）
+    // Geometry readiness: double→float + degenerate-triple filtering (semantics aligned with mesh.cpp)
     const GMesh& gm = scene.files.at(keys[i].first).objects.at(keys[i].second).mesh;
     Mesh& mm = lay.meshes[i];
     mm.pos.reserve(gm.pos.size());
     for (double v : gm.pos) {
       float f = static_cast<float>(v);
       if (!std::isfinite(f))
-        return fail(ErrKind::Parse, "顶点坐标超出 float 范围: " + fmt::g(v) + "（" +
-                                        keys[i].first + " 对象 " + keys[i].second + "）");
+        return fail(ErrKind::Parse, "vertex coordinate out of float range: " + fmt::g(v) +
+                                        " (" + keys[i].first + " object " + keys[i].second + ")");
       mm.pos.push_back(f);
     }
     mm.idx.reserve(gm.idx.size());
     size_t kept = 0;
     for (size_t t = 0; t + 2 < gm.idx.size(); t += 3) {
       uint32_t a = gm.idx[t], b = gm.idx[t + 1], c = gm.idx[t + 2];
-      if (a != b && b != c && a != c) {  // 3MF MUST：v1/v2/v3 互异
+      if (a != b && b != c && a != c) {  // 3MF MUST: v1/v2/v3 mutually distinct
         mm.idx.push_back(a);
         mm.idx.push_back(b);
         mm.idx.push_back(c);
         ++kept;
       } else {
-        ++lay.dropped[i];  // 进报告（models[].dropped_degenerate），无需顶点数
+        ++lay.dropped[i];  // into the report (models[].dropped_degenerate); vertex count not needed
       }
     }
     if (kept == 0)
-      return fail(ErrKind::Parse, "对象 id=" + keys[i].second + "（" + keys[i].first +
-                                      "）无有效三角形（全部退化）");
+      return fail(ErrKind::Parse, "object id=" + keys[i].second + " (" + keys[i].first +
+                                      ") has no valid triangles (all degenerate)");
   }
 
-  // 逐 item 落位：单 part 且全局单实例 → 顶层叶（独立模型，世界变换 xf.raw
-  // 直取）；否则恒等容器组（成员全带 xf.raw 世界变换——层级折叠为成员累计
-  // 变换，容器自身恒单位）。跨 item 共享的资源 → 核心按「首声明 parent 胜」
-  // 语义补发 v1 一致性告警
+  // Per-item placement: a single part with a single global instance → a
+  // top-level leaf (standalone model, world transform taken directly via
+  // xf.raw); otherwise an identity container group (all members carry xf.raw
+  // world transforms — the hierarchy collapses into per-member accumulated
+  // transforms, the container itself stays identity). Resources shared across
+  // items → the core emits v1 consistency warnings per the "first-declared
+  // parent wins" semantics
   lay.sc.emit_parent_warnings = true;
   for (size_t i = 0; i < items.size(); ++i) {
     const std::vector<Key>& ks = item_keys[i];
@@ -767,7 +805,8 @@ Result<Json> convert_generic(const Request& req, ThreemfDoc doc, const std::stri
   if (!flat_r) return fail(flat_r.error());
   std::vector<FlatItem> items = std::move(flat_r.value());
 
-  // 未被 build 可达的对象（含引用文件里的死对象）汇总告警（途经的容器算可达）
+  // Summary warning for objects not reachable from build (incl. dead objects
+  // in referenced files) (containers passed through count as reachable)
   size_t unreachable = 0;
   for (const auto& [entry, f] : scene.files) {
     (void)entry;
@@ -777,19 +816,21 @@ Result<Json> convert_generic(const Request& req, ThreemfDoc doc, const std::stri
     }
   }
   if (unreachable)
-    warnings.push_back("有 " + std::to_string(unreachable) + " 个对象未被 build 引用，已忽略");
+    warnings.push_back(std::to_string(unreachable) +
+                       " objects are not referenced by build and were ignored");
 
   Result<Layout> lay_r = build_layout(scene, items, req);
   if (!lay_r) return fail(lay_r.error());
   Layout lay = std::move(lay_r.value());
-  // 源 Core 缩略图字节直迁（Metadata/plate_1.png；无 → 零缩略图输出）
+  // Source Core thumbnail carried over byte-for-byte (Metadata/plate_1.png;
+  // none → zero-thumbnail output)
   if (std::optional<std::string> thumb = find_thumbnail(doc))
     lay.sc.plate_thumbnail_png = std::move(*thumb);
 
   auto load_mesh = [&](size_t i) -> Result<ParsedStl> {
     ParsedStl p;
     p.binary = false;
-    p.bytes = 0;  // 内存模式报告无此二键，仅为载体完整
+    p.bytes = 0;  // The in-memory-mode report lacks these two keys; carrier completeness only
     p.mesh = std::move(lay.meshes[i]);
     p.dropped_degenerate = lay.dropped[i];
     return p;
@@ -798,8 +839,10 @@ Result<Json> convert_generic(const Request& req, ThreemfDoc doc, const std::stri
       assemble(lay.sc, out_path, load_mesh, std::string(), nullptr,
                req.template_path, req.rules_path);
   if (!rep) return fail(rep.error());
-  // 尾插：解析告警并入 + 模式标记（宿主以 mode 键判别；迁移报告无此键；
-  // parent 一致性族由 check_scene 在 rep 头部发，居解析告警之前——v1 顺序）
+  // Appended at the tail: parse warnings merged in + mode marker (the host
+  // discriminates on the mode key; the migration report lacks this key; the
+  // parent-consistency family is emitted by check_scene at the head of rep,
+  // before the parse warnings — v1 ordering)
   for (const std::string& w : warnings) rep.value()["warnings"].push_back(w);
   rep.value()["mode"] = "generic";
   rep.value()["source"] = req.source;

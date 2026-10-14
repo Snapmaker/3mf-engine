@@ -1,7 +1,9 @@
-// apply_overrides 实现 —— 校验与变异逻辑自 engine/api.cpp 四个 setter 逐字
-// 迁入（锁与响应装配留在 api.cpp）。匿名 ns 小助手（join/py_int）按
-// 「谁用谁带走」随迁 api 版副本（py_int 纯数字版，与 pipeline 版语义不同，
-// 不可合并）。
+// apply_overrides implementation — validation and mutation logic moved here
+// verbatim from the four setters in engine/api.cpp (locking and response
+// assembly stay in api.cpp). Anonymous-ns helpers (join/py_int) migrate under
+// the "whoever uses it takes it along" rule as api-side copies (py_int is the
+// digits-only variant, semantically different from the pipeline version and
+// not mergeable).
 #include <limits>
 #include <map>
 #include <optional>
@@ -22,9 +24,9 @@ namespace u1c::pipe {
 
 namespace {
 
-using text::join;  // 原本地副本收敛至 util
+using text::join;  // Former local copy, converged into util
 
-// int(k) 语义（set_filament_options 的键规范化）
+// int(k) semantics (key normalization in set_filament_options)
 std::optional<long long> py_int(std::string_view s) {
   auto isws = [](char c) {
     return c == ' ' || c == '\t' || c == '\n' || c == '\r' || c == '\f' || c == '\v';
@@ -39,7 +41,8 @@ std::optional<long long> py_int(std::string_view s) {
     ++b;
   }
   if (b == e) return std::nullopt;
-  // 超长数字串饱和到 LLONG_MAX（同 geo::digits_to_ll）——裸乘累加会静默回绕
+  // Oversized digit strings saturate at LLONG_MAX (same as
+  // geo::digits_to_ll) — bare multiply-accumulate would silently wrap
   constexpr long long kMax = std::numeric_limits<long long>::max();
   long long v = 0;
   for (size_t i = b; i < e; ++i) {
@@ -56,8 +59,8 @@ std::optional<long long> py_int(std::string_view s) {
 Result<void> apply_machine_selection(ConversionContext& ctx, const std::string& machine_id) {
   if (!mpres::lookup(machine_id)) {
     return fail(ErrKind::InvalidArgument,
-                "未知机型: " + machine_id + "（可选: " +
-                    join(" / ", mpres::variant_nozzles()) + "）");
+                "unknown machine: " + machine_id + " (options: " +
+                    join(" / ", mpres::variant_nozzles()) + ")");
   }
   ctx.machine_id = machine_id;
   ctx.machine_manual = true;
@@ -71,8 +74,8 @@ Result<void> apply_process_selection(ConversionContext& ctx, const std::string& 
     std::vector<std::string> ids;
     for (const auto& p : ppres::presets_for(ctx.machine_id)) ids.push_back(p.id);
     return fail(ErrKind::InvalidArgument,
-                "未知或不兼容工艺预设: " + preset_id + "（" + ctx.machine_id +
-                    " 可选: " + join(" / ", ids) + "）");
+                "unknown or incompatible process preset: " + preset_id + " (" + ctx.machine_id +
+                    " options: " + join(" / ", ids) + ")");
   }
   ctx.process_preset_id = preset_id;
   return {};
@@ -80,7 +83,8 @@ Result<void> apply_process_selection(ConversionContext& ctx, const std::string& 
 
 Result<void> apply_filament_overrides(ConversionContext& ctx, const Json& type_overrides) {
   if (type_overrides.is_null()) {
-    // null 契约：清除已设覆盖，槽位回首次覆盖前快照；预设恢复自动建议
+    // null contract: clear existing overrides, roll slots back to the
+    // pre-first-override snapshot; presets restored to automatic suggestion
     if (ctx.type_overrides) {
       for (const auto& [ix, base] : ctx.slot_base) {
         if (ix >= 0 && static_cast<size_t>(ix) < ctx.slots.size()) {
@@ -95,7 +99,8 @@ Result<void> apply_filament_overrides(ConversionContext& ctx, const Json& type_o
     return {};
   }
   if (!type_overrides.is_object())
-    return fail(ErrKind::InvalidArgument, "filament_overrides 须为 {源槽号: 大类} 对象");
+    return fail(ErrKind::InvalidArgument,
+                "filament_overrides must be an object of {source slot index: category}");
   if (!type_overrides.empty()) {
     std::map<int, std::string> ov;
     for (auto it = type_overrides.begin(); it != type_overrides.end(); ++it) {
@@ -105,18 +110,19 @@ Result<void> apply_filament_overrides(ConversionContext& ctx, const Json& type_o
                     "invalid literal for int() with base 10: '" + it.key() + "'");
       ov[static_cast<int>(*k)] = fmt::py_str(it.value());
     }
-    // 首次覆盖前拍快照（后续叠写不重拍，null 清除回滚到最初）
+    // Snapshot before the first override (later overwrites do not re-snapshot;
+    // a null clear rolls back to the original)
     if (!ctx.type_overrides) {
       for (size_t i = 0; i < ctx.slots.size(); ++i)
         ctx.slot_base[ctx.slots[i].index] = {ctx.slots[i].subtype, ctx.slots[i].category};
     }
     ctx.type_overrides = std::move(ov);
-    // 立即重算 slots 的 category（build_plan 也会读 overrides）
+    // Recompute slot categories immediately (build_plan also reads overrides)
     for (auto& s : ctx.slots) {
       auto f = ctx.type_overrides->find(s.index);
       if (f != ctx.type_overrides->end()) s.category = f->second;
     }
-    ctx.preset_ids.reset();  // 大类变了 → 逐槽预设按新大类重新自动建议
+    ctx.preset_ids.reset();  // category changed -> per-slot presets re-suggested per the new category
   }
   return {};
 }
@@ -124,7 +130,7 @@ Result<void> apply_filament_overrides(ConversionContext& ctx, const Json& type_o
 Result<void> apply_preset_selection(ConversionContext& ctx, const Json& preset_ids) {
   if (!preset_ids.is_null()) {
     if (!preset_ids.is_array())
-      return fail(ErrKind::InvalidArgument, "preset_ids 须为预设 id 字符串数组");
+      return fail(ErrKind::InvalidArgument, "preset_ids must be an array of preset id strings");
     std::vector<std::string> unknown;
     std::vector<std::string> ids;
     for (const auto& e : preset_ids) {
@@ -133,15 +139,15 @@ Result<void> apply_preset_selection(ConversionContext& ctx, const Json& preset_i
       ids.push_back(std::move(p));
     }
     if (!unknown.empty())
-      return fail(ErrKind::InvalidArgument, "未知耗材预设: " + join(", ", unknown));
+      return fail(ErrKind::InvalidArgument, "unknown filament preset: " + join(", ", unknown));
     const int k = build_plan(ctx).out_count;
     if (ids.size() != static_cast<size_t>(k))
       return fail(ErrKind::InvalidArgument,
-                  "预设列表长度 " + std::to_string(ids.size()) + " 与输出槽数 " +
-                      std::to_string(k) + " 不符");
+                  "preset list length " + std::to_string(ids.size()) +
+                      " does not match output slot count " + std::to_string(k));
     ctx.preset_ids = std::move(ids);
   } else {
-    ctx.preset_ids.reset();  // None = 恢复自动建议
+    ctx.preset_ids.reset();  // None = restore automatic suggestion
   }
   return {};
 }

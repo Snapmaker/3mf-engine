@@ -62,7 +62,7 @@ Lab rgb_to_lab(const std::string& c) {
   return Lab{116 * fy - 16, 500 * (fx - fy), 200 * (fy - fz)};
 }
 
-// dict 风格取字符串值（None / 缺失 / 空串 → ""）
+// dict-style string value fetch (None / missing / empty string → "")
 std::string map_get_str(const Json& m, const std::string& key) {
   auto it = m.find(key);
   if (it == m.end() || it->is_null() || !it->is_string()) return "";
@@ -79,7 +79,7 @@ std::string normalize_color(const std::string& value) {
       if (c >= 'a' && c <= 'f') c = c - 'a' + 'A';
     return out;
   }
-  return kDefaultColor;  // 常见变体：不带 # 或命名色——demo 兜底
+  return kDefaultColor;  // common variants: missing # or named colors — demo fall-back
 }
 
 double delta_e(const std::string& a, const std::string& b) {
@@ -96,7 +96,8 @@ std::vector<SourceSlot> analyze_source(const Json& cfg, const Rules& rules) {
   const Json* types = types_it != cfg.end() ? &*types_it : nullptr;
   const Json* colors = colors_it != cfg.end() ? &*colors_it : nullptr;
   const Json* names = names_it != cfg.end() ? &*names_it : nullptr;
-  // 标量（单喷头非数组写法）按单元素数组处理——否则静默退化为默认 PLA/灰色
+  // Scalars (single-toolhead non-array notation) treated as single-element
+  // arrays — otherwise silently degrade to default PLA/gray
   Json types1, colors1, names1;
   auto scalar_as1 = [](const Json* j, Json& one) -> const Json* {
     if (!j || j->is_array() || j->is_null()) return j;
@@ -117,7 +118,8 @@ std::vector<SourceSlot> analyze_source(const Json& cfg, const Rules& rules) {
     SourceSlot s;
     s.index = static_cast<int>(i);
     s.type_raw = i < nt ? fmt::py_str((*types)[i]) : "";
-    // 真实 Bambu 3MF 的 filament_type 常只写大类，细分在 filament_settings_id
+    // Real Bambu 3MFs usually write only the broad category in filament_type;
+    // the fine-grained subtype lives in filament_settings_id
     s.subtype = rules.refine_type(rules.map_type(s.type_raw),
                                   i < nn ? fmt::py_str((*names)[i]) : "");
     s.category = rules.category_of(s.subtype);
@@ -139,7 +141,8 @@ FilamentPlan align_count(const std::vector<SourceSlot>& slots, int target_m,
     return plan;
   }
 
-  // 贪心聚色：按源顺序建簇，ΔE 小于阈值并入（代表色取组内首个）
+  // Greedy color clustering: build clusters in source order, merge in when ΔE is
+  // below the threshold (representative color is the first in the group)
   std::vector<std::vector<SourceSlot>> clusters;
   for (const auto& s : slots) {
     bool placed = false;
@@ -154,11 +157,13 @@ FilamentPlan align_count(const std::vector<SourceSlot>& slots, int target_m,
   }
 
   bool forced = false;
-  // target_m<=0（模板无耗材槽）：不强制合并保留原簇——单簇自合并会产出
-  // 0 输出槽的空耗材方案
+  // target_m<=0 (template has no filament slots): no forced merge, keep the
+  // original clusters — self-merging a single cluster would produce an empty
+  // filament plan with 0 output slots
   if (target_m > 0)
   while (static_cast<int>(clusters.size()) > target_m) {
-    // 找最近的两簇强制合并（代表色取大簇的）；严格小于保首个最小
+    // Find the two closest clusters and force-merge (representative color from
+    // the larger cluster); strict less-than keeps the first minimum
     bool has = false;
     double best_d = 0;
     size_t best_i = 0, best_j = 0;
@@ -176,7 +181,7 @@ FilamentPlan align_count(const std::vector<SourceSlot>& slots, int target_m,
     std::vector<SourceSlot>& big = clusters[best_i];
     std::vector<SourceSlot>& small = clusters[best_j];
     if (big.size() < small.size()) std::swap(big, small);
-    // clusters[i] = big + small（连接后放回 i，弹出 j）
+    // clusters[i] = big + small (concatenated back into i, j popped)
     std::vector<SourceSlot> merged = std::move(big);
     merged.insert(merged.end(), small.begin(), small.end());
     clusters[best_i] = std::move(merged);
@@ -190,7 +195,8 @@ FilamentPlan align_count(const std::vector<SourceSlot>& slots, int target_m,
     for (const auto& s : cl) idx.push_back(s.index);
     plan.groups.push_back(std::move(idx));
   }
-  // 聚色可能把簇数合到少于目标槽数（近色多时）——输出槽数以实际簇数为准
+  // Clustering may reduce the cluster count below the target slot count (when
+  // many similar colors) — output slot count follows the actual cluster count
   plan.out_count = static_cast<int>(clusters.size());
   plan.forced = forced;
   plan.status = forced ? "forced_merge" : "cluster";
@@ -223,25 +229,30 @@ Result<const presets::FilamentPreset*> preset_for(const std::string& category,
   };
 
   std::string pid;
-  // 细分精配：仅当大类仍是规则映射结果时生效（用户改选大类后按大类默认走）
+  // Fine-grained subtype exact match: applies only while the category is still
+  // the rule-mapped result (after the user re-selects a category, the category
+  // default applies)
   if (!subtype.empty() && rules.category_of(subtype) == category)
     pid = map_get_str(rules.subtype_presets, subtype);
   if (pid.empty()) pid = map_get_str(rules.category_presets, category);
-  // 大类映射仅出自 Rules（YAML 单源）；未映射大类由下方 ③ 同类兼容档兜底
+  // Category mapping comes only from Rules (YAML single source); unmapped
+  // categories fall back to ③ same-category compatible presets below
   const presets::FilamentPreset* target =
       pid.empty() ? nullptr : presets::find_fil_preset(pid);
 
   if (target && compat(*target)) return target;
 
   if (!pid.empty()) {
-    // ② 同系喷嘴版（与 mesh 路径共享解析，家族语义见 resolve_compatible）
+    // ② same-family nozzle variant (resolution shared with the mesh path;
+    // family semantics in resolve_compatible)
     if (std::optional<std::string> sib = presets::resolve_compatible(pid, printer)) {
-      warn("规则预设 " + pid + " 不兼容 " + printer + "，改选同系喷嘴版 " + *sib);
+      warn("rule preset " + pid + " incompatible with " + printer + ", switching to same-family nozzle variant " + *sib);
       return presets::find_fil_preset(*sib);
     }
   }
 
-  // ③ 同大类兼容预设（剔 Support/Breakaway/Benchy 专项，Snapmaker 品牌优先）
+  // ③ Same-category compatible preset (drops Support/Breakaway/Benchy specials;
+  // Snapmaker brand preferred)
   std::vector<std::string> cands;
   for (const auto& p : presets::fil_presets())
     if (p.category == category && compat(p) &&
@@ -253,22 +264,26 @@ Result<const presets::FilamentPreset*> preset_for(const std::string& category,
     for (const auto& c : cands)
       if (c.rfind(kBrand, 0) == 0) branded.push_back(c);
     const std::string& chosen = branded.empty() ? cands[0] : branded[0];
-    warn("预设 " + (pid.empty() ? "(大类 " + category + ")" : pid) + " 不兼容 " + printer +
-         "，改选同类兼容预设 " + chosen);
+    warn("preset " + (pid.empty() ? "(category " + category + ")" : pid) + " incompatible with " +
+         printer + ", switching to same-category compatible preset " + chosen);
     return presets::find_fil_preset(chosen);
   }
 
   if (target) {
-    // ④ 该大类在机型无任何兼容预设 → 沿用规则目标（0.4 档案）参数
-    warn(category + " 在 " + printer + " 无兼容预设，沿用 " + target->id + "（0.4 档案）参数");
+    // ④ No compatible preset for this category on the machine → keep the rule
+    // target (0.4 profile) parameters
+    warn(category + " has no compatible preset on " + printer + ", keeping " + target->id +
+         " (0.4 profile) parameters");
     return target;
   }
 
-  // 规则表指向的预设不在快照（版本漂移）→ 按大类兜底第一个同 filament_type 预设
+  // Rule-table preset absent from the snapshot (version drift) → fall back to
+  // the first preset with the same filament_type by category
   for (const auto& p : presets::fil_presets())
     if (p.category == category) return &p;
   return fail(ErrKind::InvalidArgument,
-              "预设快照中没有 " + category + " 类耗材预设——请检查 " + assets::presets_dir() + " 快照");
+              "no " + category + " filament preset in the preset snapshot — please check the " +
+                  assets::presets_dir() + " snapshot");
 }
 
 std::optional<std::string> template_filament_default(const Json& template_cfg,
@@ -309,14 +324,16 @@ Result<void> apply_filaments(Json& out_cfg, const FilamentPlan& plan,
   }
   out_cfg["filament_type"] = filament_type;
   out_cfg["filament_colour"] = filament_colour;
-  // 不能保留模板的默认颜色数组（长度可能是模板 M）；项目颜色以源色为准
+  // The template's default color array cannot be kept (its length may be the
+  // template M); project colors follow the source colors
   out_cfg.erase("default_filament_colour");
   Json settings_id = Json::array(), filament_ids = Json::array();
   for (const auto& pid : ids) {
     const presets::FilamentPreset* p = presets::find_fil_preset(pid);
-    // 版本漂移防御：改选 id 不在快照（原为裸解引用崩溃；文案复用
-    // apply_overrides 的「未知耗材预设: 」前缀）
-    if (!p) return fail(ErrKind::InvalidArgument, "未知耗材预设: " + pid);
+    // Version-drift defense: re-selected id absent from the snapshot (was a bare
+    // dereference crash; message reuses the "unknown filament preset: " prefix
+    // from apply_overrides)
+    if (!p) return fail(ErrKind::InvalidArgument, "unknown filament preset: " + pid);
     settings_id.push_back(p->label);
     filament_ids.push_back(p->filament_id);
   }
@@ -327,7 +344,8 @@ Result<void> apply_filaments(Json& out_cfg, const FilamentPlan& plan,
   events.push_back(
       Json{{"stage", "preset"}, {"key", "filament_settings_id"}, {"to", settings_id}});
 
-  // 先清掉模板携带的耗材预设数组，避免某键不在本次所选预设中却残留模板值
+  // Clear the template-carried filament preset arrays first, so keys absent from
+  // the currently selected presets don't retain template values
   std::set<std::string> known_filament_keys;
   for (const auto& preset : presets::fil_presets())
     for (auto it = preset.config.begin(); it != preset.config.end(); ++it)
@@ -343,11 +361,11 @@ Result<void> apply_filaments(Json& out_cfg, const FilamentPlan& plan,
         selected_keys.insert(it.key());
   }
   std::vector<std::string> omitted;
-  for (const auto& key : selected_keys) {  // std::set 迭代 = sorted
+  for (const auto& key : selected_keys) {  // std::set iteration = sorted
     Json values = Json::array();
     std::vector<int> fallback_slots;
     bool broke = false;
-    for (size_t i = 0; i < ids.size(); ++i) {  // 遍历全部所选预设
+    for (size_t i = 0; i < ids.size(); ++i) {  // iterate all selected presets
       const presets::FilamentPreset* preset = presets::find_fil_preset(ids[i]);
       auto in_cfg = preset->config.find(key);
       if (in_cfg != preset->config.end()) {
@@ -376,8 +394,9 @@ Result<void> apply_filaments(Json& out_cfg, const FilamentPlan& plan,
     events.push_back(std::move(ev));
   }
 
-  // flush_volumes 从源迁移（预设写入之后，源值优先）。
-  // Bambu 3mf 多头情况下索引数量超出，取前 K 槽；源没有则清掉模板残留
+  // flush_volumes migrated from source (after preset writes; source values win).
+  // Bambu 3mf multi-toolhead files exceed the index count — take the first K
+  // slots; if absent from the source, clear the template leftovers
   for (const char* key : {"flush_volumes_matrix", "flush_volumes_vector"}) {
     auto it = source_cfg.find(key);
     if (it != source_cfg.end()) {

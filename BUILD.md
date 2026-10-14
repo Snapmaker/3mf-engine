@@ -1,59 +1,73 @@
-# u1c-kernel 构建说明
+# u1c-kernel Build Guide
 
-## 构建
+## Build
 
-CMake ≥ 3.24，C++17，无其他外部依赖（三方全 vendored）。
+CMake ≥ 3.24, C++17, no other external dependencies (third-party code fully
+vendored).
 
 ```powershell
 cmake -S . -B build -A x64
 cmake --build build --config Release
 ```
 
-- standalone 时测试 exe 落 `bin/`，静态库落 `build/lib/`；
-- 被宿主仓 `add_subdirectory` 挂载时不设输出目录，产物落挂载方约定位置；
-- MSVC 下 `/utf-8 /W4 /permissive- /wd4996`（见 `src/CMakeLists.txt` 的
-  `u1c_target`）。
+- Standalone: test exes land in `bin/`, the static library in `build/lib/`;
+- When mounted by a host repo via `add_subdirectory`, no output directories
+  are set; build products land at the location agreed by the mounting side;
+- Under MSVC: `/utf-8 /W4 /permissive- /wd4996` (see `u1c_target` in
+  `src/CMakeLists.txt`).
 
-## 预设快照（自测前置）
+## Preset Snapshot (Self-Test Prerequisite)
 
-presets 由消费方自备、本仓永不入库。standalone 跑测试前把宿主仓的快照临时
-放到缺省路径（`.gitignore` 已忽略 `presets/`）：
+presets are provided by the consumer and never committed to this repo. Before
+running tests standalone, temporarily place the host repo's snapshot at the
+default path (`presets/` is already ignored by `.gitignore`):
 
 ```powershell
 Copy-Item -Recurse ..\snapmaker-3mf-agent\presets presets
 ```
 
-未放置时：不依赖预设的用例照常，预设相关用例在首次使用处报
-`ErrKind::Init`（预期行为）。
+If not placed: cases that do not depend on presets run as usual;
+preset-dependent cases report `ErrKind::Init` at first use (expected
+behavior).
 
-## 功能开关
+## Feature Toggles
 
-四个可独立 cmake 配置、独立发布的功能单元（默认全 ON）：
+Four feature units that can be configured independently via cmake and
+released independently (all ON by default):
 
-| 开关 | 控制目标 | 关闭效果 |
+| Toggle | Targets controlled | Effect when OFF |
 |---|---|---|
-| `U1C_FEATURE_STL` | `u1c_conv_stl` | 不建 conv_stl；u1c_stl_tests 默认不建 |
-| `U1C_FEATURE_MESH` | conv_mesh 的 `mesh.cpp` | 组装核心仍随 STL/GLB 建；u1c_mesh_tests 默认不建 |
-| `U1C_FEATURE_GLB` | `u1c_conv_glb` | 不建 conv_glb；u1c_glb_tests 默认不建 |
-| `U1C_FEATURE_CONVERT` | `u1c_conv_threemf` + `u1c_engine` | 不建迁移管道与会话引擎；u1c_tests 默认不建 |
+| `U1C_FEATURE_STL` | `u1c_conv_stl` | conv_stl not built; u1c_stl_tests not built by default |
+| `U1C_FEATURE_MESH` | `mesh.cpp` of conv_mesh | assembly core still built with STL/GLB; u1c_mesh_tests not built by default |
+| `U1C_FEATURE_GLB` | `u1c_conv_glb` | conv_glb not built; u1c_glb_tests not built by default |
+| `U1C_FEATURE_CONVERT` | `u1c_conv_threemf` + `u1c_engine` | migration pipeline and session engine not built; u1c_tests not built by default |
 
-- 功能 #ifdef 红线只允许三处：注册表 switch case（`src/converters/converters.cpp`）、
-  桥导出面（宿主仓 bindings）、CLI 子命令分发（宿主仓）——内核函数体零 ifdef；
-- 废弃垫片 `U1C_STL_ONLY=ON` 等价 `STL=ON MESH=ON CONVERT=OFF`；
-- 至少开一个功能，否则配置期 FATAL；
-- `U1C_BUILD_TESTS`（默认随功能面推导）控制 4 个白盒测试 exe。
+- The feature-#ifdef hard rule allows only three places: registry switch cases
+  (`src/converters/converters.cpp`), the bridge export surface (host repo
+  bindings), and CLI subcommand dispatch (host repo) — zero ifdefs in kernel
+  function bodies;
+- The deprecated shim `U1C_STL_ONLY=ON` is equivalent to
+  `STL=ON MESH=ON CONVERT=OFF`;
+- At least one feature must be enabled; otherwise configuration fails with
+  FATAL;
+- `U1C_BUILD_TESTS` (derived from the feature surface by default) controls the
+  4 white-box test exes.
 
 ## Emscripten
 
-Emscripten 工具链（emcmake）下内核树自动 `-fexceptions`——内核懒装载/
-nlohmann/yaml-cpp 的抛点跨 TU，只在外层开异常表不完整，最终链接后 throw
-路径会全成 abort。WASM 静态库制品线在宿主仓 snapmaker-3mf-agent。
+Under the Emscripten toolchain (emcmake), the kernel tree automatically gets
+`-fexceptions` — the throw points of kernel lazy loading / nlohmann /
+yaml-cpp cross TU boundaries; enabling exception tables only at the outer
+layer is incomplete, and after the final link the throw paths would all
+become aborts. The WASM static-library artifact pipeline lives in the host
+repo snapmaker-3mf-agent.
 
-## C++ 宿主对接
+## C++ Host Integration
 
-取三样：`include/u1c/`（7 个公开头）、内核静态库、
-`third_party/nlohmann/json.hpp`（公开头 `u1c/json.hpp` 的依赖，头文件自洽）。
-链接序（依赖在前）：
+Take three things: `include/u1c/` (7 public headers), the kernel static
+library, and `third_party/nlohmann/json.hpp` (dependency of the public header
+`u1c/json.hpp`, keeping the headers self-contained). Link order (dependencies
+first):
 
 ```
 u1c_engine u1c_converters u1c_conv_threemf u1c_conv_stl u1c_conv_glb
@@ -61,33 +75,39 @@ u1c_conv_mesh u1c_config_modifier u1c_template_gen u1c_preset_reader u1c_base
 pugixml miniz yaml-cpp
 ```
 
-（`u1c_engine` 随 CONVERT；裁剪后的实际目标集按功能面取。）
-运行期先 `u1c::init(asset_root, presets_dir)`——见 README「资产契约与 init」。
+(`u1c_engine` comes with CONVERT; the actual trimmed target set follows the
+feature surface.)
+At runtime, call `u1c::init(asset_root, presets_dir)` first — see README
+"Asset Contract and init".
 
-## 测试
+## Testing
 
-4 个无框架 assert 式 exe（`tests/`），资产根/预设根自动探测：`bin/..` 有
-`rules/` 即 standalone 仓根，否则试 `bin/../u1c-kernel`（宿主挂载布局）；
-预设探 `bin/../presets/snapmaker`。m2_dump（`u1c_tests.exe`）是白盒对照
-dumper，golden 回放由宿主仓 `tests/replay.py` 驱动（本仓 exe 落宿主 `bin/`）。
+4 framework-free assert-style exes (`tests/`), with automatic
+asset-root/presets-root detection: if `bin/..` contains `rules/`, it is the
+standalone repo root; otherwise `bin/../u1c-kernel` is tried (host-mounted
+layout); presets are probed at `bin/../presets/snapmaker`. m2_dump
+(`u1c_tests.exe`) is the white-box reference dumper; golden replay is driven
+by the host repo's `tests/replay.py` (this repo's exes land in the host's
+`bin/`).
 
-## 目录
+## Directory
 
 ```
 u1c-kernel/
-├─ CMakeLists.txt        根构建（standalone 判定/功能开关/third_party 挂载）
-├─ include/u1c/          公开头（对外唯一面，7 个）
-├─ src/                  纯 C++ 内核（零绑定代码；10 目标自管理见 src/CMakeLists.txt）
-│  ├─ base/              资产面（init/version）+ 3mf 容器 + 标签
+├─ CMakeLists.txt        Root build (standalone detection / feature toggles / third_party mounting)
+├─ include/u1c/          Public headers (the only outward-facing surface; 7)
+├─ src/                  Pure C++ kernel (zero binding code; 10 self-managed targets, see src/CMakeLists.txt)
+│  ├─ base/              Asset surface (init/version) + 3mf container + labels
 │  ├─ util/              et/fmt/fsio/html/scan/text
 │  ├─ components/        preset_reader / template_gen / config_modifier
-│  ├─ converters/        mesh（组装核心）/ stl / glb / threemf / 注册表
-│  │  └─ obj/            预留（一格式一目录扩展约定）
-│  └─ engine/            12 会话函数（api/sessions）
-├─ rules/                u1_craft_migration.yaml + orca 全键表（资产权威）
-├─ template/             snapmaker-u1-template.3mf（资产权威）
+│  ├─ converters/        mesh (assembly core) / stl / glb / threemf / registry
+│  │  └─ obj/            Reserved (one-directory-per-format extension convention)
+│  └─ engine/            12 session functions (api/sessions)
+├─ rules/                u1_craft_migration.yaml + orca full key tables (authoritative assets)
+├─ template/             snapmaker-u1-template.3mf (authoritative assets)
 ├─ third_party/          pugixml / miniz / yaml-cpp / nlohmann / cgltf
-└─ tests/                4 个白盒测试 exe（presets 由消费方自备）
+└─ tests/                4 white-box test exes (presets provided by the consumer)
 ```
 
-presets/ 预设快照**不在本仓**——消费方自备（见上「预设快照」）。
+The presets/ preset snapshot is **not in this repo** — provided by the
+consumer (see "Preset Snapshot" above).

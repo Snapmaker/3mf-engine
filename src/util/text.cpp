@@ -8,10 +8,12 @@
 
 namespace u1c::text {
 
-// 宽窄转换对仅 Windows 需要（文件 IO 宽路径面，见 fsio）；非 Windows
-//（Emscripten/POSIX）窄字节即 UTF-8 原生编码，内核路径不经宽字符——
-// stub 保持 text.h 声明可编（wasm 构建下无调用者，链接期裁剪；误用时
-// 路径解析立即暴露，非静默损坏）。
+// The wide/narrow conversion pair is only needed on Windows (the wide-path
+// side of file IO, see fsio); on non-Windows (Emscripten/POSIX) narrow bytes
+// are the native UTF-8 encoding and kernel paths never go through wide
+// characters — the stubs keep text.h's declarations compilable (no callers
+// in wasm builds, trimmed at link time; misuse would surface immediately in
+// path parsing, not corrupt silently).
 #ifdef _WIN32
 
 std::wstring utf8_to_wide(std::string_view s) {
@@ -74,8 +76,9 @@ static void append_utf8(std::string& out, unsigned cp) {
 }
 
 std::string utf8_sanitize(std::string_view s) {
-  // UTF-8 decode(errors="replace")：每个非法/截断的最大子序列
-  // 按其"意图长度"产 U+FFFD（过长编码、代理区、>U+10FFFF 均非法）
+  // UTF-8 decode(errors="replace"): each maximal illegal/truncated
+  // subsequence produces U+FFFD per its "intended length" (overlong
+  // encodings, surrogates, >U+10FFFF are all illegal)
   std::string out;
   out.reserve(s.size());
   size_t i = 0;
@@ -88,22 +91,22 @@ std::string utf8_sanitize(std::string_view s) {
     else if ((b & 0xF8) == 0xF0) { len = 4; cp = b & 0x07; }
     bool ok = len > 0;
     if (ok && i + len > s.size()) {
-      ok = false; len = s.size() - i;  // 截断：剩余字节各自计为一个非法
+      ok = false; len = s.size() - i;  // truncated: each remaining byte counts as one illegal byte
     }
     for (size_t k = 1; ok && k < len; ++k) {
       if ((static_cast<unsigned char>(s[i + k]) & 0xC0) != 0x80) { ok = false; break; }
       cp = (cp << 6) | (static_cast<unsigned char>(s[i + k]) & 0x3F);
     }
     if (ok) {
-      if (len == 2 && cp < 0x80) ok = false;                       // 过长
+      if (len == 2 && cp < 0x80) ok = false;                       // overlong
       else if (len == 3 && cp < 0x800) ok = false;
       else if (len == 4 && cp < 0x10000) ok = false;
-      else if (cp >= 0xD800 && cp <= 0xDFFF) ok = false;           // 代理区
+      else if (cp >= 0xD800 && cp <= 0xDFFF) ok = false;           // surrogate range
       else if (cp > 0x10FFFF) ok = false;
     }
     if (ok) { append_utf8(out, cp); i += len; continue; }
     append_utf8(out, 0xFFFD);
-    ++i;  // 逐字节前进：残缺序列逐字节发 U+FFFD
+    ++i;  // advance byte-for-byte: a broken sequence emits U+FFFD per byte
   }
   return out;
 }
@@ -121,7 +124,8 @@ bool py_isspace_cp(uint32_t cp) {
 
 namespace {
 
-// 取 s[i] 起的 UTF-8 码点（自 util/html 迁入；断链按单字节兜底）
+// Takes the UTF-8 code point starting at s[i] (moved from util/html; a
+// broken sequence falls back to a single byte)
 bool next_cp(std::string_view s, size_t& i, uint32_t& cp) {
   if (i >= s.size()) return false;
   unsigned char b = static_cast<unsigned char>(s[i]);
@@ -131,7 +135,7 @@ bool next_cp(std::string_view s, size_t& i, uint32_t& cp) {
   cp = b & (n == 1 ? 0x7F : (n == 2 ? 0x1F : (n == 3 ? 0x0F : 0x07)));
   for (int k = 1; k < n && i + k < s.size(); ++k) {
     unsigned char c = static_cast<unsigned char>(s[i + k]);
-    if ((c & 0xC0) != 0x80) {  // 断链：按单字节兜底
+    if ((c & 0xC0) != 0x80) {  // broken chain: fall back to a single byte
       cp = b;
       n = k;
       break;
@@ -154,7 +158,7 @@ std::string py_strip(std::string_view utf8) {
     b = i;
   }
   while (e > b) {
-    size_t i = e - 1;  // 从末尾回溯到本字符首字节
+    size_t i = e - 1;  // backtrack from the end to this character's lead byte
     while (i > b && (static_cast<unsigned char>(utf8[i]) & 0xC0) == 0x80) --i;
     size_t p = i;
     next_cp(utf8, p, cp);

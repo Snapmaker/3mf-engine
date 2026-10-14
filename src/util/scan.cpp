@@ -8,7 +8,8 @@ char lower(char c) { return c >= 'A' && c <= 'Z' ? c - 'A' + 'a' : c; }
 
 bool ieq(char a, char b) { return lower(a) == lower(b); }
 
-// 从 s[i] 起匹配 \d+(?:\.\d+)?，返回数字子串长度（0 = 不匹配）
+// Matches \d+(?:\.\d+)? starting at s[i], returns the length of the number
+// substring (0 = no match)
 size_t match_number(std::string_view s, size_t i) {
   size_t start = i;
   while (i < s.size() && s[i] >= '0' && s[i] <= '9') ++i;
@@ -58,29 +59,30 @@ std::optional<std::string> family_nozzle(std::string_view name, std::string_view
 }
 
 std::string strip_nozzle_suffix(std::string_view name) {
-  // 模式：\s\d+(\.\d+)?\s*nozzle$（锚定尾部，至多一处）
+  // Pattern: \s\d+(\.\d+)?\s*nozzle$ (anchored at the tail, at most one occurrence)
   if (name.size() < 6) return std::string(name);
   static constexpr std::string_view kTail = "nozzle";
   if (name.size() < kTail.size() || name.substr(name.size() - kTail.size()) != kTail)
     return std::string(name);
   size_t end = name.size() - kTail.size();
   size_t j = end;
-  while (j > 0 && (name[j - 1] == ' ' || name[j - 1] == '\t')) --j;  // \s* 贪婪
+  while (j > 0 && (name[j - 1] == ' ' || name[j - 1] == '\t')) --j;  // greedy \s*
   if (j == 0) return std::string(name);
-  // 向左吞 \d+(\.\d+)?（此处从尾数字回扫即可：数字、可选 . 数字）
+  // Consume \d+(\.\d+)? leftward (a backward scan from the trailing digits
+  // suffices here: digits, optional '.' digits)
   size_t i = j;
   while (i > 0 && name[i - 1] >= '0' && name[i - 1] <= '9') --i;
-  if (i == j) return std::string(name);  // 数字为空 → 不匹配
+  if (i == j) return std::string(name);  // empty digits → no match
   if (i > 0 && name[i - 1] == '.') {
     size_t d = i - 1;
     size_t d2 = d;
     while (d2 > 0 && name[d2 - 1] >= '0' && name[d2 - 1] <= '9') --d2;
-    if (d2 < d) i = d2;  // ".123" 前有数字 → 并入
+    if (d2 < d) i = d2;  // digits precede ".123" → merged in
   }
   if (i == 0) return std::string(name);
   size_t w = i;
-  if (name[w - 1] != ' ' && name[w - 1] != '\t') return std::string(name);  // 前导 \s 必须
-  while (w > 0 && (name[w - 1] == ' ' || name[w - 1] == '\t')) --w;  // \s+ 全吞（贪婪回退等价：吃最长空白串）
+  if (name[w - 1] != ' ' && name[w - 1] != '\t') return std::string(name);  // leading \s required
+  while (w > 0 && (name[w - 1] == ' ' || name[w - 1] == '\t')) --w;  // \s+ consumed entirely (equivalent to greedy backtracking: eat the longest whitespace run)
   return std::string(name.substr(0, w));
 }
 

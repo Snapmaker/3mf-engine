@@ -1,16 +1,16 @@
-# 项目规则
+# Project Rules
 
-## 提交信息
+## Commit Messages
 
-- 提交信息不能有署名：不添加 `Co-Authored-By`、`Generated with` 等任何归属尾注，正文即止。
-- 短主题 + 分列点：主题简短，正文逐条列点，每条列点也是简短主题（尽量 15 字以内），不写长句或整段散文。
+- Commit messages must not carry attribution: do not add `Co-Authored-By`, `Generated with`, or any other attribution trailers; the message ends with the body.
+- Short subject + itemized bullets: keep the subject short; list the body point by point, with each bullet also a short subject (ideally within 15 words); no long sentences or full-paragraph prose.
 
-## 代码注释
+## Code Comments
 
-- 生成代码的注释简洁明了：说明功能和实现方式即可，不写背景叙述、过程记录或冗余装饰。
-- 函数注释使用 Doxygen 格式：`/** */` 块注释 + `@param`/`@return` 等命令标记。
-- 函数注释尽量 20 字以内说清：函数功能一般靠命名已自描述，注释只写名字看不出来的信息（实现方式、边界、副作用）。
+- Comments in generated code must be concise and clear: state the function and how it is implemented; no background narrative, process records, or redundant decoration.
+- Function comments use Doxygen format: `/** */` block comments + command markers such as `@param`/`@return`.
+- Keep function comments within about 20 words where possible: what a function does is usually self-evident from its name; a comment states only what the name cannot tell (implementation approach, boundaries, side effects).
 
-## 资产纪律
+## Asset Discipline
 
-- presets/ 预设快照永不入库（消费方自备，.gitignore 已忽略）；rules/ 与 template/ 是本仓权威资产。
+- The presets/ preset snapshot is never committed (provided by the consumer; already ignored by .gitignore); rules/ and template/ are this repo's authoritative assets.

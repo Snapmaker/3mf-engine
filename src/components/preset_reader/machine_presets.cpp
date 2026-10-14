@@ -29,10 +29,10 @@ const std::set<std::string> MACHINE_OVERLAY_SKIP = {
 namespace {
 
 std::vector<MachinePreset> load_variants_or_throw() {
-  // 家族喷嘴变体装载：名如 'Snapmaker U1 (0.6 nozzle)' 且 instantiation:true
+  // Family nozzle variant loading: names like 'Snapmaker U1 (0.6 nozzle)' with instantiation:true
   Json raw = presets::load_raw(assets::presets_dir() + "/machine");
   std::vector<MachinePreset> out;
-  for (auto it = raw.begin(); it != raw.end(); ++it) {  // raw 本身即 sorted 名序
+  for (auto it = raw.begin(); it != raw.end(); ++it) {  // raw itself is already in sorted name order
     const std::string& name = it.key();
     const Json& d = it.value();
     if (!d.is_object()) continue;
@@ -54,20 +54,20 @@ std::vector<MachinePreset> load_variants_or_throw() {
     out.push_back(std::move(p));
   }
   if (out.empty()) {
-    throw Error(ErrKind::Init, "机型预设快照没有 " + std::string(FAMILY) +
-                                   " 家族喷嘴变体——请检查 " + assets::presets_dir() + " 快照");
+    throw Error(ErrKind::Init, "machine preset snapshot has no " + std::string(FAMILY) +
+                                   " family nozzle variants — check the snapshot under " + assets::presets_dir());
   }
   const std::string def = default_machine();
   for (const auto& v : out)
     if (v.id == def) return out;
-  throw Error(ErrKind::Init, "机型预设快照缺默认变体: " + def +
-                                 "——请检查 " + assets::presets_dir() + " 快照");
+  throw Error(ErrKind::Init, "machine preset snapshot is missing default variant: " + def +
+                                 " — check the snapshot under " + assets::presets_dir());
 }
 
 const std::vector<MachinePreset>& variants_impl() {
-  // 世代失效：init 重指 root/presets_dir 后按新快照重建（约定同 presets::fil_tables）
+  // Generation invalidation: rebuild from the new snapshot after init re-points root/presets_dir (same convention as presets::fil_tables)
   static std::mutex mtx;
-  static std::uint64_t built = UINT64_MAX;  // 未 init 也强制装载 → 抛 Init
+  static std::uint64_t built = UINT64_MAX;  // force load even without init → throws Init
   static std::vector<MachinePreset> v;
   std::lock_guard<std::mutex> lock(mtx);
   if (built != assets::generation()) {
@@ -77,7 +77,7 @@ const std::vector<MachinePreset>& variants_impl() {
   return v;
 }
 
-// nozzle → 变体（同径后者覆盖前者）
+// nozzle → variant (same diameter: the later one overrides the earlier)
 const MachinePreset* by_nozzle(const std::string& nozzle) {
   const MachinePreset* found = nullptr;
   for (const auto& v : variants_impl())
@@ -107,7 +107,7 @@ const MachinePreset* lookup(const std::string& machine_id) {
 }
 
 std::vector<std::string> variant_nozzles() {
-  // 键去重后按 float 升序（稳定排序）
+  // dedupe keys, then sort ascending by float (stable sort)
   std::vector<std::string> nozzles;
   for (const auto& v : variants_impl()) {
     bool seen = false;
@@ -124,9 +124,9 @@ std::vector<std::string> variant_nozzles() {
 Json resolved_config(const std::string& machine_id) {
   static std::map<std::string, Json> cache;
   static std::mutex mtx;
-  static std::uint64_t built = UINT64_MAX;  // 未 init 也强制走装载路径
+  static std::uint64_t built = UINT64_MAX;  // force the load path even without init
   std::lock_guard<std::mutex> lock(mtx);
-  if (built != assets::generation()) {  // 世代失效：换根后旧合成配置作废
+  if (built != assets::generation()) {  // generation invalidation: stale resolved configs are void after a root change
     cache.clear();
     built = assets::generation();
   }
@@ -145,11 +145,11 @@ MachinePreset variant_for_nozzle(const std::string& nozzle, std::vector<std::str
   if (n.empty()) {
     const MachinePreset* target = by_nozzle(DEFAULT_NOZZLE);
     if (warnings)
-      warnings->push_back("源无法识别喷嘴直径，回退默认 " + std::string(DEFAULT_NOZZLE) +
-                          "（" + target->id + "）");
+      warnings->push_back("source nozzle diameter not recognized, falling back to default " +
+                          std::string(DEFAULT_NOZZLE) + " (" + target->id + ")");
     return *target;
   }
-  // 未知直径取最近变体（等距取更小——与工艺建议「等距取更细」口径一致），首最小胜出
+  // Unknown diameter takes the nearest variant (equidistant takes the smaller — same policy as the process suggestion "finer on tie"); first minimum wins
   double fn = presets::py_float(n).value_or(0.0);
   const MachinePreset* best = nullptr;
   std::pair<double, double> best_key{0, 0};
@@ -160,13 +160,13 @@ MachinePreset variant_for_nozzle(const std::string& nozzle, std::vector<std::str
     if (first || key < best_key) { best = &v; best_key = key; first = false; }
   }
   if (warnings)
-    warnings->push_back("喷嘴直径 " + nozzle + " 无对应机型变体，改用最近 " + best->nozzle +
-                        "（" + best->id + "）");
+    warnings->push_back("nozzle diameter " + nozzle + " has no matching machine variant, using nearest " +
+                        best->nozzle + " (" + best->id + ")");
   return *best;
 }
 
 std::string detect_nozzle(const Json& source_cfg, std::vector<std::string>* warnings) {
-  // 优先 nozzle_diameter 数组（多值=多工具头：去重后一致取该值，混合取最大）
+  // Prefer the nozzle_diameter array (multiple values = multiple toolheads: identical after dedupe → take that value; mixed → take the max)
   std::set<std::string> vals;
   auto dia = source_cfg.find("nozzle_diameter");
   if (dia != source_cfg.end() && dia->is_array())
@@ -182,11 +182,11 @@ std::string detect_nozzle(const Json& source_cfg, std::vector<std::string>* warn
         if (!joined.empty()) joined += "/";
         joined += v;
       }
-      warnings->push_back("源多喷嘴混合（" + joined + "），取最大 " + *vals.rbegin());
+      warnings->push_back("source has mixed nozzles (" + joined + "), taking max " + *vals.rbegin());
     }
     return *vals.rbegin();
   }
-  // 其次 printer_settings_id 名称（如 'Bambu Lab A1 0.4 nozzle'）
+  // Next, the printer_settings_id name (e.g. 'Bambu Lab A1 0.4 nozzle')
   std::string name;
   auto it = source_cfg.find("printer_settings_id");
   if (it != source_cfg.end() && !it->is_null()) name = fmt::py_str(*it);

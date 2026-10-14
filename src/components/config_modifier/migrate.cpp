@@ -14,7 +14,7 @@ namespace u1c {
 
 namespace {
 
-// ── 报告降噪分类表（仅影响报告⑨节的归类，不影响迁移本身）──
+// ── report noise-reduction category table (only affects grouping in report section ⑨; does not affect migration itself) ──
 
 const std::set<std::string>& identity_meta() {
   static const std::set<std::string> s = {
@@ -63,16 +63,18 @@ const std::vector<std::string>& machine_prefixes() {
 }
 
 const std::set<std::string>& deliberate_exclude() {
-  // 已评估不迁（2026-09-01 移出白名单）：Bambu Studio UI 不暴露，源 3mf 写死
-  // 分叉前常量（恰与 U1 基线相同）——迁了只会用陈旧常量覆盖 U1 将来的调优
+  // Evaluated and excluded from migration (removed from the whitelist 2026-09-01):
+  // not exposed in the Bambu Studio UI; the source 3mf hardcodes pre-fork
+  // constants (which happen to equal the U1 baseline) — migrating would only
+  // overwrite U1's future tuning with stale constants
   static const std::set<std::string> s = {
       "default_jerk", "travel_jerk", "top_surface_jerk", "infill_jerk",
   };
   return s;
 }
 
-// Bambu 专有硬件/功能：
-// r"^(bbl_|bambu_)" 锚定前缀，其余皆为普通子串
+// Bambu proprietary hardware/features:
+// r"^(bbl_|bambu_)" anchors a prefix; the rest are plain substrings
 bool bambu_match(const std::string& key) {
   if (key.rfind("bbl_", 0) == 0 || key.rfind("bambu_", 0) == 0) return true;
   static const std::vector<std::string> needles = {
@@ -91,20 +93,21 @@ bool bambu_match(const std::string& key) {
   return false;
 }
 
-// 表外源键 → 报告分类（降噪用；错归不影响迁移，只是报告归属）
+// Off-table source keys → report category (for noise reduction;
+// misclassification doesn't affect migration, only report grouping)
 std::string skip_category(const std::string& key) {
-  if (deliberate_exclude().count(key)) return "评估不迁";
-  if (identity_meta().count(key)) return "身份/元数据";
+  if (deliberate_exclude().count(key)) return "evaluated, not migrated";
+  if (identity_meta().count(key)) return "identity/metadata";
   for (const auto& p : filament_prefixes())
-    if (key.rfind(p, 0) == 0) return "耗材域";
+    if (key.rfind(p, 0) == 0) return "filament domain";
   for (const auto& p : machine_prefixes())
-    if (key.rfind(p, 0) == 0) return "机器域";
-  if (bambu_match(key)) return "Bambu专有";
-  return "白名单外";
+    if (key.rfind(p, 0) == 0) return "machine domain";
+  if (bambu_match(key)) return "Bambu proprietary";
+  return "outside whitelist";
 }
 
-// 数值化：bool/容器/null → 无；数直取；字符串 strip + rstrip("%") 后 float()
-// （即 presets::py_num_percent）
+// Numeric conversion: bool/container/null → none; numbers taken directly;
+// strings strip + rstrip("%") then float() (i.e. presets::py_num_percent)
 std::optional<double> to_num(const Json& v) { return presets::py_num_percent(v); }
 
 }  // namespace
@@ -116,7 +119,7 @@ const std::vector<std::string>* CraftPlan::find_skipped(const std::string& categ
 }
 
 CraftPlan collect_craft_keys(const Json& source_cfg, const Rules& rules) {
-  // rev_aliases：目标键 → 候选源键（sorted）
+  // rev_aliases: target key → candidate source keys (sorted)
   std::map<std::string, std::vector<std::string>> rev;
   for (auto it = rules.aliases.begin(); it != rules.aliases.end(); ++it) {
     const std::string& t = it.value().get_ref<const std::string&>();
@@ -125,7 +128,7 @@ CraftPlan collect_craft_keys(const Json& source_cfg, const Rules& rules) {
   for (auto& [t, ss] : rev) std::sort(ss.begin(), ss.end());
 
   CraftPlan plan;
-  std::set<std::string> listed;  // 已被表覆盖的源键/目标键，余下才走报告分类
+  std::set<std::string> listed;  // source/target keys already covered by the table; only the rest go to report categorization
 
   for (const auto& rule : rules.craft_fields) {
     std::string src_key = rule.name;
@@ -167,21 +170,23 @@ FieldDiff apply_field(const FieldRule& rule, const Json& source, const Json& tmp
 
   if (src_val.is_null()) {
     FieldDiff d{rule.name, rule.group, "keep_template", nullptr, tpl_val, tpl_val, "", ""};
-    d.note = "源缺失，保留模板值";
+    d.note = "source missing, template value kept";
     return d;
   }
 
-  // 流变体工艺（基线为变体数组，快照内即 0.20mm Standard）：变体键整组
-  // 不迁移保链基线——源值无变体维度，迁入会破坏工艺链按变体的调校
+  // Flow-variant process (baseline is a variant array, i.e. 0.20mm Standard in
+  // the snapshot): variant keys are not migrated as a group, preserving the
+  // chain baseline — source values have no variant dimension; migrating them
+  // would break the process chain's per-variant tuning
   if (tpl_val.is_array() && !tpl_val.empty() && is_process_flow_variant(rule.name)) {
     FieldDiff d{rule.name, rule.group, "keep_template", src_val, tpl_val, tpl_val, "", ""};
-    d.note = "流变体工艺，保留基线";
+    d.note = "flow-variant process, baseline kept";
     return d;
   }
 
   bool collapsed = false;
   if (src_val.is_array()) {
-    if (!src_val.empty()) src_val = src_val[0];  // _collapse：多挤出机数组 → 首元素
+    if (!src_val.empty()) src_val = src_val[0];  // _collapse: multi-extruder array → first element
     collapsed = true;
   }
 
@@ -190,7 +195,7 @@ FieldDiff apply_field(const FieldRule& rule, const Json& source, const Json& tmp
   std::string note;
   if (collapsed) {
     if (action == "copy") action = "collapse_then_copy";
-    note = "多挤出机数组折叠取首元素";
+    note = "multi-extruder array collapsed to first element";
   }
 
   if (action == "remap_enum") {
@@ -203,8 +208,8 @@ FieldDiff apply_field(const FieldRule& rule, const Json& source, const Json& tmp
       out_val = (def != rule.map.end()) ? def.value() : tpl_val;
     }
     note = fmt::py_str(out_val) != raw
-               ? "枚举 " + fmt::py_repr_string(raw) + " → " + fmt::py_repr(out_val)
-               : "枚举一致";
+               ? "enum " + fmt::py_repr_string(raw) + " → " + fmt::py_repr(out_val)
+               : "enum unchanged";
   } else if (action == "enum_guard") {
     std::string raw = fmt::py_str(src_val);
     bool legal = std::find(rule.enum_values.begin(), rule.enum_values.end(), raw) !=
@@ -213,13 +218,13 @@ FieldDiff apply_field(const FieldRule& rule, const Json& source, const Json& tmp
     if (legal) {
       action = "copy";
       out_val = src_val;
-      note = "枚举合法，直迁";
+      note = "enum legal, migrated directly";
     } else if (!tpl_val.is_null()) {
       out_val = tpl_val;
-      note = "非法枚举 " + fmt::py_repr_string(raw) + " → 基线 " + fmt::py_repr(tpl_val);
+      note = "illegal enum " + fmt::py_repr_string(raw) + " → baseline " + fmt::py_repr(tpl_val);
     } else {
       FieldDiff d{rule.name, rule.group, "skip", src_val, nullptr, nullptr, "", ""};
-      d.note = "非法枚举 " + fmt::py_repr_string(raw) + " 且基线无值，不迁移";
+      d.note = "illegal enum " + fmt::py_repr_string(raw) + " with no baseline value, not migrated";
       return d;
     }
   } else if (action == "fix_zero" || action == "fix_negative") {
@@ -228,10 +233,10 @@ FieldDiff apply_field(const FieldRule& rule, const Json& source, const Json& tmp
                (action == "fix_negative" && num.has_value() && *num < 0);
     if (bad) {
       out_val = !tpl_val.is_null() ? tpl_val : src_val;
-      note = "哨兵值 " + fmt::py_repr(src_val) + " → 模板值 " + fmt::py_repr(out_val);
+      note = "sentinel value " + fmt::py_repr(src_val) + " → template value " + fmt::py_repr(out_val);
     } else {
       action = "copy";
-      note = "值合法，直迁";
+      note = "value legal, migrated directly";
     }
   }
 
@@ -247,12 +252,13 @@ std::vector<FieldDiff> migrate_craft(const Json& source, const Json& tmpl, Json&
     d.label = display_label(ck.target_key);
     if (ck.source_key != ck.target_key) {
       d.note = d.note.empty() ? "" : d.note + "; ";
-      d.note += "键名别名 " + ck.source_key + " → " + ck.target_key;
+      d.note += "key alias " + ck.source_key + " → " + ck.target_key;
     }
     if (d.action == "skip") {
-      // skip 不写
+      // skip is not written
     } else if (d.action == "keep_template" && !tmpl.contains(ck.target_key)) {
-      // keep_template 且目标键不在基线中不写（杜绝向输出注入 null）
+      // keep_template with the target key absent from the baseline is not
+      // written (prevents injecting null into the output)
     } else {
       out_cfg[ck.target_key] = d.out_value;
     }

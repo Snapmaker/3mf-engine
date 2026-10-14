@@ -1,46 +1,58 @@
 # u1c-kernel
 
-Bambu 3mf → Snapmaker U1 **工艺参数迁移** C++ 内核（u1c）——纯内核仓：源码 +
-规则/模板资产 + vendored 三方。供 snapmaker-3mf-agent 等宿主仓以 submodule
-挂载集成，也支持 standalone 构建自测。
+Bambu 3mf → Snapmaker U1 **process parameter migration** C++ kernel (u1c) — a pure
+kernel repo: source + rules/template assets + vendored third-party code. It is
+designed for host repos such as snapmaker-3mf-agent to integrate by mounting it
+as a submodule (add_subdirectory); standalone build for self-testing is also
+supported.
 
-这不是格式转换器：U1 官方模板提供身份与硬件字段，内核只迁移**工艺白名单 +
-几何 + 耗材**。115 个白名单字段（action: copy / remap_enum / enum_guard /
-fix_zero / fix_negative / collapse_then_copy / skip）定义在
-`rules/u1_craft_migration.yaml`——本仓核心资产。
+This is not a format converter: the U1 official template provides identity and
+hardware fields, and the kernel migrates only the **process whitelist +
+geometry + filament**. The 115 whitelist fields (action: copy / remap_enum /
+enum_guard / fix_zero / fix_negative / collapse_then_copy / skip) are defined in
+`rules/u1_craft_migration.yaml` — this repo's core asset.
 
-## 四大能力
+## Four Core Capabilities
 
-- **STL → 3MF 组装**：`u1c::conv::stl_to_3mf`（manifest v2 树形协议；内存字节版
-  `stl_to_3mf_buffer`）；
-- **内存网格 → 3MF**：`mesh_to_3mf` / `mesh_to_3mf_buffer`（免落盘直传；
-  `MeshRequest` 资源表 + `SceneNode` 场景图）；
-- **GLB → 3MF 组装**：`glb_to_3mf` / `glb_to_3mf_buffer`（glTF 2.0 二进制，
-  纯内存进出，天然适配 wasm）；
-- **3MF → 3MF 迁移**：`convert_3mf_to_3mf`（工程 3MF 工艺迁移 / 纯模型 3MF
-  组装双模式单入口，`probe_3mf` 探测源形态）+ 会话引擎 `u1c::engine`（12
-  会话函数）。
+- **STL → 3MF assembly**: `u1c::conv::stl_to_3mf` (manifest v2 tree protocol;
+  in-memory bytes variant `stl_to_3mf_buffer`);
+- **In-memory mesh → 3MF**: `mesh_to_3mf` / `mesh_to_3mf_buffer` (direct
+  pass-through without touching disk; `MeshRequest` resource table +
+  `SceneNode` scene graph);
+- **GLB → 3MF assembly**: `glb_to_3mf` / `glb_to_3mf_buffer` (glTF 2.0 binary,
+  pure in-memory in and out, naturally suited to wasm);
+- **3MF → 3MF migration**: `convert_3mf_to_3mf` (single entry point with dual
+  modes — project 3MF process migration / model-only 3MF assembly; `probe_3mf`
+  probes the source form) + session engine `u1c::engine` (12 session
+  functions).
 
-详细协议与边界见 `include/u1c/` 各头注释。桥接（pyd / CLI / DLL / embind）、
-宿主示例、e2e 与 golden 回放、WASM 制品线在宿主仓 snapmaker-3mf-agent。
+See the header comments under `include/u1c/` for detailed protocols and
+boundaries. Bridging (pyd / CLI / DLL / embind), host examples, e2e and golden
+replay, and the WASM artifact pipeline live in the host repo
+snapmaker-3mf-agent.
 
-## 资产契约与 init
+## Asset Contract and init
 
-`u1c::init(asset_root, presets_dir = "")`（[include/u1c/u1c.hpp](include/u1c/u1c.hpp)）：
+`u1c::init(asset_root, presets_dir = "")` ([include/u1c/u1c.hpp](include/u1c/u1c.hpp)):
 
-- `asset_root`：资产根，含 `rules/` 与 `template/`（随本仓携带）；
-- `presets_dir`：预设快照目录（machine/filament/process 的父目录），
-  **由消费方自备，本仓永不入库 presets**——空 = 缺省
-  `<asset_root>/presets/snapmaker`（standalone 自测把快照临时放该路径即可，
-  .gitignore 已忽略），非空须绝对路径；幂等、懒装载，缺资产在首次使用时报错。
+- `asset_root`: the asset root, containing `rules/` and `template/` (shipped
+  with this repo);
+- `presets_dir`: the preset snapshot directory (parent directory of
+  machine/filament/process), **provided by the consumer — this repo never
+  commits presets** — empty = default `<asset_root>/presets/snapmaker` (for
+  standalone self-testing, just place the snapshot temporarily at that path; it
+  is already ignored by .gitignore); non-empty must be an absolute path;
+  idempotent, lazy loading; missing assets error out at first use.
 
-资产权威：`rules/`、`template/` 以本仓为权威（与 u1-convert 双副本对拍口径）；
-`presets/` 快照由各宿主仓维护（snapmaker-3mf-agent 仓根持权威副本）。
+Authoritative assets: `rules/` and `template/` are authoritative in this repo
+(the reference for cross-checking the dual copies in u1-convert); the
+`presets/` snapshot is maintained by each host repo (the authoritative copy
+lives at the snapmaker-3mf-agent repo root).
 
-## standalone 构建与自测
+## Standalone Build and Self-Testing
 
 ```powershell
-# 预设快照外借（不入库；来源：宿主仓仓根 presets/）
+# Borrow the preset snapshot from outside (never committed; source: presets/ at the host repo root)
 Copy-Item -Recurse ..\snapmaker-3mf-agent\presets presets
 
 cmake -S . -B build -A x64
@@ -49,33 +61,36 @@ cmake --build build --config Release
 bin\u1c_mesh_tests.exe
 bin\u1c_glb_tests.exe
 bin\u1c_stl_tests.exe
-bin\u1c_tests.exe machines   # 逼出资产装载（rules/presets/template）
+bin\u1c_tests.exe machines   # force asset loading (rules/presets/template)
 ```
 
-功能开关 `U1C_FEATURE_{STL,MESH,GLB,CONVERT}`（四个可独立配置、独立发布的
-功能单元）与 `U1C_BUILD_TESTS` 详见 BUILD.md。golden 回放与四桥 e2e 由宿主仓
-驱动，本仓测试 exe 是白盒对照层。
+Feature toggles `U1C_FEATURE_{STL,MESH,GLB,CONVERT}` (four feature units,
+independently configurable and independently publishable) and
+`U1C_BUILD_TESTS` are detailed in BUILD.md. Golden replay and the four-bridge
+e2e are driven by the host repo; this repo's test exes form the white-box
+reference layer.
 
-## 被挂载集成（submodule）
+## Mounted Integration (submodule)
 
-宿主仓挂载（参考 snapmaker-3mf-agent 根 CMakeLists）：
+Host repo mounting (see the snapmaker-3mf-agent root CMakeLists):
 
 ```cmake
 set(U1C_KERNEL_DIR "${CMAKE_CURRENT_SOURCE_DIR}/u1c-kernel" CACHE PATH "")
 add_subdirectory("${U1C_KERNEL_DIR}")
 ```
 
-- 内核自带 `project(u1c VERSION x.y.z)`，版本经缓存变量 `U1C_KERNEL_VERSION`
-  对挂载方可见；
-- 功能开关是普通 option 缓存：宿主要改默认值须在 `add_subdirectory` 之前
-  `set(... CACHE BOOL ... FORCE)`；
-- 被挂载时内核**不设任何输出目录变量**——产物落挂载方约定位置
-  （目录属性在目标创建期取值）；
-- Emscripten 构建下内核树自动加 `-fexceptions`（异常跨 TU，消费方依赖
-  C++ 异常支持）；
-- C++ 宿主对接：取 `include/u1c/` + 内核静态库 + `third_party/nlohmann/json.hpp`，
-  链接序见 BUILD.md。
+- The kernel carries its own `project(u1c VERSION x.y.z)`; the version is
+  visible to the mounting side via the cache variable `U1C_KERNEL_VERSION`;
+- Feature toggles are plain option caches: to change a default, the host must
+  `set(... CACHE BOOL ... FORCE)` before `add_subdirectory`;
+- When mounted, the kernel **sets no output directory variables** — build
+  products land at the location agreed by the mounting side (directory
+  properties are evaluated at target-creation time);
+- Under Emscripten builds the kernel tree automatically adds `-fexceptions`
+  (exceptions cross TU boundaries; consumers rely on C++ exception support);
+- C++ host integration: take `include/u1c/` + the kernel static library +
+  `third_party/nlohmann/json.hpp`; see BUILD.md for link order.
 
-## 目录
+## Directory
 
-见 BUILD.md 末尾的目录树。
+See the directory tree at the end of BUILD.md.

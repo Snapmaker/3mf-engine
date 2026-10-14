@@ -1,7 +1,9 @@
-// 3mf 配置修改器实现 —— 函数体自 converters/threemf/pipeline.cpp 逐字迁入
-//（remap_model_settings 去 ctx 化仅改参数传递，warnings push 位置逐处对照）。
-// 匿名 ns 小助手（jget/py_int/diff 键集/kJsonNull）按「谁用谁带走」随迁，
-// 不与 pipeline 侧合并（pipeline 保留自己的 kJsonNull 副本）。
+// 3mf config modifier implementation — function bodies migrated verbatim from
+// converters/threemf/pipeline.cpp (remap_model_settings de-ctx'd by changing
+// only parameter passing; warnings push sites checked one by one). Anonymous-ns
+// helpers (jget/py_int/diff key sets/kJsonNull) migrated under the "whoever
+// uses it takes it" rule, not merged with the pipeline side (pipeline keeps its
+// own kJsonNull copy).
 #include <algorithm>
 #include <limits>
 #include <map>
@@ -18,17 +20,18 @@
 #include "components/preset_reader/process_presets.h"
 #include "util/et.h"
 #include "util/fmt.h"
-#include "util/html.h"  // html::unescape（event 摘要清洗）
 #include "util/text.h"
 
 namespace u1c::cmod {
 
 namespace {
 
-using fmt::jget;  // 原本地副本收敛至 util
+using fmt::jget;  // formerly a local copy, converged into util
 
-// int(s) 语义（宽松域：两侧空白 + 可选符号 + 数字；数字间允许单下划线；
-// 溢出向上饱和——后续只做 min() 钳制与 != 比较，与任意精度结论一致）
+// int(s) semantics (lenient domain: surrounding whitespace + optional sign +
+// digits; single underscores allowed between digits; overflow saturates upward
+// — downstream only does min() clamping and != comparison, matching arbitrary
+// precision results)
 std::optional<long long> py_int(std::string_view s) {
   auto isws = [](char c) {
     return c == ' ' || c == '\t' || c == '\n' || c == '\r' || c == '\f' || c == '\v';
@@ -44,11 +47,11 @@ std::optional<long long> py_int(std::string_view s) {
   }
   if (b == e) return std::nullopt;
   unsigned long long v = 0;
-  bool saturated = false, last_us = true;  // 首字符前视同「前一是下划线」
+  bool saturated = false, last_us = true;  // position before the first char counts as "previous was an underscore"
   for (size_t i = b; i < e; ++i) {
     char c = s[i];
     if (c == '_') {
-      if (last_us) return std::nullopt;  // 开头/连续下划线
+      if (last_us) return std::nullopt;  // leading/consecutive underscore
       last_us = true;
       continue;
     }
@@ -57,16 +60,16 @@ std::optional<long long> py_int(std::string_view s) {
     if (!saturated) {
       v = v * 10 + static_cast<unsigned long long>(c - '0');
       if (v > static_cast<unsigned long long>(std::numeric_limits<long long>::max() / 2))
-        saturated = true;  // 只会更大，停止累积（后续均被 min 钳制）
+        saturated = true;  // only grows from here, stop accumulating (later values all clamped by min)
     }
   }
-  if (last_us) return std::nullopt;  // 结尾下划线
+  if (last_us) return std::nullopt;  // trailing underscore
   long long out = saturated ? std::numeric_limits<long long>::max() / 2
                             : static_cast<long long>(v);
   return neg ? -out : out;
 }
 
-// ── different_settings_to_system 重建 ────────────────────────────────────
+// ── different_settings_to_system rebuild ─────────────────────────────────
 
 const std::set<std::string>& diff_ignore_keys() {
   static const std::set<std::string> s = {
@@ -78,7 +81,7 @@ const std::set<std::string>& diff_ignore_keys() {
   return s;
 }
 
-// 标量比较：字符串不等时再试数值（'0.2'/0.2、'20%'/20 视为相等）
+// Scalar comparison: on string inequality, try numeric ('0.2'/0.2, '20%'/20 treated as equal)
 bool values_differ(const Json& a, const Json& b) {
   std::string sa = text::py_strip(fmt::py_str(a));
   std::string sb = text::py_strip(fmt::py_str(b));
@@ -93,7 +96,7 @@ bool values_differ(const Json& a, const Json& b) {
   return *fa != *fb;
 }
 
-// 快照参数值（多为单元素数组）取标量；多元素（流变体等）返回 nullopt 不比对
+// Snapshot parameter values (usually single-element arrays) to scalar; multi-element (flow variants etc.) returns nullopt and is not compared
 std::optional<std::string> scalarize(const Json& v) {
   if (v.is_array()) {
     if (v.size() == 1) return fmt::py_str(v[0]);
@@ -102,7 +105,7 @@ std::optional<std::string> scalarize(const Json& v) {
   return v.is_null() ? std::string("") : fmt::py_str(v);
 }
 
-const Json kJsonNull = Json(nullptr);  // dict.get 缺失 → JSON null → 显示为 "None"
+const Json kJsonNull = Json(nullptr);  // dict.get miss → JSON null → displayed as "None"
 
 std::vector<std::string> process_diff_keys(const Json& out_cfg, const Json& base_cfg,
                                            const std::string& preset_id,
@@ -118,7 +121,9 @@ std::vector<std::string> process_diff_keys(const Json& out_cfg, const Json& base
     std::optional<std::string> pv = scalarize(val);
     if (pv && values_differ(*out, *pv)) keys.insert(key);
   }
-  // 迁移键集合里改过值、但预设链未定义的键（系统值未知）也列入：宁多列勿丢值
+  // Keys in the migration key set whose value changed but are undefined in the
+  // preset chain (system value unknown) are also listed: better to over-list
+  // than to lose a value
   for (const auto& ck : plan.keys) {
     if (!resolved.contains(ck.target_key)) {
       const Json* out = jget(out_cfg, ck.target_key);
@@ -127,9 +132,11 @@ std::vector<std::string> process_diff_keys(const Json& out_cfg, const Json& base
         keys.insert(ck.target_key);
     }
   }
-  // 用户透传覆盖键：无条件比 out（覆盖后）vs base（覆盖前，调用方快照于直写
-  // 前）——不依赖预设链定义（白名单含链外键）也不跳数组形态（向量覆盖键），
-  // 真差异才列；与上方循环的键经 set 去重
+  // User pass-through override keys: unconditionally compare out (after
+  // override) vs base (before override; caller snapshots it just prior to the
+  // direct write) — neither relies on preset chain definitions (the whitelist
+  // includes off-chain keys) nor skips array shapes (vector override keys);
+  // only real diffs are listed; deduped against the loops above via the set
   for (const std::string& k : user_override_keys) {
     const Json* out = jget(out_cfg, k);
     const Json* base = jget(base_cfg, k);
@@ -171,7 +178,7 @@ std::vector<std::string> printer_diff_keys(const Json& out_cfg, const std::strin
     const Json* out = jget(out_cfg, key);
     if (skip.count(key) || !out) continue;
     if (out->is_array()) {
-      // 工具头数组按键逐元素比较（长度一致才比）
+      // Toolhead arrays compared element-wise per key (only when lengths match)
       if (val.is_array() && val.size() == out->size()) {
         for (size_t i = 0; i < out->size(); ++i) {
           if (values_differ((*out)[i], val[i])) {
@@ -218,10 +225,10 @@ Json write_diff_to_system(Json& out_cfg, const std::string& process_preset_id,
   for (const auto& e : entries)
     if (!e.get_ref<const std::string&>().empty()) any = true;
   if (any)
-    out_cfg["different_settings_to_system"] = entries;  // 全空则省略（对齐 Orca save 侧）
+    out_cfg["different_settings_to_system"] = entries;  // omitted when all empty (aligned with the Orca save side)
   else
     out_cfg.erase("different_settings_to_system");
-  out_cfg.erase("inherits_group");  // 置空=省略，Orca 读侧 resize 默认空串
+  out_cfg.erase("inherits_group");  // cleared = omitted; the Orca read side resizes with default empty strings
   Json event = Json::object();
   event["stage"] = "diff_to_system";
   event["key"] = "different_settings_to_system";
@@ -256,7 +263,8 @@ void remap_model_settings(ThreemfDoc& out_doc, const fil::FilamentPlan& plan,
   std::map<int, int> src_to_out;
   for (size_t out_idx = 0; out_idx < plan.groups.size(); ++out_idx)
     for (int src_idx : plan.groups[out_idx]) src_to_out[src_idx] = static_cast<int>(out_idx);
-  // 工具头数取所选机型链（与模板一致为 4；取机型而非模板，改机型即随动）
+  // Toolhead count from the selected machine chain (4, matching the template;
+  // taken from the machine rather than the template so it follows machine changes)
   const mpres::MachinePreset* machine = mpres::lookup(machine_id);
   int toolheads = 4;
   {
@@ -268,7 +276,7 @@ void remap_model_settings(ThreemfDoc& out_doc, const fil::FilamentPlan& plan,
 
   et::Node root;
   if (!et::parse(*out_doc.get_text(MODEL_SETTINGS), root)) {
-    warnings.push_back("model_settings.config 解析失败，对象映射原样保留");
+    warnings.push_back("failed to parse model_settings.config, object mapping kept as-is");
     return;
   }
 
@@ -280,7 +288,7 @@ void remap_model_settings(ThreemfDoc& out_doc, const fil::FilamentPlan& plan,
       const std::string* val_attr = meta.get("value");
       auto e = py_int(val_attr ? *val_attr : std::string("0"));
       if (!e) return;  // ValueError → continue
-      if (*e < 1) return;  // 0/负值 = 默认挤出机（未指定），语义保持不动
+      if (*e < 1) return;  // 0/negative = default extruder (unspecified); semantics kept unchanged
       int out0 = [&] {
         auto it = src_to_out.find(static_cast<int>(*e) - 1);
         return it != src_to_out.end()
@@ -293,7 +301,8 @@ void remap_model_settings(ThreemfDoc& out_doc, const fil::FilamentPlan& plan,
     });
   });
 
-  // 面级喷涂的槽号随色号后缀编码，重映射不做（demo 边界）——超范围则告警
+  // Face-level painting slot indices are encoded in the color id suffix; not
+  // remapped (demo limitation) — warn when out of range
   std::string raw = et::tostring(root);
   {
     size_t pos = 0;
@@ -301,12 +310,13 @@ void remap_model_settings(ThreemfDoc& out_doc, const fil::FilamentPlan& plan,
       size_t pc = raw.find("paint_color=\"", pos);
       if (pc == std::string::npos) break;
       size_t vs = pc + 13, qe = raw.find('"', vs);
-      if (qe == std::string::npos) break;  // tostring 产物必有闭引号
+      if (qe == std::string::npos) break;  // tostring output always has the closing quote
       long long max_id = -1;
       size_t i = vs;
       while (i < qe) {
         if (raw[i] == '#' && i + 1 < qe && raw[i + 1] >= '0' && raw[i + 1] <= '9') {
-          // 饱和到 LLONG_MAX：值只用于超界判定，裸乘累加遇超长数字串会回绕
+          // Saturate to LLONG_MAX: the value is only used for out-of-range
+          // checks; a bare multiply-accumulate would wrap on very long digit strings
           constexpr long long kMax = std::numeric_limits<long long>::max();
           long long v = 0;
           size_t j = i + 1;
@@ -323,15 +333,16 @@ void remap_model_settings(ThreemfDoc& out_doc, const fil::FilamentPlan& plan,
         }
       }
       if (max_id >= plan.out_count) {
-        warnings.push_back("检测到面级喷涂引用槽号超界（>" + std::to_string(plan.out_count - 1) +
-                           "），喷涂颜色可能错位——demo 边界，见调研文档 14.6 拒绝策略");
+        warnings.push_back("detected face-level painting referencing an out-of-range slot index (>" +
+                           std::to_string(plan.out_count - 1) +
+                           "), paint colors may be misaligned — demo limitation, see research doc 14.6 rejection strategy");
         break;
       }
       pos = qe + 1;
     }
   }
 
-  // filament_maps 重建：输出槽 -> 工具头（1 基），轮转分配
+  // filament_maps rebuild: output slot -> toolhead (1-based), round-robin assignment
   et::iter(root, "plate", [&](et::Node& plate) {
     et::iter(plate, "metadata", [&](et::Node& meta) {
       const std::string* key = meta.get("key");
@@ -348,8 +359,8 @@ void remap_model_settings(ThreemfDoc& out_doc, const fil::FilamentPlan& plan,
   out_doc.set_text(MODEL_SETTINGS,
                    "<?xml version=\"1.0\" encoding=\"UTF-8\"?>\n" + et::tostring(root));
   if (remapped)
-    warnings.push_back("对象挤出机重映射 " + std::to_string(remapped) +
-                       " 处（源槽→合并后输出槽）");
+    warnings.push_back("object extruder remapping " + std::to_string(remapped) +
+                       " places (source slot → merged output slot)");
 }
 
 }  // namespace u1c::cmod

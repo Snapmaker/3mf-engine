@@ -1,6 +1,6 @@
-// 预设装载/合成共享机制 + 耗材预设表。
-// process/machine 两张表共用 load_raw/resolve_chain/overlay_chain。
-// 全部懒装载（std::call_once）。
+// Shared preset loading/resolution machinery + the filament preset table.
+// The process/machine tables share load_raw/resolve_chain/overlay_chain.
+// All lazily loaded (std::call_once).
 #pragma once
 
 #include <optional>
@@ -12,62 +12,64 @@
 
 namespace u1c::presets {
 
-// —— 共用机制（filament/process/machine 目录通用）——
+// —— Shared machinery (common to the filament/process/machine directories) ——
 
-// 预设目录 JSON 原文装载：profile 名 -> dict（有序；剔除 " copy"/"_old" 垃圾档案，
-// sorted 保证装载顺序确定；坏文件跳过）
+// Load raw JSON from a preset directory: profile name -> dict (ordered; drops " copy"/"_old"
+// junk profiles, sorted guarantees deterministic load order; bad files skipped)
 Json load_raw(const std::string& preset_dir);
 
-// 沿 inherits 链合成最终配置（父层先铺底、子层覆盖；环/缺名 → 空对象）
+// Resolve the final config along the inherits chain (parent lays the base first, child overrides; cycle/missing name → empty object)
 Json resolve_chain(const Json& raw, const std::string& name);
 
-// 全链按键覆盖：把 resolved 写入 cfg（只写 cfg 已有的键），返回写入键清单。
-// 形状防御：len-1 数组遇 cfg 标量取标量；list/scalar 不一致或长度不一致跳过。
+// Key-by-key overlay of the whole chain: write resolved into cfg (only keys cfg already has),
+// returns the written key list. Shape defense: a len-1 array against a cfg scalar takes the
+// scalar; list/scalar mismatch or length mismatch is skipped.
 std::vector<std::string> overlay_chain(Json& cfg, const Json& resolved,
                                        const std::set<std::string>& skip);
 
-// 单值参数（["220"] -> "220"；缺失/None → ""；其余 str()）
+// Single-value parameter (["220"] -> "220"; missing/None → ""; otherwise str())
 std::string scalar(const Json& cfg, const std::string& key);
 
-// float(str) 严格语义：全串消费才算数，失败 nullopt
+// float(str) strict semantics: only counts when the whole string is consumed; nullopt on failure
 std::optional<double> py_float(std::string_view s);
 
-// float(str(v).strip().rstrip("%"))，失败 nullopt
+// float(str(v).strip().rstrip("%")); nullopt on failure
 std::optional<double> py_num_percent(const Json& v);
 
-// 耗材预设回填时保留既有值的字段（颜色来自源 / 类型来自大类映射 / 名字与 id 单独写）
+// Fields keeping existing values when backfilling a filament preset (color from source / type from major-category mapping / name and id written separately)
 extern const std::set<std::string> PRESET_SKIP_FIELDS;
 
-// —— 耗材预设（<presets_dir>/filament；presets_dir 由 u1c::init 指定）——
+// —— Filament presets (<presets_dir>/filament; presets_dir designated by u1c::init) ——
 
 struct FilamentPreset {
-  std::string id;       // = profile 名，写入输出 filament_settings_id
+  std::string id;       // = profile name, written to output filament_settings_id
   std::string label;
-  std::string category;  // filament_type（PLA/PETG/…）
+  std::string category;  // filament_type (PLA/PETG/...)
   std::string filament_id;
-  std::vector<std::string> compatible_printers;  // 机型域过滤依据
-  Json config = Json::object();                  // inherits 合成后的完整参数集
+  std::vector<std::string> compatible_printers;  // basis for machine-domain filtering
+  Json config = Json::object();                  // full parameter set resolved from the inherits chain
 
   std::string get(const std::string& key) const { return scalar(config, key); }
   std::string summary() const;
 };
 
-// PRESETS（装载序 = sorted stem 序）；首次调用时构建（线程安全）
+// PRESETS (load order = sorted stem order); built on first call (thread-safe)
 const std::vector<FilamentPreset>& fil_presets();
 const FilamentPreset* find_fil_preset(const std::string& id);
 
-// 耗材预设 inherits 链合成
+// Resolve a filament preset along its inherits chain
 Json resolve_config(const std::string& name);
 
-// 大类下的可选预设：Snapmaker 品牌靠前，两组内各按 id 排序。
-// printer 指定时按 compatible_printers 限域、剔除专项耗材（Support/Breakaway/Benchy）
+// Candidate presets under a major category: Snapmaker-branded first, each group sorted by id.
+// With printer given, restrict by compatible_printers and drop special-purpose filaments (Support/Breakaway/Benchy)
 std::vector<const FilamentPreset*> presets_for_category(
     const std::string& category, const std::optional<std::string>& printer = std::nullopt);
 
-// 同系喷嘴变体解析（回退链步骤②，mesh 与 3mf 路径共享）：去喷嘴后缀规范名
-// 与 preset_id 相同、或以其规范名 + " @" 开头（基础名 → 机型限定家族，如
-// "Generic PLA" → "Generic PLA @U1 0.6 nozzle"）且兼容 printer 的变体
-// @return 排序后首个变体 id；无 → nullopt
+// Same-family nozzle variant resolution (fallback chain step 2, shared by the mesh and 3mf
+// paths): variants whose canonical name (nozzle suffix stripped) equals preset_id, or starts
+// with that canonical name + " @" (base name → machine-qualified family, e.g. "Generic PLA" →
+// "Generic PLA @U1 0.6 nozzle") and are compatible with printer
+// @return first variant id after sorting; none → nullopt
 std::optional<std::string> resolve_compatible(const std::string& preset_id,
                                               const std::string& printer);
 

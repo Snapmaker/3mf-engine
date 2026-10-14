@@ -1,6 +1,6 @@
-// 机型预设（打印机档案）。
-// 源 nozzle_diameter / printer_settings_id → detect_nozzle → variant_for_nozzle →
-// apply_machine_overlay 全量覆盖模板工程配置。
+// Machine presets (printer profiles).
+// Source nozzle_diameter / printer_settings_id → detect_nozzle → variant_for_nozzle →
+// apply_machine_overlay overwrites the template project config in full.
 #pragma once
 
 #include <optional>
@@ -12,7 +12,7 @@
 
 namespace u1c::mpres {
 
-// 机型链覆盖时跳过的键（元键 + printer_settings_id 脏数据 + version/gcode 漂移键）
+// Keys skipped when overlaying the machine chain (meta keys + printer_settings_id dirty data + version/gcode drift keys)
 extern const std::set<std::string> MACHINE_OVERLAY_SKIP;
 
 inline constexpr const char* FAMILY = "Snapmaker U1";
@@ -21,38 +21,38 @@ inline constexpr const char* DEFAULT_NOZZLE = "0.4";
 std::string default_machine();  // "Snapmaker U1 (0.4 nozzle)"
 
 struct MachinePreset {
-  std::string id;      // = 快照内系统预设名（含家族），写入输出 printer_settings_id
-  std::string nozzle;  // 规范化喷嘴直径（"0.4"）
-  std::string label;   // 去家族的显示名（如 "0.4 nozzle"）
+  std::string id;      // = system preset name in the snapshot (family included), written to output printer_settings_id
+  std::string nozzle;  // normalized nozzle diameter ("0.4")
+  std::string label;   // display name without the family (e.g. "0.4 nozzle")
   std::string default_print_profile;
-  Json config = Json::object();  // inherits 链合成后的完整参数集
+  Json config = Json::object();  // full parameter set resolved from the inherits chain
 };
 
-// 喷嘴直径规范化：'0.40'/' 0.4 ' -> '0.4'；不可解析返回 ''
+// Nozzle diameter normalization: '0.40'/' 0.4 ' -> '0.4'; returns '' when unparseable
 std::string norm_nozzle(std::string_view s);
 
-// 家族喷嘴变体表（快照序 = sorted 名序）；首次调用时构建并校验
-// （缺家族变体 / 缺默认变体 → Error(Init)）
+// Family nozzle variant table (snapshot order = sorted name order); built and validated on first call
+// (missing family variant / missing default variant → Error(Init))
 const std::vector<MachinePreset>& variants();
 
 const MachinePreset* lookup(const std::string& machine_id);
 
-// 可用喷嘴直径（数值升序）
+// Available nozzle diameters (ascending numeric)
 std::vector<std::string> variant_nozzles();
 
-// 机型预设 inherits 链合成的完整参数集（未知机型返回空对象）
+// Full parameter set resolved from a machine preset's inherits chain (empty object for an unknown machine)
 Json resolved_config(const std::string& machine_id);
 
-// 喷嘴直径 → 机型变体：精确匹配；未知直径取最近变体（等距取更小）；
-// 空/不可解析回默认 0.4（带告警）
+// Nozzle diameter → machine variant: exact match; unknown diameter takes the nearest variant
+// (equidistant takes the smaller); empty/unparseable falls back to default 0.4 (with a warning)
 MachinePreset variant_for_nozzle(const std::string& nozzle,
                                  std::vector<std::string>* warnings = nullptr);
 
-// 源工程配置 → 喷嘴直径（规范化，识别失败返回 ''）
+// Source project config → nozzle diameter (normalized; returns '' when detection fails)
 std::string detect_nozzle(const Json& source_cfg, std::vector<std::string>* warnings = nullptr);
 
-// 机型链全量按键覆盖到工程配置（模板作用域），返回写入键清单；
-// printer_settings_id / print_compatible_printers 显式写
+// Overwrite all machine-chain keys onto the project config (template scope), returns the written key list;
+// printer_settings_id / print_compatible_printers written explicitly
 std::vector<std::string> apply_machine_overlay(Json& cfg, const MachinePreset& machine);
 
 }  // namespace u1c::mpres

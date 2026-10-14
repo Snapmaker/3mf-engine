@@ -1,5 +1,6 @@
-// vendored 静态构建的导出宏占位 —— miniz 上游此文件由其 CMake 生成（用于
-// 动态库符号导出）；静态链接下全部置空即可。
+// Export macro placeholder for the vendored static build - upstream miniz
+// generates this file with its CMake (for shared-library symbol export); under
+// static linking, leaving them all empty is fine.
 #pragma once
 
 #define MINIZ_EXPORT

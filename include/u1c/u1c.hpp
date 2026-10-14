@@ -1,7 +1,8 @@
-// u1c 伞头 —— 资产面入口（u1c::init/version）：两条转换功能
-//（STL 组装 / 3MF 迁移，见 converters.hpp；会话引擎见 engine.hpp）共享的
-// 资产契约。仅此 + error.hpp/json.hpp/result.hpp 不依赖任何功能层——
-// 单功能配置下恒可包含。
+// u1c umbrella header — asset-side entry points (u1c::init/version): the asset contract
+// shared by the two conversion features (STL assembly / 3MF migration, see
+// converters.hpp; session engine in engine.hpp). Only this header +
+// error.hpp/json.hpp/result.hpp depend on no feature layer — always includable under
+// single-feature configurations.
 #pragma once
 
 #include <string>
@@ -11,12 +12,13 @@
 
 namespace u1c {
 
-// 初始化资产根（仓库根：含 rules/ presets/ template/）与预设快照目录。
-// presets_dir 为空 = 缺省 <asset_root>/presets/snapmaker；非空须为绝对
-// 路径（machine/filament/process 的父目录，相对路径在首次装载时报
-// ErrKind::InvalidArgument）。幂等；须先于其他调用（预设快照懒装载后
-// 缓存，改指不重读）。静态初始化不做任何 IO——资产缺失在首次使用时报
-// ErrKind::Init。
+// Initialize the asset root (repo root: containing rules/ presets/ template/) and the
+// preset snapshot directory. Empty presets_dir = default <asset_root>/presets/snapmaker;
+// non-empty must be an absolute path (the parent of machine/filament/process; a relative
+// path fails with ErrKind::InvalidArgument on first load). Idempotent; must be called
+// before any other call (preset snapshots are lazily loaded then cached; re-pointing
+// does not reload). Static initialization does no IO — missing assets are reported as
+// ErrKind::Init on first use.
 void init(const std::string& asset_root, const std::string& presets_dir = "");
 
 }  // namespace u1c

@@ -1,13 +1,19 @@
-// 3MF→3MF 单发（无会话路径）——按「源 zip 是否含 Metadata/project_settings.config」
-// 二路分发：有 → 迁移路径，装配序列逐行对照 engine/api.cpp 的 open_project +
-// 四个 setter + convert：规则装载 → open_source → 模板装载 → 依序 apply_*
-//（校验 + 变异核心与会话路径同一实现）→ pipe::convert（行为与报告逐字节
-// 不变，golden 回放把门）；无 → 通用模型路径 detail::convert_generic（纯模型
-// 3MF Core 场景解析 → 组装管线，见 generic.cpp）。改选应用顺序（4 个 setter
-// 在 UI 的页序）：机型 → 工艺 → 耗材大类 → 耗材预设——机型改选会重置工艺建议
-// 与逐槽预设、大类改选会重置逐槽预设且改变输出槽数，故预设校验必须落在最后。
+// 3MF->3MF single-shot conversion (sessionless path) — dispatches two ways on
+// whether the source zip contains Metadata/project_settings.config: present ->
+// migration path, the assembly sequence mirrors engine/api.cpp's open_project
+// + four setters + convert line by line: rules loading -> open_source ->
+// template loading -> apply_* in order (validation + mutation core is the same
+// implementation as the session path) -> pipe::convert (behavior and report
+// byte-for-byte unchanged, golden replay gates it); absent -> generic model
+// path detail::convert_generic (pure-model 3MF Core scene parsing ->
+// assembly pipeline, see generic.cpp). Re-selection application order (the
+// four setters follow the UI page order): machine -> process -> filament
+// category -> filament preset — a machine re-selection resets the process
+// suggestion and per-slot presets, and a category re-selection resets
+// per-slot presets and changes the output slot count, so preset validation
+// must come last.
 #include "base/threemf.h"
-#include "converters/mesh/assemble.h"  // detail::parse_settings_field（表驱动单键解析）
+#include "converters/mesh/assemble.h"  // detail::parse_settings_field (table-driven single-key parsing)
 #include "converters/threemf/apply_overrides.h"
 #include "converters/threemf/generic.h"
 #include "converters/threemf/pipeline.h"
@@ -21,12 +27,12 @@ Result<Json> convert_3mf_to_3mf(const Request& req) {
   return guarded([&]() -> Result<Json> {
     ConversionContext ctx;
     ctx.source_path = req.source;
-    Result<Rules> rules = load_rules(req.rules_path);  // 规则先于源（错误顺序契约）
+    Result<Rules> rules = load_rules(req.rules_path);  // rules before source (error-order contract)
     if (!rules) return fail(rules.error());
     ctx.rules = std::move(rules.value());
     Result<ThreemfDoc> doc = ThreemfDoc::load_raw(req.source);
     if (!doc) return fail(doc.error());
-    if (!doc.value().has(PROJECT_SETTINGS))  // 纯模型/通用 3MF → 组装路径
+    if (!doc.value().has(PROJECT_SETTINGS))  // pure-model/generic 3MF -> assembly path
       return detail::convert_generic(req, std::move(doc.value()),
                                      req.output.empty() ? "converted_u1.3mf" : req.output);
     if (Result<void> opened = pipe::open_source_doc(ctx, std::move(doc.value())); !opened)
@@ -55,11 +61,15 @@ Result<Json> convert_3mf_to_3mf(const Request& req) {
       Result<void> ok = pipe::apply_preset_selection(ctx, *req.filament_presets);
       if (!ok) return fail(ok.error());
     }
-    // 工艺键透传覆盖：改选应用后解析规整（快速失败——白名单/校验错误在 convert
-    // 前返回，与其它改选同一错误时机）。全键表驱动：无 role 的直写键
-    //（layer_height 亦是）迁移后直写（见 pipeline）；槽位键（nozzle/
-    // filament_preset/process_preset）= 请求字段的 settings 面拼写，迁移通道
-    // 改选走请求字段（machine_id/process_preset/filament_presets），明确拒绝
+    // Process key pass-through overrides: parsed and normalized after the
+    // re-selections are applied (fail fast — whitelist/validation errors are
+    // returned before convert, the same error timing as the other
+    // re-selections). Fully table-driven: role-less direct-write keys
+    // (layer_height included) are written directly after migration (see
+    // pipeline); slot keys (nozzle/filament_preset/process_preset) are the
+    // settings-side spelling of request fields — the migration channel takes
+    // re-selections via request fields (machine_id/process_preset/
+    // filament_presets); explicitly rejected
     if (req.overrides && !req.overrides->empty()) {
       for (auto it = req.overrides->begin(); it != req.overrides->end(); ++it) {
         Result<detail::SettingsField> f = detail::parse_settings_field(it.key(), *it);
@@ -69,8 +79,9 @@ Result<Json> convert_3mf_to_3mf(const Request& req) {
         else
           return fail(ErrKind::InvalidArgument,
                       "manifest settings." + it.key() +
-                          ": 迁移通道机型/预设改选走请求字段（machine_id/"
-                          "process_preset/filament_presets），不支持覆盖键");
+                          ": migration-channel machine/preset re-selection goes "
+                          "through request fields (machine_id/process_preset/"
+                          "filament_presets); override keys are not supported");
       }
     }
     return pipe::convert(ctx, req.output.empty() ? "converted_u1.3mf" : req.output);

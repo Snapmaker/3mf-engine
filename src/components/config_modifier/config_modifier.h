@@ -1,8 +1,9 @@
-// 3mf 配置修改器（internal）—— 定向修改 3mf 配置中的 key 值。
-// 自 pipeline 抽出：write_diff_to_system 本就纯参数；remap_model_settings
-// 去 ctx 化（machine_id/template_cfg 显式传、warnings 出参）。与
-// migrate（工艺白名单定向写入）、filament（耗材段写入/聚色）同组，
-// 同被 STL 与 3mf 迁移两个转换器共用。
+// 3mf config modifier (internal) — targeted modification of key values in 3mf configs.
+// Extracted from pipeline: write_diff_to_system already took pure parameters;
+// remap_model_settings was de-ctx'd (machine_id/template_cfg passed explicitly,
+// warnings as an out-param). Grouped with migrate (process whitelist targeted
+// writes) and filament (filament section writing / color clustering); shared by
+// the STL and 3mf migration converters alike.
 #pragma once
 
 #include <string>
@@ -15,23 +16,28 @@
 
 namespace u1c::cmod {
 
-// 重建 different_settings_to_system（迁移 convert ②½ 与 converters/stl 共用）：
-// 「最终配置 vs 所选系统预设」的真实差异写全，否则 Orca 打开时未列出的差异键
-// 被系统值静默覆盖。process_preset_id/machine_id 即会话最终选档；
-// eff_preset_ids 为逐输出槽耗材预设；base_cfg 为工艺/机型覆盖后的基线
-// （CraftPlan 回退分支用）；user_override_keys 为用户透传覆盖键（settings
-// 平铺工艺键 / Request 改选）——process_diff_keys 对这些键无条件比 out（覆盖
-// 后）vs base（覆盖前，调用方快照于直写前），链外键与数组键同样落 diff；缺省
-// 空 = 无覆盖（行为不变）。返回 {process, filaments, printer} 差异键明细，
-// events 追加报告事件。
+// Rebuild different_settings_to_system (shared by migration convert ②½ and
+// converters/stl): the real diff of "final config vs selected system presets"
+// must be written in full, otherwise diff keys not listed here are silently
+// overwritten by system values when Orca opens the file. process_preset_id /
+// machine_id are the session's final selections; eff_preset_ids holds the
+// per-output-slot filament presets; base_cfg is the baseline after process/
+// machine overlays (used by the CraftPlan fall-back branch); user_override_keys
+// are user pass-through override keys (settings flattened process keys / Request
+// re-selection) — for those keys process_diff_keys unconditionally compares out
+// (after override) vs base (before override; caller snapshots it just prior to
+// the direct write), off-chain keys and array keys also land in the diff;
+// default empty = no overrides (behavior unchanged). Returns {process,
+// filaments, printer} diff key details; appends a report event to events.
 Json write_diff_to_system(Json& out_cfg, const std::string& process_preset_id,
                           const std::string& machine_id,
                           const std::vector<std::string>& eff_preset_ids,
                           const Json& base_cfg, const CraftPlan& plan, Json& events,
                           const std::vector<std::string>& user_override_keys = {});
 
-// 对象挤出机重映射（源槽→合并后输出槽）+ paint_color 越界告警 +
-// filament_maps 轮转重建。machine_id/toolhead 数与模板回退显式传入。
+// Object extruder remapping (source slot → merged output slot) + paint_color
+// out-of-range warning + filament_maps round-robin rebuild. machine_id, toolhead
+// count, and template fall-back passed in explicitly.
 void remap_model_settings(ThreemfDoc& out_doc, const fil::FilamentPlan& plan,
                           const std::string& machine_id, const Json& template_cfg,
                           std::vector<std::string>& warnings);

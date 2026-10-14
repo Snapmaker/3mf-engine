@@ -1,5 +1,5 @@
-// M2 数据层对照 dump（配合 replay.py 与 golden 基线逐项对比）。
-// 用法：u1c_tests <mode> [args...]，资产根默认取 exe/../..（= 仓库根）。
+// M2 data-layer reference dump (compared item-by-item against golden baselines via replay.py).
+// Usage: u1c_tests <mode> [args...], asset root defaults to exe/../.. (= repo root).
 #include <cmath>
 #include <cstdio>
 #include <cstring>
@@ -44,8 +44,8 @@ bool has_dir(const std::string& p) {
 }
 
 std::string exe_asset_root() {
-  // 两跳探测：bin/.. 有 rules/ = standalone 仓根；否则 bin/../u1c-kernel
-  //（挂载方布局）；都落空返回第一跳，由 init 懒装载的错误文案兜底
+  // Two-hop probe: bin/.. with rules/ = standalone repo root; otherwise
+  // bin/../u1c-kernel (mounting-side layout); if both miss, return the first hop and let init's lazy-load error text handle it
   std::string up = exe_dir() + "/..";
   if (has_dir(up + "/rules")) return up;
   if (has_dir(up + "/u1c-kernel/rules")) return up + "/u1c-kernel";
@@ -53,8 +53,9 @@ std::string exe_asset_root() {
 }
 
 std::string exe_presets_dir() {
-  // 预设快照消费方自备：挂载方布局在 bin/../presets/snapmaker；standalone
-  // 外借副本走缺省 <资产根>/presets/snapmaker，返回空即用缺省
+  // Preset snapshots are supplied by the consumer: mounting-side layout at
+  // bin/../presets/snapmaker; standalone borrowed copies use the default
+  // <asset root>/presets/snapmaker; empty return = use the default
   std::string p = exe_dir() + "/../presets/snapmaker";
   return has_dir(p) ? p : "";
 }
@@ -77,18 +78,18 @@ int usage() {
                "  suggest <printer> <cfg.json>  suggested preset id\n"
                "  labels <key>                  display_label\n"
                "  fmt <corpus.json>             g/j/r<TAB>index<TAB>result per line\n"
-               "  craft <src.json> <tpl.json>   plan/skip/diff/out 4 段对照\n"
+               "  craft <src.json> <tpl.json>   plan/skip/diff/out 4-section comparison\n"
                "  filament <src.json> <tpl.json> <machine> [presets.json]\n"
-               "                                plan/warn/out/events 对照\n"
-               "  platemem <settings.xml|->     盘归属表（ids + mem 行）\n"
+               "                                plan/warn/out/events comparison\n"
+               "  platemem <settings.xml|->     plate membership table (ids + mem lines)\n"
                "  geo <model.xml> <settings|-> <srcbed|-> <dstbed> <root|->\n"
-               "                                xml/info 两行对照（bed 形如 a,b,c,d）\n");
+               "                                xml/info two-line comparison (bed like a,b,c,d)\n");
   return 2;
 }
 
-// ── M3：migrate / filament 中间产物对照 ────────────────────────────────────
+// ── M3: migrate / filament intermediate-product comparison ────────────────────────────────────
 
-// 行协议逃逸：\ 与换行（多行 JSON dump 会破坏 splitlines 对齐），两侧同规则
+// Line-protocol escaping: \ and newlines (a multi-line JSON dump would break splitlines alignment); same rule on both sides
 std::string esc(std::string s) {
   std::string out;
   for (char c : s) {
@@ -108,7 +109,7 @@ int run_craft(const char* src_path, const char* tpl_path) {
   auto source = u1c::Json::parse(s_text);
   auto tmpl = u1c::Json::parse(t_text);
   auto rules_r = u1c::load_rules();
-  if (!rules_r) throw rules_r.error();  // main 的 catch 统一输出
+  if (!rules_r) throw rules_r.error();  // reported by main's catch
   auto rules = std::move(rules_r.value());
   auto plan = u1c::collect_craft_keys(source, rules);
   for (const auto& ck : plan.keys)
@@ -120,7 +121,7 @@ int run_craft(const char* src_path, const char* tpl_path) {
   auto out = tmpl;
   auto diffs = u1c::migrate_craft(source, tmpl, out, plan);
   for (const auto& d : diffs) {
-    // note 含换行？不会（repr 已逃逸）——整体再逃逸一层保持统一
+    // note contains newlines? No (repr already escaped) -- escape the whole line once more for uniformity
     std::printf("%s\n",
                 esc("diff\t" + d.field + "\t" + d.group + "\t" + d.action + "\t" + d.note +
                     "\t" + d.label + "\t" + u1c::fmt::json_dump_py(d.out_value))
@@ -138,7 +139,7 @@ int run_filament(const char* src_path, const char* tpl_path, const char* machine
   auto source = u1c::Json::parse(s_text);
   auto tmpl = u1c::Json::parse(t_text);
   auto rules_r = u1c::load_rules();
-  if (!rules_r) throw rules_r.error();  // main 的 catch 统一输出
+  if (!rules_r) throw rules_r.error();  // reported by main's catch
   auto rules = std::move(rules_r.value());
   int target_m = 0;
   {
@@ -176,14 +177,14 @@ int run_filament(const char* src_path, const char* tpl_path, const char* machine
   if (auto applied = u1c::fil::apply_filaments(out, plan, preset_ids, rules, tmpl, machine,
                                                source, &warnings, events);
       !applied)
-    throw applied.error();  // main 的 catch 统一输出
+    throw applied.error();  // reported by main's catch
   for (const auto& w : warnings) std::printf("%s\n", esc("warn\t" + w).c_str());
   std::printf("%s\n", esc("out\t" + u1c::fmt::json_dump_py(out)).c_str());
   std::printf("%s\n", esc("events\t" + u1c::fmt::json_dump_py(events)).c_str());
   return 0;
 }
 
-// ── M4：geometry 对照 ─────────────────────────────────────────────────────
+// ── M4: geometry comparison ─────────────────────────────────────────────────────
 
 int run_platemem(const char* settings_path) {
   std::optional<std::string> xml;
@@ -193,7 +194,7 @@ int run_platemem(const char* settings_path) {
     xml = text;
   }
   auto mem_r = u1c::geo::plate_memberships(xml);
-  if (!mem_r) throw mem_r.error();  // main 的 catch 统一输出
+  if (!mem_r) throw mem_r.error();  // reported by main's catch
   auto mem = std::move(mem_r.value());
   if (!mem) {
     std::printf("none\n");
@@ -202,7 +203,7 @@ int run_platemem(const char* settings_path) {
   u1c::Json ids = u1c::Json::array();
   for (const auto& p : mem->plate_ids) ids.push_back(p);
   std::printf("%s\n", esc("ids\t" + u1c::fmt::json_dump_py(ids)).c_str());
-  // members 按 (oid, inst) 排序输出（std::map 迭代序；replay.py 侧同序拼装）
+  // members printed sorted by (oid, inst) (std::map iteration order; replay.py assembles in the same order)
   for (const auto& [key, pid] : mem->members)
     std::printf("%s\n", esc("mem\t" + key.first + "\t" + std::to_string(key.second) + "\t" + pid)
                             .c_str());
@@ -247,12 +248,12 @@ int run_geo(const char* model_path, const char* settings_path, const char* src_b
       return std::nullopt;
     };
   auto mem_r = u1c::geo::plate_memberships(settings);
-  if (!mem_r) throw mem_r.error();  // main 的 catch 统一输出
+  if (!mem_r) throw mem_r.error();  // reported by main's catch
   auto geo_r = u1c::geo::relocate_plates(model_xml, src_bed, *dst_bed, loader,
                                          std::move(mem_r.value()));
-  if (!geo_r) throw geo_r.error();  // main 的 catch 统一输出
+  if (!geo_r) throw geo_r.error();  // reported by main's catch
   auto [xml, info] = std::move(geo_r.value());
-  // 分隔符保持字面（replay.py 按键解析），载荷整体逃逸
+  // Separators stay literal (replay.py parses by key); the payload is escaped as a whole
   std::printf("xml\t%s\n", esc(xml).c_str());
   std::printf("info\t%s\n", esc(u1c::fmt::json_dump_py(info)).c_str());
   return 0;
@@ -262,7 +263,7 @@ int run(int argc, char** argv) {
   const std::string mode = argv[1];
   if (mode == "entries") {
     auto doc_r = u1c::ThreemfDoc::load(argv[2]);
-    if (!doc_r) throw doc_r.error();  // main 的 catch 统一输出
+    if (!doc_r) throw doc_r.error();  // reported by main's catch
     auto doc = std::move(doc_r.value());
     for (const auto& [name, data] : doc.entries) std::printf("%s\t%zu\n", name.c_str(), data.size());
     return 0;
@@ -298,7 +299,7 @@ int run(int argc, char** argv) {
   }
   if (mode == "rules_craft") {
     auto rules_r = u1c::load_rules();
-    if (!rules_r) throw rules_r.error();  // main 的 catch 统一输出
+    if (!rules_r) throw rules_r.error();  // reported by main's catch
     auto rules = std::move(rules_r.value());
     for (const auto& r : rules.craft_fields)
       std::printf("%s\t%s\t%s\n", r.name.c_str(), r.action.c_str(), r.group.c_str());
@@ -306,7 +307,7 @@ int run(int argc, char** argv) {
   }
   if (mode == "type_map") {
     auto rules_r = u1c::load_rules();
-    if (!rules_r) throw rules_r.error();  // main 的 catch 统一输出
+    if (!rules_r) throw rules_r.error();  // reported by main's catch
     auto rules = std::move(rules_r.value());
     std::printf("%s\n", rules.map_type(argv[2]).c_str());
     return 0;
@@ -357,7 +358,7 @@ int run(int argc, char** argv) {
     std::string text;
     if (!u1c::fsio::read_file(argv[2], text)) return 1;
     auto corpus = u1c::Json::parse(text);
-    // 行协议：结果内的 \ 与换行需逃逸（json dump 是多行的）
+    // Line protocol: \ and newlines in results need escaping (json dumps are multi-line)
     int i = 0;
     for (const auto& c : corpus["g"])
       std::printf("g\t%d\t%s\n", i++,

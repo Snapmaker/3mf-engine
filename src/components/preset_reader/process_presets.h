@@ -1,6 +1,6 @@
-// 工艺预设（打印配置档案）。
-// 工艺预设 = 切片的「打印配置」档案（0.20mm Standard…），决定工艺迁移基线；
-// 与 presets.h（耗材预设）是两个概念，勿混。
+// Process presets (print setting profiles).
+// A process preset = the slicer's "print settings" profile (0.20mm Standard...), deciding the
+// craft migration baseline; a different concept from presets.h (filament presets) — do not confuse.
 #pragma once
 
 #include <map>
@@ -14,41 +14,44 @@
 
 namespace u1c::ppres {
 
-// 工艺链覆盖时跳过的键（档案元键 + id 键 + 机型链所有的两键；纯防御）
+// Keys skipped when overlaying the process chain (profile meta keys + id keys + the two keys owned by the machine chain; purely defensive)
 extern const std::set<std::string> PROCESS_OVERLAY_SKIP;
 
 struct ProcessPreset {
-  std::string id;                // = 快照内系统预设名，写入输出 print_settings_id
-  std::string label;             // 去机型后缀的显示名（如 0.20mm Standard）
+  std::string id;                // = system preset name in the snapshot, written to output print_settings_id
+  std::string label;             // display name without the machine suffix (e.g. 0.20mm Standard)
   std::string layer_height;
   std::string print_settings_id;
-  Json config = Json::object();  // inherits 链合成后的完整参数集
+  Json config = Json::object();  // full parameter set resolved from the inherits chain
 
-  std::string summary() const;  // "层高 X · 顶 N 层 / 底 M 层"
+  std::string summary() const;  // "layer height X · top N layers / bottom M layers"
 };
 
 std::string default_printer();    // "Snapmaker U1 (0.4 nozzle)"
 std::string default_process_preset();
 
-// 该机型的工艺预设梯队（按层高/名称排序；装载一次后缓存）。首次装载时校验
-// 默认梯队含默认预设，否则抛 Error(Init)
+// Process preset ladder for this machine (sorted by layer height/name; cached after the first
+// load). The first load validates that the default ladder contains the default preset,
+// otherwise throws Error(Init)
 const std::vector<ProcessPreset>& presets_for(const std::string& printer);
 
-// id 查询（兼容旧 sm_* 内部 id）。指定 printer 时严格限定该机型梯队；
-// 未指定时查默认梯队，再扫已缓存的其他机型梯队
+// Lookup by id (accepts legacy sm_* internal ids). With printer given, strictly limited to
+// that machine's ladder; without it, search the default ladder, then any other cached machine ladders
 const ProcessPreset* lookup(const std::string& preset_id,
                             const std::optional<std::string>& printer = std::nullopt);
 
-// 工艺预设 inherits 链合成的完整参数集（含别名兼容；未知预设返回空对象）
+// Full parameter set resolved from a process preset's inherits chain (alias compatible; empty object for an unknown preset)
 Json resolved_config(const std::string& preset_id);
 
-// 源 → 该机型工艺预设建议（print_settings_id 层高 → layer_height 字段 →
-// 机型默认档案 → 默认工艺），永不失败
+// Source → suggested process preset for this machine (print_settings_id layer height →
+// layer_height field → machine default profile → default process), never fails
 const ProcessPreset& suggest_for(const Json& source_cfg, const std::string& printer = "");
 
-// 工艺链全量按键覆盖到工程配置（模板作用域），返回写入键清单；
-// print_settings_id 用预设名显式写。流变体元数随本工艺链 process_flow_support
-// 声明对齐（无声明 = 非变体工艺，速度白名单键压标量并清模板残留声明）
+// Overwrite all process-chain keys onto the project config (template scope), returns the
+// written key list; print_settings_id is written explicitly with the preset name. Flow
+// variant arity aligns with this process chain's process_flow_support declaration (no
+// declaration = non-variant process; speed whitelist keys squeezed to scalars and leftover
+// template declarations removed)
 std::vector<std::string> apply_process_overlay(Json& cfg, const ProcessPreset& preset);
 
 }  // namespace u1c::ppres

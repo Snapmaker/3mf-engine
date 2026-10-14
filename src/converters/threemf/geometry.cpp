@@ -1,9 +1,13 @@
-// 几何重定位实现。保真要点：
-//  - 矩阵复合/顶点变换逐项累加（从 0.0 起、固定求和序），bbox 极值位级确定
-//  - 聚类/居中/盘外重排固定语句序（含 order 稳定排序、首见序）
-//  - transform 手术按 4 个正则的语义（<item\b 扫描、[^>]*>? 边界、
-//    transform="..." 首个匹配、值串首次出现替换），数值走 fmt::g
-//  - round 语义（round3 / 附近整数取偶），语料锁定
+// Geometry relocation implementation. Fidelity essentials:
+//  - Matrix composition/vertex transforms accumulate term by term (starting
+//    from 0.0, fixed summation order); bbox extrema are bit-level deterministic
+//  - Clustering/centering/off-plate relayout use a fixed statement order
+//    (incl. the order stable sort, first-seen order)
+//  - Transform surgery follows the semantics of the 4 regexes (<item\b scan,
+//    [^>]*>? boundary, first transform="..." match, replace first occurrence
+//    of the value string); numbers go through fmt::g
+//  - round semantics (round3 / nearest integer, ties to even), locked by the
+//    corpus
 #include "converters/threemf/geometry.h"
 
 #include <algorithm>
@@ -26,12 +30,12 @@ namespace u1c::geo {
 
 namespace {
 
-constexpr double kPlateGapRatio = 0.2;  // Bambu/Orca 虚拟盘间距系数（1/5）
-constexpr double kOutsideTol = 10.0;    // 盘外对象放置间距（mm）
+constexpr double kPlateGapRatio = 0.2;  // Bambu/Orca virtual plate gap ratio (1/5)
+constexpr double kOutsideTol = 10.0;    // Placement gap for off-plate objects (mm)
 
 const double kInf = std::numeric_limits<double>::infinity();
 
-using text::is_py_ws;  // 原本地副本收敛至 util（与 generic 侧统一，免 locale）
+using text::is_py_ws;  // Former local copy, converged into util (unified with the generic side, locale-free)
 
 bool is_word_char(char c) {
   return std::isalnum(static_cast<unsigned char>(c)) != 0 || c == '_';
@@ -51,7 +55,7 @@ std::string rstrip_ws(const std::string& s) {
 
 std::vector<std::string> ws_split(const std::string& s) { return text::py_split(s); }
 
-// len(str) 按码点计（plate_ids 排序键用；串本身是 ASCII 盘号）
+// len(str) counted in code points (sort key for plate_ids; the strings themselves are ASCII plate ids)
 size_t cp_len(const std::string& s) {
   size_t n = 0;
   for (unsigned char c : s)
@@ -66,13 +70,14 @@ bool all_ascii_digits(const std::string& s) {
   return true;
 }
 
-// round(x)（无 ndigits）：最近整数、半值取偶 → FE_TONEAREST 的 nearbyint
+// round(x) (no ndigits): nearest integer, ties to even -> nearbyint under FE_TONEAREST
 long long py_round_int(double x) {
   return static_cast<long long>(std::nearbyint(x));
 }
 
-// 纯数字串 → int（盘号仅作对照展示，超 LLONG_MAX 钳到
-// LLONG_MAX——替代 std::stoll，消灭超长数字串的 out_of_range 逃逸）
+// Digits-only string -> int (plate ids are for comparison/display only;
+// values above LLONG_MAX clamp to LLONG_MAX — replaces std::stoll,
+// eliminating out_of_range escapes on oversized digit strings)
 long long digits_to_ll(const std::string& s) {
   constexpr long long kMax = std::numeric_limits<long long>::max();
   long long v = 0;
@@ -84,14 +89,14 @@ long long digits_to_ll(const std::string& s) {
   return v;
 }
 
-// ── 3mf 变换：12 浮点行主序 4x3，p' = p·R + t（3MF core spec 行向量约定）──
+// ── 3mf transform: 12 floats, row-major 4x3, p' = p·R + t (3MF core spec row-vector convention) ──
 
 struct Xform {
   double r[3][3] = {{1, 0, 0}, {0, 1, 0}, {0, 0, 1}};
   double t[3] = {0, 0, 0};
 };
 
-// p·a·b 的复合（行向量）；固定求和序（0 起步、固定迭代序）
+// Composition of p·a·b (row vector); fixed summation order (starting from 0, fixed iteration order)
 Xform xform_mul(const Xform& a, const Xform& b) {
   Xform out;
   for (int i = 0; i < 3; ++i)
@@ -109,7 +114,7 @@ Xform xform_mul(const Xform& a, const Xform& b) {
 }
 
 std::array<double, 3> xform_apply(const Xform& xf, const std::array<double, 3>& p) {
-  // sum(p[i]*R[i][j] for i) + t[j]：乘积从 0 起累加，t 最后加（结合序一致）
+  // sum(p[i]*R[i][j] for i) + t[j]: products accumulate from 0, t added last (consistent association order)
   std::array<double, 3> out;
   for (int j = 0; j < 3; ++j) {
     double s = 0.0;
@@ -138,9 +143,9 @@ std::optional<Xform> parse_xform(const std::optional<std::string>& attr) {
   return out;
 }
 
-// ── pugixml 遍历（对齐 ElementTree 语义）───────────────────────────────────
+// ── pugixml traversal (aligned with ElementTree semantics) ────────────────────────────────────
 
-// 前序（含自身）；local-name 匹配——ET 形如 "{uri}tag"，pugixml 形如 "p:tag"/"tag"
+// Pre-order (incl. self); local-name matching — ET uses "{uri}tag", pugixml uses "p:tag"/"tag"
 void iter_local(const pugi::xml_node& node, const char* name,
                 const std::function<void(const pugi::xml_node&)>& fn) {
   if (node.type() == pugi::node_element) {
@@ -152,7 +157,7 @@ void iter_local(const pugi::xml_node& node, const char* name,
   for (pugi::xml_node c = node.first_child(); c; c = c.next_sibling()) iter_local(c, name, fn);
 }
 
-// 前序（含自身）；全名精确匹配——ET root.iter("plate") 不做命名空间剥离
+// Pre-order (incl. self); exact full-name matching — ET root.iter("plate") does no namespace stripping
 void iter_exact(const pugi::xml_node& node, const char* name,
                 const std::function<void(const pugi::xml_node&)>& fn) {
   if (node.type() == pugi::node_element) {
@@ -168,7 +173,7 @@ std::optional<std::string> attr_str(const pugi::xml_node& n, const char* name) {
   return std::string(a.value());
 }
 
-// component 的 p:path 跨文件引用（Bambu 拆分几何到 3D/Objects/*.model）
+// component's p:path cross-file reference (Bambu splits geometry into 3D/Objects/*.model)
 std::optional<std::string> path_attr(const pugi::xml_node& el) {
   for (pugi::xml_attribute a : el.attributes()) {
     std::string k = a.name();
@@ -179,7 +184,7 @@ std::optional<std::string> path_attr(const pugi::xml_node& el) {
   return std::nullopt;
 }
 
-// ── 对象表与 build item 包围盒 ──────────────────────────────────────────────
+// ── Object table and build item bounding boxes ──────────────────────────────────────────────
 
 struct ObjDef {
   std::vector<std::array<double, 3>> verts;
@@ -192,8 +197,9 @@ struct ObjDef {
 };
 using ObjMap = std::map<std::string, ObjDef>;
 
-// vertex 坐标：缺属性 → 0；非法值 → nullopt（解析原语只给粗信号，
-// 「vertex 坐标非法: <值>」的坏值细节在 parse_objects 处补齐）
+// vertex coordinate: missing attribute -> 0; illegal value -> nullopt (this
+// parsing primitive only gives a coarse signal; the bad-value detail of
+// "invalid vertex coordinate: <value>" is filled in at parse_objects)
 std::optional<double> vert_coord(const pugi::xml_node& v, const char* name) {
   pugi::xml_attribute a = v.attribute(name);
   if (a.empty()) return 0.0;
@@ -202,7 +208,7 @@ std::optional<double> vert_coord(const pugi::xml_node& v, const char* name) {
 
 Result<ObjMap> parse_objects(const pugi::xml_node& root) {
   ObjMap objs;
-  std::optional<Fail> err;  // 前序遍历无短路：记首错（首个坏顶点的首个坏轴向），结束统一失败
+  std::optional<Fail> err;  // Pre-order traversal without short-circuit: record the first error (first bad axis of the first bad vertex), fail once at the end
   static const char* const kCoord[3] = {"x", "y", "z"};
   iter_local(root, "object", [&](const pugi::xml_node& obj) {
     auto oid = attr_str(obj, "id");
@@ -215,7 +221,7 @@ Result<ObjMap> parse_objects(const pugi::xml_node& root) {
         if (!c[i]) {
           if (!err)
             err = fail(ErrKind::Parse,
-                       std::string("vertex 坐标非法: ") + v.attribute(kCoord[i]).value());
+                       std::string("invalid vertex coordinate: ") + v.attribute(kCoord[i]).value());
           return;
         }
       def.verts.push_back({*c[0], *c[1], *c[2]});
@@ -239,11 +245,13 @@ struct ItemInfo {
   std::optional<std::array<double, 5>> bbox;  // minx, miny, maxx, maxy, zmax
 };
 
-// <build> 内每个 item 应用变换后的世界 XY 包围盒（+ 尾部 zmax）。
-// 根文件对象表由调用方先行解析传入（坏顶点 → 真错误在调用方传播）；
-// 引用文件坏坐标/坏结构 → 该文件按空对象表处理；
-// 组件环引用/超深链剪枝（几何无定义，按解析不到降级）；
-// 单个 item 解析不到几何时该元素为 nullopt。
+// World XY bounding box of each item inside <build> with transforms applied
+// (+ trailing zmax). The root-file object table is parsed by the caller
+// beforehand and passed in (bad vertices -> a real error propagates at the
+// caller); bad coordinates/structure in referenced files -> that file is
+// treated as an empty object table; component cycles/over-deep chains are
+// pruned (geometry undefined, degraded to unparseable); an element is
+// nullopt when no geometry can be parsed for that item.
 std::vector<ItemInfo> item_bboxes(const pugi::xml_node& root, const Loader& loader,
                                   ObjMap root_objs) {
   std::map<std::string, ObjMap> cache{{"", std::move(root_objs)}};
@@ -260,13 +268,13 @@ std::vector<ItemInfo> item_bboxes(const pugi::xml_node& root, const Loader& load
       if (sub.load_string(text->c_str())) {
         Result<ObjMap> ro = parse_objects(sub.document_element());
         if (ro) objs = std::move(ro.value());
-        // else 坏坐标/坏结构 → 该文件按空对象表处理
+        // else bad coordinates/structure -> that file is treated as an empty object table
       }
     }
     return cache.emplace(key, std::move(objs)).first->second;
   };
 
-  // 顶点累计器：lo/hi/zmax 逐点 min/max
+  // Vertex accumulator: per-point min/max for lo/hi/zmax
   struct Acc {
     std::optional<std::array<double, 2>> lo, hi;
     std::optional<double> zmax;
@@ -285,7 +293,7 @@ std::vector<ItemInfo> item_bboxes(const pugi::xml_node& root, const Loader& load
     }
   };
 
-  // 环/超深防护：途经 (path, oid) 集 + 深度 64 封顶，命中即剪枝该边
+  // Cycle/over-deep guard: on-path (path, oid) set + depth capped at 64; a hit prunes that edge
   std::function<void(const std::string&, const Xform&, const std::optional<std::string>&,
                      std::set<std::pair<std::string, std::string>>&, int, Acc&)>
       walk = [&](const std::string& oid2, const Xform& xf,
@@ -325,7 +333,7 @@ std::vector<ItemInfo> item_bboxes(const pugi::xml_node& root, const Loader& load
   return out;
 }
 
-// ── 聚类（无权威盘表时的退化路径）─────────────────────────────────────────
+// ── Clustering (fallback path when there is no authoritative plate table) ──────────────────────────────────────────
 
 std::pair<std::vector<std::optional<int>>, std::vector<std::array<double, 4>>> cluster_plates(
     const std::vector<std::optional<std::array<double, 5>>>& bboxes, const Bed& bed,
@@ -333,7 +341,7 @@ std::pair<std::vector<std::optional<int>>, std::vector<std::array<double, 4>>> c
   double bed_w = bed[2] - bed[0], bed_h = bed[3] - bed[1];
   std::vector<std::array<double, 4>> groups;
   std::vector<std::optional<int>> tag_of(bboxes.size());
-  // order = sorted(key: None 在前)；循环跳过 None —— 即按原序遍历有几何的项
+  // order = sorted(key: None first); loop skips None — i.e. traverse items with geometry in original order
   for (size_t i = 0; i < bboxes.size(); ++i) {
     const auto& bb = bboxes[i];
     if (!bb) continue;
@@ -359,14 +367,14 @@ std::pair<std::vector<std::optional<int>>, std::vector<std::array<double, 4>>> c
   return {std::move(tag_of), std::move(groups)};
 }
 
-// 平移量使 [u_lo,u_hi] 居中于 [b_lo,b_hi]；装不下（区间更宽）时报溢出
+// Translation that centers [u_lo,u_hi] in [b_lo,b_hi]; reports overflow when it does not fit (interval wider)
 std::pair<double, bool> axis_delta(double u_lo, double u_hi, double b_lo, double b_hi) {
   return {((b_lo + b_hi) - (u_lo + u_hi)) / 2, u_hi - u_lo > b_hi - b_lo};
 }
 
-// ── transform 字符串手术（4 个正则的手写等价）────────────────────────────
+// ── Transform string surgery (hand-written equivalent of the 4 regexes) ─────────────────────────────
 
-// r"<build\b.*?</build>"（DOTALL、非贪婪）：首个 <build 词边界起点 + 其后首个 </build>
+// r"<build\b.*?</build>" (DOTALL, non-greedy): first <build word-boundary start + the first </build> after it
 std::optional<std::pair<size_t, size_t>> find_build_region(const std::string& xml) {
   size_t pos = 0;
   while (true) {
@@ -375,7 +383,7 @@ std::optional<std::pair<size_t, size_t>> find_build_region(const std::string& xm
     size_t after = p + 6;
     bool word = after < xml.size() && is_word_char(xml[after]);
     if (!word) {
-      // 首个起点之后没有 </build> ⇒ 其后任何起点也不会有 ⇒ 整体不匹配
+      // No </build> after the first start => no later start will have one either => no overall match
       size_t close = xml.find("</build>", after);
       if (close == std::string::npos) return std::nullopt;
       return std::make_pair(p, close + 8);
@@ -390,7 +398,7 @@ std::optional<Bed> parse_printable_bbox(const Json& cfg) {
   auto it = cfg.find("printable_area");
   if (it == cfg.end() || !it->is_array() || it->empty()) return std::nullopt;
   std::vector<std::array<double, 2>> pts;
-  // ^\s*(-?\d+(?:\.\d+)?)x(-?\d+(?:\.\d+)?)\s*$（\s 空白集 + 全串匹配）
+  // ^\s*(-?\d+(?:\.\d+)?)x(-?\d+(?:\.\d+)?)\s*$ (\s whitespace set + full-string match)
   auto num = [](const std::string& s, size_t& i, double& out) {
     size_t j = i;
     if (j < s.size() && s[j] == '-') ++j;
@@ -438,7 +446,7 @@ std::optional<double> parse_printable_height(const Json& cfg) {
   if (v.is_number()) return v.get<double>();
   if (v.is_boolean()) return v.get<bool>() ? 1.0 : 0.0;
   if (v.is_string()) {
-    // float(str) 允许两端空白
+    // float(str) allows whitespace at both ends
     std::string s = v.get_ref<const std::string&>();
     size_t b = 0, e = s.size();
     while (b < e && is_py_ws(s[b])) ++b;
@@ -456,10 +464,10 @@ Result<std::optional<Memberships>> plate_memberships(const std::optional<std::st
   if (root.empty()) return std::optional<Memberships>{};
 
   Memberships out;
-  std::optional<Fail> err;  // 前序遍历无短路：记首错，结束统一失败
+  std::optional<Fail> err;  // Pre-order traversal without short-circuit: record the first error, fail once at the end
   iter_exact(root, "plate", [&](const pugi::xml_node& plate) {
     std::optional<std::string> pid;
-    // plate.iter("metadata") 扫全部后代，最后一个 plater_id 生效
+    // plate.iter("metadata") scans all descendants; the last plater_id wins
     iter_exact(plate, "metadata", [&](const pugi::xml_node& m) {
       if (attr_str(m, "key") == std::optional<std::string>("plater_id"))
         pid = attr_str(m, "value");
@@ -475,7 +483,7 @@ Result<std::optional<Memberships>> plate_memberships(const std::optional<std::st
         else if (k == std::optional<std::string>("instance_id")) inst = attr_str(m, "value");
       });
       if (!oid || !inst) return;
-      // int(str)：容忍空白与符号；坏值 → Parse 失败
+      // int(str): tolerates whitespace and sign; bad value -> Parse failure
       std::string s = *inst;
       size_t b = 0, e = s.size();
       while (b < e && is_py_ws(s[b])) ++b;
@@ -483,13 +491,13 @@ Result<std::optional<Memberships>> plate_memberships(const std::optional<std::st
       std::string core = s.substr(b, e - b);
       if (!core.empty() && core[0] == '+') core = core.substr(1);
       if (core.empty() || !all_ascii_digits(core)) {
-        if (!err) err = fail(ErrKind::Parse, "instance_id 非整数: " + s);
+        if (!err) err = fail(ErrKind::Parse, "instance_id not an integer: " + s);
         return;
       }
       long long iv = 0;
       for (char c : core) {
         iv = iv * 10 + (c - '0');
-        if (iv > std::numeric_limits<int>::max()) iv = std::numeric_limits<int>::max();  // 钳位防溢出
+        if (iv > std::numeric_limits<int>::max()) iv = std::numeric_limits<int>::max();  // clamp to prevent overflow
       }
       out.members[{*oid, static_cast<int>(iv)}] = *pid;
     });
@@ -510,19 +518,21 @@ Result<std::pair<std::string, Json>> relocate_plates(const std::string& model_xm
   info["overflow"] = false;
   info["outside"] = 0;
 
-  // 根文件解析先行：XML 非法/无根 → 粗信号降级（note，坐标原样）；
-  // 坏顶点 → Parse 失败传播（引用文件的同类失败在 item_bboxes 内降级为空表）
+  // Root-file parsing comes first: illegal XML / no root -> coarse-signal
+  // degradation (note, coordinates as-is); bad vertices -> Parse failure
+  // propagates (the same failure in referenced files degrades to an empty
+  // table inside item_bboxes)
   pugi::xml_document doc;
   pugi::xml_node root;
   if (!doc.load_string(model_xml.c_str()) || (root = doc.document_element()).empty()) {
-    info["note"] = "3dmodel.model 解析失败，坐标保持原样";
+    info["note"] = "failed to parse 3dmodel.model, coordinates kept as-is";
     return std::make_pair(model_xml, std::move(info));
   }
   Result<ObjMap> root_objs = parse_objects(root);
   if (!root_objs) return fail(root_objs.error());
   std::vector<ItemInfo> items = item_bboxes(root, loader, std::move(root_objs.value()));
   if (items.empty()) {
-    info["note"] = "无 build item，坐标保持原样";
+    info["note"] = "no build item, coordinates kept as-is";
     return std::make_pair(model_xml, std::move(info));
   }
   std::vector<std::optional<std::array<double, 5>>> bboxes;
@@ -542,8 +552,9 @@ Result<std::pair<std::string, Json>> relocate_plates(const std::string& model_xm
 
   std::optional<Memberships> mem = memberships;
   if (mem && !mem->plate_ids.empty()) {
-    // 一致性校验：build 内同 objectid 的 item 出现次序 = instance_id；
-    // 校验失败整体退化为几何聚类，宁可粗也不静默错配盘归属
+    // Consistency check: appearance order of items with the same objectid in
+    // build = instance_id; on failure the whole thing degrades to geometry
+    // clustering — prefer coarse over silently mismatched plate membership
     std::map<std::string, int> counts;
     for (const auto& it : items) counts[it.oid] += 1;
     bool valid = true;
@@ -564,7 +575,7 @@ Result<std::pair<std::string, Json>> relocate_plates(const std::string& model_xm
   std::vector<std::array<double, 4>> groups;
   std::vector<int> order;
   std::optional<std::vector<std::string>> plate_ids;
-  std::vector<int> col, row;  // 聚类路径的源网格序（src_plate 推算用）
+  std::vector<int> col, row;  // Source grid order on the clustering path (for deriving src_plate)
 
   if (mem && !mem->plate_ids.empty()) {
     std::set<std::string> uniq(mem->plate_ids.begin(), mem->plate_ids.end());
@@ -586,7 +597,9 @@ Result<std::pair<std::string, Json>> relocate_plates(const std::string& model_xm
                                ? std::optional<int>(idx_of[m->second])
                                : std::nullopt);
     }
-    // 只有完全位于源盘区域内的对象才随盘迁移；跨盘边界的与盘外未归属的一律进盘外汇总
+    // Only objects fully inside their source-plate region migrate with the
+    // plate; those crossing plate boundaries and unassigned off-plate ones all
+    // go into the off-plate summary
     info["boundary"] = 0;
     if (src_bed) {
       size_t n = ids.size();
@@ -632,7 +645,7 @@ Result<std::pair<std::string, Json>> relocate_plates(const std::string& model_xm
     item_group = std::move(tag_of);
     groups = std::move(cgroups);
 
-    // 源相对位置 → 网格序：行优先（y 升序为行 0，同行 x 升序）
+    // Source relative positions -> grid order: row-major (ascending y is row 0; within a row, ascending x)
     std::vector<std::array<double, 2>> anchors;
     for (const auto& g : groups) anchors.push_back({(g[0] + g[2]) / 2, (g[1] + g[3]) / 2});
     if (src_bed) {
@@ -645,7 +658,7 @@ Result<std::pair<std::string, Json>> relocate_plates(const std::string& model_xm
       }
       for (const auto& a : anchors) {
         col.push_back(static_cast<int>(py_round_int((a[0] - min_x) / pitch[0])));
-        row.push_back(static_cast<int>(py_round_int((max_y - a[1]) / pitch[1])));  // 源盘行沿 -Y 向下
+        row.push_back(static_cast<int>(py_round_int((max_y - a[1]) / pitch[1])));  // source plate rows go down along -Y
       }
     } else {
       col.assign(groups.size(), 0);
@@ -668,7 +681,7 @@ Result<std::pair<std::string, Json>> relocate_plates(const std::string& model_xm
     int gi = order[seq];
     const auto& u = groups[gi];
     long long tc = static_cast<long long>(seq) % cols, tr = static_cast<long long>(seq) / cols;
-    // Orca 虚拟盘网格：行沿 -Y 方向排（origin.y = -row * d * 1.2，PartPlate.cpp:3319）
+    // Orca virtual plate grid: rows run along -Y (origin.y = -row * d * 1.2, PartPlate.cpp:3319)
     std::array<double, 4> plate{dst_bed[0] + tc * pitch_d[0], dst_bed[1] - tr * pitch_d[1],
                                 dst_bed[0] + tc * pitch_d[0] + dst_w,
                                 dst_bed[1] - tr * pitch_d[1] + dst_h};
@@ -685,7 +698,9 @@ Result<std::pair<std::string, Json>> relocate_plates(const std::string& model_xm
       bbox = Json::array({fmt::round3(u[0]), fmt::round3(u[1]), fmt::round3(u[2]), fmt::round3(u[3])});
     }
     deltas[gi] = {dx, dy};
-    // 源盘序（供擦料塔等按盘数组迁移）：权威路径直接取盘号；聚类路径靠源网格推算
+    // Source plate ordinal (for wipe-tower-style per-plate array migration):
+    // the authoritative path takes the plate id directly; the clustering path
+    // derives it from the source grid
     long long src_plate;
     if (plate_ids) {
       const std::string& pid = (*plate_ids)[gi];
@@ -709,7 +724,8 @@ Result<std::pair<std::string, Json>> relocate_plates(const std::string& model_xm
     if (ox || oy) info["overflow"] = true;
   }
 
-  // 盘外对象汇总重排：统一排到最后一盘正下方区域，按出现顺序流式布局
+  // Off-plate objects relayout in summary: all placed in the area directly
+  // below the last plate, flow layout by order of appearance
   std::map<int, std::pair<double, double>> outside_deltas;
   if (info["outside"].get<int>() > 0) {
     long long rows = (static_cast<long long>(k) - 1) / cols;
@@ -723,7 +739,7 @@ Result<std::pair<std::string, Json>> relocate_plates(const std::string& model_xm
       const auto& bb = *bboxes[i];
       double w = bb[2] - bb[0];
       if (cursor > lx && cursor + w > right) {
-        top = area[1] - kOutsideTol;  // 新排上沿 = 上一排 AABB 下沿 - 10
+        top = area[1] - kOutsideTol;  // new row top = previous row's AABB bottom - 10
         cursor = lx;
       }
       outside_deltas[static_cast<int>(i)] = {cursor - bb[0], top - bb[3]};
@@ -735,8 +751,9 @@ Result<std::pair<std::string, Json>> relocate_plates(const std::string& model_xm
                                         fmt::round3(area[2]), fmt::round3(area[3])});
   }
 
-  // transform 手术：只改 <build> 区间内的 item（组件/assemble 的 transform 不动）
-  // item 增量：item_group 命中（盘内）或盘外重排表；nullopt = 不动
+  // Transform surgery: only items inside the <build> region are modified
+  // (component/assemble transforms untouched). Per-item delta: item_group hit
+  // (on-plate) or the off-plate relayout table; nullopt = untouched
   auto delta_of = [&](size_t idx) -> std::optional<std::pair<double, double>> {
     if (idx < item_group.size() && item_group[idx]) {
       const auto& d = deltas[*item_group[idx]];
@@ -750,7 +767,7 @@ Result<std::pair<std::string, Json>> relocate_plates(const std::string& model_xm
     auto d = delta_of(idx);
     if (!d) return tag;
     double dx = d->first, dy = d->second;
-    // r'transform="([^"]*)"' 的首个匹配
+    // First match of r'transform="([^"]*)"'
     size_t t = tag.find("transform=\"");
     size_t v1 = std::string::npos;
     if (t != std::string::npos) v1 = tag.find('"', t + 11);
@@ -768,10 +785,11 @@ Result<std::pair<std::string, Json>> relocate_plates(const std::string& model_xm
         if (i) joined += ' ';
         joined += f[i];
       }
-      size_t r = tag.find(val);  // 值串首次出现（str.replace count=1 语义）
+      size_t r = tag.find(val);  // First occurrence of the value string (str.replace count=1 semantics)
       return tag.substr(0, r) + joined + tag.substr(r + val.size());
     }
-    // 无 transform 属性的 item（隐式单位阵）也要平移：补写 transform
+    // Items without a transform attribute (implicit identity) must also be
+    // translated: write the transform in
     std::string attr =
         "transform=\"1 0 0 0 1 0 0 0 1 " + fmt::g(dx) + " " + fmt::g(dy) + " 0\"";
     if (tag.size() >= 2 && tag.compare(tag.size() - 2, 2, "/>") == 0)
@@ -783,9 +801,12 @@ Result<std::pair<std::string, Json>> relocate_plates(const std::string& model_xm
   auto region = find_build_region(model_xml);
   if (region) {
     auto [rs, re] = *region;
-    // 对齐哨兵：文本 "<item\b" 命中数须与 pugixml 元素数一致才走文本手术
-    // （字节保真）——注释/CDATA 内的 "<item" 字面量会错位索引静默改错坐标；
-    // 不一致时回退 DOM 重序列化 build 子树（丢 build 内排版空白，索引同源）
+    // Alignment sentinel: the text "<item\b" hit count must equal the pugixml
+    // element count before taking the text-surgery path (byte fidelity) —
+    // "<item" literals inside comments/CDATA would misalign indices and
+    // silently corrupt coordinates; on mismatch, fall back to DOM
+    // re-serialization of the build subtree (loses layout whitespace inside
+    // build, indices share the same source)
     pugi::xml_node first_build;
     iter_local(root, "build",
                [&](const pugi::xml_node& b) { if (!first_build) first_build = b; });
@@ -801,9 +822,10 @@ Result<std::pair<std::string, Json>> relocate_plates(const std::string& model_xm
       }
     }
     if (!first_build) {
-      // DOM 无 build 元素（文本区域命中的是注释幻影）：坐标保持原样
+      // No build element in the DOM (the text region hit a comment phantom): coordinates kept as-is
     } else if (text_items != dom_items) {
-      // DOM 回退：增量直接写属性（无 transform 则补写），子树序列化拼回区间
+      // DOM fallback: deltas written directly into attributes (transform
+      // added if absent), serialized subtree spliced back into the region
       size_t idx = 0;
       iter_local(first_build, "item", [&](const pugi::xml_node& item) {
         size_t i = idx++;
@@ -846,7 +868,7 @@ Result<std::pair<std::string, Json>> relocate_plates(const std::string& model_xm
       }
       bool matched = false;
       if (p + 5 <= re && model_xml.compare(p, 5, "<item") == 0) {
-        // <item\b：\b 要求其后非词字符（或串尾）
+        // <item\b: \b requires a non-word character (or end of string) after it
         char after = (p + 5 < re) ? model_xml[p + 5] : '\0';
         if (after == '\0' || !is_word_char(after)) {
           size_t e = p + 5;
@@ -872,13 +894,14 @@ Result<std::pair<std::string, Json>> relocate_plates(const std::string& model_xm
     const auto& d = p["delta"];
     if (!(d[0].get<double>() == 0.0 && d[1].get<double>() == 0.0)) ++moved;
   }
-  std::string note = std::to_string(info["plates"].size()) + " 个盘组、" +
-                     std::to_string(bboxes.size()) + " 个实例，" + std::to_string(moved) +
-                     " 个盘平移钳入 U1 床";
+  std::string note = std::to_string(info["plates"].size()) + " plate groups, " +
+                     std::to_string(bboxes.size()) + " instances, " + std::to_string(moved) +
+                     " plates translated/clamped into the U1 bed";
   if (!outside_deltas.empty())
-    note += "；" + std::to_string(outside_deltas.size()) + " 个盘外实例已集中排到最后一盘下方";
+    note += "; " + std::to_string(outside_deltas.size()) +
+            " off-plate instances consolidated below the last plate";
   if (info["overflow"].get<bool>())
-    note += "；部分模型仍超出热床范围，请手动调整或缩放";
+    note += "; some models still exceed the bed range, please adjust or scale manually";
   info["note"] = note;
   return std::make_pair(std::move(new_xml), std::move(info));
 }

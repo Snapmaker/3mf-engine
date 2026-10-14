@@ -1,4 +1,4 @@
-// 资产根与懒装载缓存（internal）。
+// Asset root and lazy-loading cache (internal).
 #pragma once
 
 #include <cstdint>
@@ -6,20 +6,24 @@
 
 namespace u1c::assets {
 
-// 记录仓库根（含 rules/ presets/ template/）与预设快照目录。幂等；不做
-// 任何 IO；须先于首次预设装载（preset_reader 静态缓存一次构建）。
+// Records the repo root (containing rules/ presets/ template/) and the preset
+// snapshot directory. Idempotent; performs no IO; must run before the first
+// preset loading (preset_reader builds its static cache once).
 void init(const std::string& asset_root, const std::string& presets_dir);
 
-// 取资产根；未初始化抛 Error(Init)
+// Returns the asset root; throws Error(Init) if not initialized
 const std::string& root();
 
-// 取预设快照目录（machine/filament/process 的父目录）；init 未给 →
-// <root>/presets/snapmaker。给了须为绝对路径（相对 → 首次装载抛
-// Error(InvalidArgument)）；未初始化抛 Error(Init)
+// Returns the preset snapshot directory (parent of machine/filament/process);
+// when not given to init → <root>/presets/snapmaker. When given it must be
+// absolute (relative → throws Error(InvalidArgument) on first loading);
+// throws Error(Init) if not initialized
 std::string presets_dir();
 
-// 快照世代号：init 重指（root/presets_dir 任一变化）时 +1——preset_reader
-// 各静态表据此检测失效并重建（否则换根后静默沿用旧快照）
+// Snapshot generation number: +1 whenever init re-points (either root or
+// presets_dir changes) — preset_reader's static tables use it to detect
+// staleness and rebuild (otherwise they silently keep the old snapshot after
+// a root change)
 std::uint64_t generation();
 
 }  // namespace u1c::assets

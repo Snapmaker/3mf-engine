@@ -1,4 +1,4 @@
-// Python 格式化语义（internal）—— 字节级稳定是输出契约的一部分。
+// Python formatting semantics (internal) — byte-level stability is part of the output contract.
 #pragma once
 
 #include <string>
@@ -7,31 +7,33 @@
 
 namespace u1c::fmt {
 
-// f"{x:g}" 语义：与 printf %g 同规则，唯指数域前导零被去掉
-// （MSVC "1e-005" → "1e-05"）。inf/nan 同 C（"inf"/"nan"）。
+// f"{x:g}" semantics: same rules as printf %g, except leading zeros in the
+// exponent field are stripped (MSVC "1e-005" → "1e-05"). inf/nan as in C
+// ("inf"/"nan").
 std::string g(double v);
 
-// json.dumps(obj, indent=2, ensure_ascii=False) 语义（无尾随换行）
+// json.dumps(obj, indent=2, ensure_ascii=False) semantics (no trailing newline)
 std::string json_dump_py(const u1c::Json& j);
 
-// str(v)（标量）：bool→True/False，float→最短 repr，null→"None"
+// str(v) (scalars): bool→True/False, float→shortest repr, null→"None"
 std::string py_str(const u1c::Json& v);
 
-// repr(v)（f"{x!r}" / note 文案用）：字符串带引号（' 优先），
-// 容器内元素同样走 repr。当前数据域（标量 + 浅容器）与 CPython 输出一致。
+// repr(v) (for f"{x!r}" / note messages): strings quoted (' preferred),
+// elements inside containers also go through repr. The current data domain
+// (scalars + shallow containers) matches CPython output.
 std::string py_repr(const u1c::Json& v);
 
-// repr(已经 str() 化的字符串)——f"{raw!r}" 中 raw 是 str 变量，
-// 无论原值是什么类型 repr 后一律带引号
+// repr(of an already str()-converted string) — in f"{raw!r}" raw is a str
+// variable; whatever the original type was, repr always adds quotes
 std::string py_repr_string(const std::string& s);
 
-// dict.get(key) 派生：命中返回值指针，缺失返回 nullptr
+// dict.get(key) derivative: returns a pointer to the value on hit, nullptr when missing
 const u1c::Json* jget(const u1c::Json& obj, std::string_view key);
 
-// JSON 文本解析（容 utf-8-sig BOM）；坏文本返回 false 不抛
+// JSON text parsing (tolerates a utf-8-sig BOM); returns false on bad text, no throw
 bool parse_json_text(std::string_view text, u1c::Json& out);
 
-// round(x, 3) 语义（FE_TONEAREST ≈ banker's，二进制浮点几乎不落半值）
+// round(x, 3) semantics (FE_TONEAREST ≈ banker's; binary floats almost never land on exact halves)
 double round3(double x);
 
 }  // namespace u1c::fmt
