@@ -1,0 +1,5 @@
+bin/
+build*/
+work/
+__pycache__/
+presets/

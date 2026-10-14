@@ -1,0 +1,173 @@
+#include "components/preset_reader/rules.h"
+
+#include <yaml-cpp/yaml.h>
+
+#include "base/assets.h"
+#include "u1c/error.hpp"
+#include "util/fsio.h"
+#include "util/text.h"
+
+namespace u1c {
+
+namespace {
+
+// 类型名规范化：小写、空格/下划线归连字符（PLA Silk / PLA_Silk / PLA-Silk 同键）
+std::string canon_type(const std::string& s) {
+  std::string out = text::py_lower_ascii(text::py_strip(s));
+  for (char& c : out)
+    if (c == ' ' || c == '_') c = '-';
+  return out;
+}
+
+// YAML → Json（标量一律转字符串：本表中数值只有 cluster.max_delta_e，单独解析）
+Json json_from_yaml(const YAML::Node& node) {
+  switch (node.Type()) {
+    case YAML::NodeType::Map: {
+      Json obj = Json::object();
+      for (const auto& kv : node) obj[kv.first.as<std::string>()] = json_from_yaml(kv.second);
+      return obj;
+    }
+    case YAML::NodeType::Sequence: {
+      Json arr = Json::array();
+      for (const auto& item : node) arr.push_back(json_from_yaml(item));
+      return arr;
+    }
+    case YAML::NodeType::Null:
+      return nullptr;
+    default:
+      return node.as<std::string>();
+  }
+}
+
+}  // namespace
+
+const FieldRule* Rules::find(const std::string& name) const {
+  for (const auto& r : craft_fields)
+    if (r.name == name) return &r;
+  return nullptr;
+}
+
+std::string Rules::map_type(const std::string& source_type) const {
+  std::string canon = canon_type(source_type);
+  for (auto it = type_map.begin(); it != type_map.end(); ++it) {  // 规范化精确
+    if (it.key() != "default" && canon_type(it.key()) == canon)
+      return it.value().get_ref<const std::string&>();
+  }
+  for (auto it = type_map.begin(); it != type_map.end(); ++it) {  // 规范化前缀（文档序）
+    if (it.key() == "default") continue;
+    if (canon.rfind(canon_type(it.key()), 0) == 0) return it.value().get_ref<const std::string&>();
+  }
+  if (type_map.contains("default")) return type_map["default"].get_ref<const std::string&>();
+  return "PLA";
+}
+
+std::string Rules::category_of(const std::string& subtype) const {
+  auto it = subtype_categories.find(subtype);
+  return it != subtype_categories.end() ? it->get_ref<const std::string&>() : std::string("PLA");
+}
+
+bool Rules::is_major(const std::string& type) const {
+  std::string c = canon_type(type);
+  for (auto it = subtype_categories.begin(); it != subtype_categories.end(); ++it)
+    if (canon_type(it.value().get_ref<const std::string&>()) == c) return true;
+  return false;
+}
+
+std::string Rules::refine_type(const std::string& subtype, const std::string& preset_name) const {
+  if (!is_major(subtype) || preset_name.empty()) return subtype;
+  std::string hay = canon_type(preset_name);
+  std::string best_key;  // 最长命中的细分键（大类键/default 不参与）
+  for (auto it = type_map.begin(); it != type_map.end(); ++it) {
+    const std::string& key = it.key();
+    if (key == "default" || is_major(key)) continue;
+    std::string ck = canon_type(key);
+    if (hay.find(ck) != std::string::npos && ck.size() > best_key.size()) best_key = ck;
+  }
+  return best_key.empty() ? subtype : map_type(best_key);
+}
+
+Result<Rules> load_rules(const std::string& path) {
+  std::string p = path.empty() ? assets::root() + "/rules/u1_craft_migration.yaml" : path;
+  std::string text;
+  if (!fsio::read_file(p, text)) {
+    return fail(ErrKind::Io, "unable to read rules file: " + text::py_path_str(p));
+  }
+  YAML::Node raw;
+  try {
+    raw = YAML::Load(text);
+  } catch (const YAML::Exception&) {
+    return fail(ErrKind::Parse, "rules file is not valid YAML: " + text::py_path_str(p));
+  }
+  if (!raw || raw.IsNull()) raw = YAML::Node(YAML::NodeType::Map);
+
+  Rules rules;
+  try {
+    YAML::Node craft = raw["craft_fields"];
+    if (craft && craft.IsMap()) {
+      for (const auto& kv : craft) {
+        YAML::Node spec = kv.second;
+        FieldRule r;
+        r.name = kv.first.as<std::string>();
+        r.action = spec["action"] ? spec["action"].as<std::string>("copy") : "copy";
+        r.group = spec["group"] ? spec["group"].as<std::string>("其他") : "其他";
+        YAML::Node m = spec["map"];
+        if (m && m.IsMap())
+          for (const auto& e : m) r.map[e.first.as<std::string>()] = e.second.as<std::string>();
+        YAML::Node fb = spec["fallback"];
+        if (fb && !fb.IsNull()) {
+          r.has_fallback = true;
+          r.fallback = fb.as<std::string>();
+        }
+        YAML::Node vals = spec["values"];
+        if (vals && vals.IsSequence())
+          for (const auto& v : vals) r.enum_values.push_back(v.as<std::string>());
+        rules.craft_fields.push_back(std::move(r));
+      }
+    }
+    YAML::Node aliases = raw["aliases"];
+    if (aliases && aliases.IsMap())
+      for (const auto& kv : aliases) rules.aliases[kv.first.as<std::string>()] = kv.second.as<std::string>();
+    YAML::Node tm = raw["filament_type_map"];
+    if (tm && tm.IsMap())
+      for (const auto& kv : tm) rules.type_map[kv.first.as<std::string>()] = kv.second.as<std::string>();
+    else
+      rules.type_map["default"] = "PLA";
+    YAML::Node st = raw["filament_subtypes"];
+    if (st && st.IsMap())
+      for (const auto& kv : st)
+        rules.subtype_categories[kv.first.as<std::string>()] = kv.second.as<std::string>();
+    YAML::Node fd = raw["filament_dynamic"];
+    if (fd && fd.IsMap()) {
+      YAML::Node cp = fd["category_presets"];
+      if (cp && cp.IsMap())
+        for (const auto& kv : cp) rules.category_presets[kv.first.as<std::string>()] = kv.second.as<std::string>();
+      YAML::Node sp = fd["subtype_presets"];
+      if (sp && sp.IsMap())
+        for (const auto& kv : sp) rules.subtype_presets[kv.first.as<std::string>()] = kv.second.as<std::string>();
+      YAML::Node cfs = fd["copy_from_source"];
+      if (cfs && cfs.IsSequence() && cfs.size() > 0) {
+        rules.copy_from_source.clear();
+        for (const auto& v : cfs) rules.copy_from_source.push_back(v.as<std::string>());
+      }
+    }
+    YAML::Node fc = raw["filament_count"];
+    if (fc && fc.IsMap()) {
+      YAML::Node t = fc["target"];
+      if (t && !t.IsNull()) rules.count_target = t.as<std::string>();
+      YAML::Node o = fc["overflow"];
+      if (o && !o.IsNull()) rules.overflow = o.as<std::string>();
+      YAML::Node cl = fc["cluster"];
+      if (cl && cl.IsMap()) {
+        YAML::Node mde = cl["max_delta_e"];
+        if (mde && !mde.IsNull()) rules.cluster_max_delta_e = mde.as<double>(40.0);
+      }
+    }
+  } catch (const YAML::Exception&) {
+    // .as<T>() 转换失败（表内标量/结构类型不符）——与 YAML::Load 同文案收口，
+    // 此前该路径异常逃逸、从无对外文案（潜伏缺陷修复）
+    return fail(ErrKind::Parse, "rules file is not valid YAML: " + text::py_path_str(p));
+  }
+  return rules;
+}
+
+}  // namespace u1c

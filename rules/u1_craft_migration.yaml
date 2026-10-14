@@ -1,0 +1,310 @@
+# u1-craft-migration.yaml · 工艺参数迁移规则表（白名单）
+# 方案：以 Snapmaker U1 官方模板为底，把 Bambu 3mf 的打印工艺参数迁移进来。
+# 「动态设定属性」= 编辑这张表。
+#
+# 白名单语义（2026-09-01 定稿 119 键，同日移除 4 个 Bambu 未暴露的 jerk 键
+# → 现 115 键 = 35 核心 + 80 核心档扩充）：
+# 表里有的键才迁移，没在表里的键一律用 U1 系统预设值。新 Bambu 键人工
+# 补表——线索是转换报告⑨「白名单外」键列表。Bambu/Orca 分叉改名的键
+# 登记在顶层 aliases 小节（仅当源没有直接键时生效）。键域自动匹配逻辑
+# （预设并集/前缀推断）已从运行时移除：这张表即全部事实。
+#   - 速度/加速度不裁剪，源值原样迁移（用户决策）
+#   - 枚举键带 values（合法值手工清单，对照 Snapmaker Orca PrintConfig；
+#     非法值回退基线并报告）；线宽键 fix_zero（Bambu 用 0 表「按喷嘴推导」）
+
+meta:
+  name: "u1-convertor demo rules"
+  version: "0.3.0"
+
+# ── 键名别名：Bambu/Orca 分叉改名的登记处 ──
+# 例：新版 Bambu Studio 把 infill_anchor 改名 sparse_infill_anchor 导出，
+# U1 侧仍用旧名。仅当源没有直接键时别名才生效。
+aliases:
+  sparse_infill_anchor: infill_anchor
+
+# ── 工艺白名单（标量字段；耗材数组字段走 filament_dynamic，不在此列）──
+craft_fields:
+  # ── 层高与壳 ──
+  layer_height:                { action: copy, group: 层高与壳 }
+  initial_layer_print_height:  { action: copy, group: 层高与壳 }
+  wall_loops:                  { action: copy, group: 层高与壳 }
+  top_shell_layers:            { action: copy, group: 层高与壳 }
+  bottom_shell_layers:         { action: copy, group: 层高与壳 }
+  top_shell_thickness:         { action: copy, group: 层高与壳 }
+  bottom_shell_thickness:      { action: copy, group: 层高与壳 }
+  detect_overhang_wall:        { action: copy, group: 层高与壳 }
+  detect_thin_wall:            { action: copy, group: 层高与壳 }
+  interface_shells:            { action: copy, group: 层高与壳 }
+  only_one_wall_first_layer:   { action: copy, group: 层高与壳 }
+  only_one_wall_top:           { action: copy, group: 层高与壳 }
+  alternate_extra_wall:        { action: copy, group: 层高与壳 }
+  reduce_crossing_wall:        { action: copy, group: 层高与壳 }
+  ensure_vertical_shell_thickness:
+                               { action: remap_enum, group: 层高与壳,
+                                 map: { disabled: none, enabled: ensure_all, partial: ensure_all, ensure_all: ensure_all, none: none } }
+  spiral_mode:                 { action: copy, group: 层高与壳 }
+  wall_generator:              { action: enum_guard, group: 层高与壳,
+                                 values: [classic, arachne] }
+  wall_sequence:               { action: enum_guard, group: 层高与壳,
+                                 values: ["inner wall/outer wall", "outer wall/inner wall", "inner-outer-inner wall"] }
+  wall_distribution_count:     { action: copy, group: 层高与壳 }
+  wall_transition_length:      { action: copy, group: 层高与壳 }
+  # ── 填充（U1 侧键名 infill_anchor；新版 Bambu Studio 导出改名
+  #    sparse_infill_anchor，由 aliases 处理，勿在此用新名）──
+  sparse_infill_density:       { action: copy, group: 填充 }
+  sparse_infill_pattern:       { action: copy, group: 填充 }
+  infill_anchor:               { action: copy, group: 填充 }
+  infill_anchor_max:           { action: copy, group: 填充 }
+  internal_solid_infill_pattern:
+                               { action: enum_guard, group: 填充,
+                                 values: [rectilinear, monotonic, monotonicline, alignedrectilinear, concentric, zig-zag] }
+  infill_direction:            { action: copy, group: 填充 }
+  infill_combination:          { action: copy, group: 填充 }
+  minimum_sparse_infill_area:  { action: copy, group: 填充 }
+  detect_narrow_internal_solid_infill:
+                               { action: copy, group: 填充 }
+  # ── 速度（2026-09 用户决策：不做上限裁剪，源值原样迁移）──
+  outer_wall_speed:            { action: copy, group: 速度 }
+  inner_wall_speed:            { action: copy, group: 速度 }
+  sparse_infill_speed:         { action: copy, group: 速度 }
+  top_surface_speed:           { action: copy, group: 速度 }
+  initial_layer_speed:         { action: copy, group: 速度 }
+  travel_speed:                { action: copy, group: 速度 }
+  bridge_speed:                { action: copy, group: 速度 }
+  small_perimeter_speed:       { action: copy, group: 速度 }
+  internal_solid_infill_speed: { action: copy, group: 速度 }
+  initial_layer_infill_speed:  { action: copy, group: 速度 }
+  gap_infill_speed:            { action: copy, group: 速度 }
+  ironing_speed:               { action: copy, group: 速度 }
+  support_speed:               { action: copy, group: 速度 }
+  support_interface_speed:     { action: copy, group: 速度 }
+  wipe_speed:                  { action: copy, group: 速度 }
+  enable_overhang_speed:       { action: copy, group: 速度 }
+  overhang_1_4_speed:          { action: copy, group: 速度 }
+  overhang_2_4_speed:          { action: copy, group: 速度 }
+  overhang_3_4_speed:          { action: copy, group: 速度 }
+  overhang_4_4_speed:          { action: copy, group: 速度 }
+  internal_bridge_speed:       { action: copy, group: 速度 }
+  skirt_speed:                 { action: copy, group: 速度 }
+  # ── 加速度 ──
+  default_acceleration:        { action: copy, group: 加速度 }
+  outer_wall_acceleration:     { action: copy, group: 加速度 }
+  inner_wall_acceleration:     { action: copy, group: 加速度 }
+  travel_acceleration:         { action: copy, group: 加速度 }
+  initial_layer_acceleration:  { action: copy, group: 加速度 }
+  sparse_infill_acceleration:  { action: copy, group: 加速度 }
+  top_surface_acceleration:    { action: copy, group: 加速度 }
+  bridge_acceleration:         { action: copy, group: 加速度 }
+  internal_solid_infill_acceleration:
+                               { action: copy, group: 加速度 }
+  # ── 走线宽度（Bambu 用 0 表「按喷嘴推导」——哨兵值必须修）──
+  line_width:                  { action: fix_zero, group: 走线宽度, fallback: template }
+  sparse_infill_line_width:    { action: fix_zero, group: 走线宽度, fallback: template }
+  inner_wall_line_width:       { action: fix_zero, group: 走线宽度, fallback: template }
+  top_surface_line_width:      { action: fix_zero, group: 走线宽度, fallback: template }
+  initial_layer_line_width:    { action: fix_zero, group: 走线宽度, fallback: template }
+  internal_solid_infill_line_width:
+                               { action: fix_zero, group: 走线宽度, fallback: template }
+  outer_wall_line_width:       { action: fix_zero, group: 走线宽度, fallback: template }
+  support_line_width:          { action: fix_zero, group: 走线宽度, fallback: template }
+  # ── 支撑（tree_support_* 细项与 prime_tower_* 分叉键不进表，见报告白名单外）──
+  enable_support:              { action: copy, group: 支撑 }
+  # 目标值必须是 Snapmaker Orca 的合法枚举（PrintConfig.cpp）：
+  # support_type = normal(auto) / tree(auto) / normal(manual) / tree(manual)
+  support_type:                { action: remap_enum, group: 支撑,
+                                 map: { "tree(auto)": "tree(auto)", tree_auto: "tree(auto)", tree_organic: "tree(auto)",
+                                        hybrid(auto): "tree(auto)", "normal(auto)": "normal(auto)",
+                                        default: "normal(auto)" } }
+  # support_style = default / grid / snug / organic / tree_slim / tree_strong / tree_hybrid
+  support_style:               { action: remap_enum, group: 支撑,
+                                 map: { tree_organic: organic, default: default, slim: tree_slim } }
+  support_threshold_angle:     { action: copy, group: 支撑 }
+  support_angle:               { action: copy, group: 支撑 }
+  support_expansion:           { action: copy, group: 支撑 }
+  support_on_build_plate_only: { action: copy, group: 支撑 }
+  support_top_z_distance:      { action: copy, group: 支撑 }
+  support_bottom_z_distance:   { action: copy, group: 支撑 }
+  support_object_xy_distance:  { action: copy, group: 支撑 }
+  support_interface_top_layers:    { action: copy, group: 支撑 }
+  support_interface_bottom_layers: { action: copy, group: 支撑 }
+  support_interface_pattern:   { action: copy, group: 支撑 }
+  support_interface_spacing:   { action: copy, group: 支撑 }
+  support_base_pattern:        { action: copy, group: 支撑 }
+  support_remove_small_overhang:
+                               { action: copy, group: 支撑 }
+  # ── 表面与附件 ──
+  ironing_type:                { action: remap_enum, group: 表面与附件,
+                                 map: { "no ironing": "no ironing", top: top, all: all } }
+  brim_type:                   { action: copy, group: 表面与附件 }
+  brim_width:                  { action: copy, group: 表面与附件 }
+  brim_object_gap:             { action: copy, group: 表面与附件 }
+  raft_layers:                 { action: copy, group: 表面与附件 }
+  raft_contact_distance:       { action: copy, group: 表面与附件 }
+  raft_expansion:              { action: copy, group: 表面与附件 }
+  print_sequence:              { action: copy, group: 表面与附件 }
+  seam_position:               { action: enum_guard, group: 表面与附件,
+                                 values: [nearest, back, random, aligned] }
+  seam_gap:                    { action: copy, group: 表面与附件 }
+  skirt_type:                  { action: enum_guard, group: 表面与附件,
+                                 values: [combined, separate, perimeter] }
+  skirt_distance:              { action: copy, group: 表面与附件 }
+  skirt_height:                { action: copy, group: 表面与附件 }
+  skirt_loops:                 { action: copy, group: 表面与附件 }
+  draft_shield:                { action: enum_guard, group: 表面与附件,
+                                 values: [disabled, enabled] }
+  ironing_flow:                { action: copy, group: 表面与附件 }
+  ironing_spacing:             { action: copy, group: 表面与附件 }
+  ironing_pattern:             { action: copy, group: 表面与附件 }
+  # ── 其他（桥接 / 运动细分 / 表面花纹 / 尺寸补偿 / 切片几何）──
+  top_surface_pattern:         { action: enum_guard, group: 其他,
+                                 values: [monotonic, monotonicline, rectilinear, alignedrectilinear, concentric, zig-zag] }
+  bottom_surface_pattern:      { action: enum_guard, group: 其他,
+                                 values: [monotonic, monotonicline, rectilinear, alignedrectilinear, concentric, zig-zag] }
+  bridge_flow:                 { action: copy, group: 其他 }
+  bridge_angle:                { action: copy, group: 其他 }
+  max_bridge_length:           { action: copy, group: 其他 }
+  thick_bridges:               { action: copy, group: 其他 }
+  # jerk 四键已移除（2026-09-01）：Bambu Studio UI 不暴露 jerk，源 3mf 写死
+  # 分叉前常量（12/9/9/0，恰与 U1 基线相同）——迁移只是搬运常量，U1 预设
+  # 将来调优反被陈旧值覆盖。报告⑨归「评估不迁」类；Bambu 暴露后再补表。
+  fuzzy_skin:                  { action: enum_guard, group: 其他,
+                                 values: [none, all, external] }
+  fuzzy_skin_thickness:        { action: copy, group: 其他 }
+  fuzzy_skin_point_distance:   { action: copy, group: 其他 }
+  xy_hole_compensation:        { action: copy, group: 其他 }
+  xy_contour_compensation:     { action: copy, group: 其他 }
+  elefant_foot_compensation:   { action: copy, group: 其他 }
+  min_bead_width:              { action: copy, group: 其他 }
+
+# ── 耗材类型映射（Bambu 细分 → Snapmaker Orca 细分）──
+# 匹配先规范化（小写、空格/下划线归连字符）再精确/前缀查表；
+# 细分键在前、大类键靠后：未登记细分（如 PLA Aero）由大类键前缀兜底。
+filament_type_map:
+  "PLA-Silk": "PLA Silk"
+  "PLA-Matte": "PLA Matte"
+  "PLA-Metal": "PLA Silk"
+  "PLA-High-Speed": "PLA High Speed"
+  "PLA-Rapid": "PLA High Speed"
+  "PLA-Hyper": "PLA High Speed"
+  "PLA-Translucent": "PLA Translucent"
+  "PLA-Glow": "PLA Glow"
+  "PLA-Wood": "PLA Wood"
+  "PLA-Full-Spectrum": "PLA Full Spectrum"
+  "PLA-CF": "PLA-CF"
+  PLA+: "PLA"
+  "PETG-Translucent": "PETG Translucent"
+  "PETG-HF": "PETG HF"
+  "PETG-CF": "PETG-CF"
+  "PETG-GF": "PETG-GF"
+  "PET-CF": "PETG-CF"
+  "ABS-GF": "ABS"
+  "ASA-Aero": "ASA"
+  "TPU-95A-HF": "TPU 95A HF"
+  "TPU-95A": "TPU 95A HF"
+  "TPU-95": "TPU 95A HF"
+  "TPU-85A": "TPU 90A"
+  "TPU for AMS": "TPU 95A HF"
+  "PAHT-CF": "PA-CF"
+  "PA6-CF": "PA-CF"
+  "PA12-CF": "PA-CF"
+  "PPA-CF": "PA-CF"
+  "PPS": "PA"
+  "PPS-CF": "PA-CF"
+  "PA6": "PA"
+  "PA12": "PA"
+  "PA-CF": "PA-CF"
+  "PC-CF": "PC"
+  "Support For PLA W": "Support For PLA"
+  "Support For PLA": "Support For PLA"
+  "Support W": "Support For PLA"
+  BVOH: "BVOH"
+  PLA: "PLA"
+  PETG: "PETG"
+  ABS: "ABS"
+  ASA: "ASA"
+  TPU: "TPU"
+  PA: "PA"
+  PC: "PC"
+  PVA: "PVA"
+  default: "PLA"
+
+# ── Snapmaker Orca 细分 → 大类（输出 category / 聚色 / UI 下拉用）──
+filament_subtypes:
+  "PLA": PLA
+  "PLA Silk": PLA
+  "PLA Matte": PLA
+  "PLA High Speed": PLA
+  "PLA Translucent": PLA
+  "PLA Full Spectrum": PLA
+  "PLA Glow": PLA
+  "PLA Wood": PLA
+  "PLA-CF": PLA
+  "PETG": PETG
+  "PETG Translucent": PETG
+  "PETG HF": PETG
+  "PETG-CF": PETG
+  "PETG-GF": PETG
+  "ABS": ABS
+  "ASA": ASA
+  "TPU": TPU
+  "TPU 90A": TPU
+  "TPU 95A HF": TPU
+  "PA": PA
+  "PA-CF": PA
+  "PC": PC
+  "PVA": PVA
+  "BVOH": PVA
+  "Support For PLA": Support
+
+# ── 耗材动态模板映射（预设驱动，不做槽位配对）──
+filament_dynamic:
+  # Snapmaker Orca 大类 -> U1 系统预设名（presets/snapmaker/filament 快照，0.4 喷嘴）
+  category_presets:
+    PLA: "Snapmaker PLA Basic @U1"
+    PETG: "Snapmaker PETG Translucent @U1 0.4 nozzle"
+    ABS: "Snapmaker ABS @U1 0.4 nozzle"
+    ASA: "Snapmaker ASA @U1 0.4 nozzle"
+    TPU: "Snapmaker TPU 90A @U1"
+    PA: "Generic PA"
+    PC: "Generic PC"
+    PVA: "Snapmaker PVA @U1"
+    Support: "Snapmaker Support For PLA @U1 0.4 nozzle"
+  # Snapmaker Orca 细分 -> U1 系统预设（仅当大类仍是规则映射结果时生效；
+  # 用户在第②页改选大类后按大类默认走）
+  subtype_presets:
+    "PLA": "Snapmaker PLA Basic @U1"
+    "PLA Silk": "Snapmaker PLA Silk @U1"
+    "PLA Matte": "Snapmaker PLA Matte @U1"
+    "PLA High Speed": "Snapmaker PLA SnapSpeed @U1"
+    "PLA Translucent": "Snapmaker PLA Translucent @U1 0.4 nozzle"
+    "PLA Full Spectrum": "Snapmaker PLA Full Spectrum @U1 0.4 nozzle"
+    "PLA Glow": "Snapmaker PLA Glow @U1 0.4 nozzle"
+    "PLA Wood": "Snapmaker PLA Wood @U1 0.4 nozzle"
+    "PLA-CF": "Snapmaker PLA-CF @U1 0.4 nozzle"
+    "PETG": "Snapmaker PETG Translucent @U1 0.4 nozzle"
+    "PETG Translucent": "Snapmaker PETG Translucent @U1 0.4 nozzle"
+    "PETG HF": "Snapmaker PETG HF"
+    "PETG-CF": "Snapmaker PETG-CF @U1 0.4 nozzle"
+    "PETG-GF": "Generic PETG-GF"
+    "ABS": "Snapmaker ABS @U1 0.4 nozzle"
+    "ASA": "Snapmaker ASA @U1 0.4 nozzle"
+    "TPU": "Snapmaker TPU 90A @U1"
+    "TPU 90A": "Snapmaker TPU 90A @U1"
+    "TPU 95A HF": "Snapmaker TPU 95A HF @U1 0.4 nozzle"
+    "PA": "Generic PA"
+    "PA-CF": "Generic PA-CF"
+    "PC": "Generic PC"
+    "PVA": "Snapmaker PVA @U1"
+    "BVOH": "Generic BVOH"
+    "Support For PLA": "Snapmaker Support For PLA @U1 0.4 nozzle"
+  # 只有颜色从源带；温度/流量/回抽/冷却全部由预设生成，Bambu 调校值不迁
+  copy_from_source: [filament_colour]
+
+# ── 耗材数量对齐（源 N 槽 vs 模板 M 槽）──
+filament_count:
+  target: template            # M = 模板槽数（运行时读 filament_colour 长度）
+  underflow: trim_to_n        # N < M：输出槽数取 N，所有数组截断
+  overflow: cluster_then_ask  # N > M：先聚色合并，仍超则交 UI 交互/拒绝
+  cluster:
+    metric: cie76
+    max_delta_e: 40           # ΔE 阈值，可调

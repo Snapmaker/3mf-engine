@@ -1,0 +1,158 @@
+#include "base/threemf.h"
+
+#include <cstring>
+
+#include <miniz.h>
+
+#include "u1c/error.hpp"
+#include "util/fmt.h"
+#include "util/fsio.h"
+#include "util/text.h"
+
+namespace u1c {
+
+bool ThreemfDoc::has(const std::string& name) const {
+  for (const auto& e : entries)
+    if (e.first == name) return true;
+  return false;
+}
+
+const std::string* ThreemfDoc::get_text(const std::string& name) const {
+  for (const auto& e : entries)
+    if (e.first == name) return &e.second;
+  return nullptr;
+}
+
+void ThreemfDoc::set_text(std::string name, std::string data) {
+  for (auto& e : entries) {
+    if (e.first == name) {  // dict 语义：同名覆值，占位不动
+      e.second = std::move(data);
+      return;
+    }
+  }
+  entries.emplace_back(std::move(name), std::move(data));
+}
+
+void ThreemfDoc::set_json(std::string name, const Json& value) {
+  set_text(std::move(name), fmt::json_dump_py(value));
+}
+
+void ThreemfDoc::remove(const std::string& name) {
+  for (auto it = entries.begin(); it != entries.end(); ++it) {
+    if (it->first == name) { entries.erase(it); return; }
+  }
+}
+
+Result<Json> ThreemfDoc::get_json(const std::string& name) const {
+  const std::string* text = get_text(name);
+  if (!text) return fail(ErrKind::Threemf, "entry missing: " + name);
+  try {
+    return Json::parse(*text);
+  } catch (const Json::exception&) {
+    return fail(ErrKind::Threemf, "entry " + name + " is not valid JSON");
+  }
+}
+
+Result<ThreemfDoc> ThreemfDoc::load_raw(const std::string& path) {
+  if (!fsio::exists(path)) {
+    return fail(ErrKind::Threemf, "file not found: " + text::py_path_str(path));
+  }
+  std::string bytes;
+  if (!fsio::read_file(path, bytes)) {
+    return fail(ErrKind::Io, "unable to read file: " + text::py_path_str(path));
+  }
+  mz_zip_archive zip{};
+  ThreemfDoc doc;
+  if (!mz_zip_reader_init_mem(&zip, bytes.data(), bytes.size(), 0)) {
+    return fail(ErrKind::Threemf, "not a valid 3mf/zip: " + text::py_path_str(path));
+  }
+  mz_uint count = mz_zip_reader_get_num_files(&zip);
+  for (mz_uint i = 0; i < count; ++i) {
+    mz_zip_archive_file_stat stat{};
+    if (!mz_zip_reader_file_stat(&zip, i, &stat)) {
+      mz_zip_reader_end(&zip);
+      return fail(ErrKind::Threemf, "not a valid 3mf/zip: " + text::py_path_str(path));
+    }
+    if (stat.m_is_directory) continue;
+    size_t size = 0;
+    void* data = mz_zip_reader_extract_to_heap(&zip, i, &size, 0);
+    if (!data) {
+      mz_zip_reader_end(&zip);
+      return fail(ErrKind::Threemf, "not a valid 3mf/zip: " + text::py_path_str(path));
+    }
+    std::string name(stat.m_filename);
+    if (doc.has(name)) {  // 重名条目不静默遮蔽——往返会改文件内容且无诊断
+      mz_zip_reader_end(&zip);
+      mz_free(data);
+      return fail(ErrKind::Threemf,
+                  "duplicate zip entry: " + name + " in " + text::py_path_str(path));
+    }
+    doc.set_text(std::move(name), std::string(static_cast<const char*>(data), size));
+    mz_free(data);
+  }
+  mz_zip_reader_end(&zip);
+  return doc;
+}
+
+Result<ThreemfDoc> ThreemfDoc::load(const std::string& path) {
+  Result<ThreemfDoc> doc = load_raw(path);
+  if (!doc) return fail(doc.error());
+  if (!doc.value().has(PROJECT_SETTINGS)) {
+    return fail(ErrKind::Threemf,
+                std::string(PROJECT_SETTINGS) + " missing — not an editable project 3mf");
+  }
+  return doc;
+}
+
+// 内存打包：save 的 zip 组装前置（同条目序/同压缩级，落盘版即本产物写文件）。
+// pack 失败文案不再带 path（无路径语境；save 侧写文件失败仍带全路径）。
+Result<std::vector<uint8_t>> ThreemfDoc::pack() const {
+  mz_zip_archive zip{};
+  if (!mz_zip_writer_init_heap(&zip, 0, 0)) {
+    return fail(ErrKind::Io, "zip writer init failed");
+  }
+  bool ok = true;
+  for (const auto& [name, data] : entries) {
+    // zip-slip guard：不写出逃逸压缩包根的条目
+    if (!name.empty() && name[0] == '/') continue;
+    bool dotdot = false;
+    size_t seg = 0;
+    for (size_t i = 0; i <= name.size(); ++i) {
+      char c = i < name.size() ? name[i] : '/';
+      if (c == '/' || c == '\\') {
+        if (name.compare(seg, i - seg, "..") == 0 && i - seg == 2) { dotdot = true; break; }
+        seg = i + 1;
+      }
+    }
+    if (dotdot) continue;
+    if (!mz_zip_writer_add_mem(&zip, name.c_str(), data.data(), data.size(),
+                               static_cast<mz_uint>(MZ_DEFAULT_COMPRESSION))) {
+      ok = false;
+      break;
+    }
+  }
+  size_t out_size = 0;
+  void* out = nullptr;
+  bool finalized = ok && mz_zip_writer_finalize_heap_archive(&zip, &out, &out_size) != 0;
+  mz_zip_writer_end(&zip);
+  if (!finalized || !out) return fail(ErrKind::Io, "zip pack failed");
+  std::vector<uint8_t> bytes(out_size);
+  std::memcpy(bytes.data(), out, out_size);
+  mz_free(out);
+  return bytes;
+}
+
+Result<void> ThreemfDoc::save(const std::string& path) const {
+  // mkdir parents（忽略失败，写入时统一报错）
+  auto slash = path.find_last_of("/\\");
+  if (slash != std::string::npos && slash > 0) fsio::make_dirs(path.substr(0, slash));
+  Result<std::vector<uint8_t>> packed = pack();
+  if (!packed) return fail(packed.error());
+  bool written = fsio::write_file(
+      path, std::string_view(reinterpret_cast<const char*>(packed.value().data()),
+                             packed.value().size()));
+  if (!written) return fail(ErrKind::Io, "unable to write file: " + text::py_path_str(path));
+  return {};
+}
+
+}  // namespace u1c

@@ -1,0 +1,1378 @@
+{
+ "accel_to_decel_enable": {
+  "flow_variant": "process",
+  "type": "coBools"
+ },
+ "accel_to_decel_factor": {
+  "flow_variant": "process",
+  "type": "coPercents",
+  "unit": "%"
+ },
+ "align_infill_direction_to_model": {
+  "type": "coBool"
+ },
+ "alternate_extra_wall": {
+  "type": "coBool"
+ },
+ "bottom_shell_layers": {
+  "type": "coInt"
+ },
+ "bottom_shell_thickness": {
+  "type": "coFloat",
+  "unit": "mm"
+ },
+ "bottom_solid_infill_flow_ratio": {
+  "type": "coFloat"
+ },
+ "bottom_surface_density": {
+  "type": "coPercent"
+ },
+ "bottom_surface_pattern": {
+  "enum_values": [
+   "monotonic",
+   "monotonicline",
+   "rectilinear",
+   "alignedrectilinear",
+   "concentric",
+   "hilbertcurve",
+   "archimedeanchords",
+   "octagramspiral"
+  ],
+  "type": "coEnum"
+ },
+ "bridge_acceleration": {
+  "flow_variant": "process",
+  "type": "coFloatsOrPercents"
+ },
+ "bridge_angle": {
+  "type": "coFloat",
+  "unit": "°"
+ },
+ "bridge_density": {
+  "type": "coPercent",
+  "unit": "%"
+ },
+ "bridge_flow": {
+  "type": "coFloat"
+ },
+ "bridge_no_support": {
+  "type": "coBool"
+ },
+ "bridge_speed": {
+  "flow_variant": "process",
+  "type": "coFloats",
+  "unit": "mm/s"
+ },
+ "brim_ears_detection_length": {
+  "type": "coFloat",
+  "unit": "mm"
+ },
+ "brim_ears_max_angle": {
+  "type": "coFloat",
+  "unit": "°"
+ },
+ "brim_object_gap": {
+  "type": "coFloat",
+  "unit": "mm"
+ },
+ "brim_type": {
+  "enum_values": [
+   "auto_brim",
+   "brim_ears",
+   "painted",
+   "outer_only",
+   "inner_only",
+   "outer_and_inner",
+   "no_brim"
+  ],
+  "type": "coEnum"
+ },
+ "brim_width": {
+  "type": "coFloat",
+  "unit": "mm"
+ },
+ "calib_flowrate_topinfill_special_order": {
+  "type": "coBool"
+ },
+ "counterbore_hole_bridging": {
+  "enum_values": [
+   "none",
+   "partiallybridge",
+   "sacrificiallayer"
+  ],
+  "type": "coEnum"
+ },
+ "default_acceleration": {
+  "flow_variant": "process",
+  "type": "coFloats"
+ },
+ "default_jerk": {
+  "flow_variant": "process",
+  "type": "coFloats",
+  "unit": "mm/s"
+ },
+ "default_junction_deviation": {
+  "flow_variant": "process",
+  "type": "coFloats",
+  "unit": "mm"
+ },
+ "delta_temperature": {
+  "type": "coInt",
+  "unit": "∆°C"
+ },
+ "detect_narrow_internal_solid_infill": {
+  "type": "coBool"
+ },
+ "detect_overhang_wall": {
+  "type": "coBool"
+ },
+ "detect_thin_wall": {
+  "type": "coBool"
+ },
+ "dithering_local_z_infill": {
+  "type": "coBool"
+ },
+ "dithering_local_z_mode": {
+  "type": "coBool"
+ },
+ "dithering_local_z_whole_objects": {
+  "type": "coBool"
+ },
+ "dont_filter_internal_bridges": {
+  "enum_values": [
+   "disabled",
+   "limited",
+   "nofilter"
+  ],
+  "type": "coEnum"
+ },
+ "draft_shield": {
+  "enum_values": [
+   "disabled",
+   "enabled"
+  ],
+  "type": "coEnum"
+ },
+ "elefant_foot_compensation": {
+  "type": "coFloat",
+  "unit": "mm"
+ },
+ "elefant_foot_compensation_layers": {
+  "type": "coInt"
+ },
+ "enable_arc_fitting": {
+  "type": "coBool"
+ },
+ "enable_extra_bridge_layer": {
+  "enum_values": [
+   "disabled",
+   "external_bridge_only",
+   "internal_bridge_only",
+   "apply_to_all"
+  ],
+  "type": "coEnum"
+ },
+ "enable_overhang_speed": {
+  "flow_variant": "process",
+  "type": "coBools"
+ },
+ "enable_prime_tower": {
+  "type": "coBool"
+ },
+ "enable_support": {
+  "type": "coBool"
+ },
+ "enforce_support_layers": {
+  "type": "coInt"
+ },
+ "ensure_vertical_shell_thickness": {
+  "enum_values": [
+   "none",
+   "ensure_critical_only",
+   "ensure_moderate",
+   "ensure_all"
+  ],
+  "type": "coEnum"
+ },
+ "exclude_object": {
+  "type": "coBool"
+ },
+ "extra_perimeters_on_overhangs": {
+  "type": "coBool"
+ },
+ "extra_solid_infills": {
+  "type": "coString"
+ },
+ "extrusion_rate_smoothing_external_perimeter_only": {
+  "flow_variant": "process",
+  "type": "coBools"
+ },
+ "filament_preset": {
+  "role": "filament_preset",
+  "type": "coString"
+ },
+ "filename_format": {
+  "type": "coString"
+ },
+ "fill_multiline": {
+  "type": "coInt"
+ },
+ "filter_out_gap_fill": {
+  "type": "coFloat",
+  "unit": "mm"
+ },
+ "flush_into_infill": {
+  "type": "coBool"
+ },
+ "flush_into_objects": {
+  "type": "coBool"
+ },
+ "flush_into_support": {
+  "type": "coBool"
+ },
+ "fuzzy_skin": {
+  "enum_values": [
+   "none",
+   "external",
+   "all",
+   "allwalls"
+  ],
+  "type": "coEnum"
+ },
+ "fuzzy_skin_first_layer": {
+  "type": "coBool"
+ },
+ "fuzzy_skin_mode": {
+  "enum_values": [
+   "displacement",
+   "extrusion",
+   "combined"
+  ],
+  "type": "coEnum"
+ },
+ "fuzzy_skin_noise_type": {
+  "enum_values": [
+   "classic",
+   "perlin",
+   "billow",
+   "ridgedmulti",
+   "voronoi"
+  ],
+  "type": "coEnum"
+ },
+ "fuzzy_skin_octaves": {
+  "type": "coInt"
+ },
+ "fuzzy_skin_persistence": {
+  "type": "coFloat"
+ },
+ "fuzzy_skin_point_distance": {
+  "type": "coFloat",
+  "unit": "mm"
+ },
+ "fuzzy_skin_scale": {
+  "type": "coFloat",
+  "unit": "mm"
+ },
+ "fuzzy_skin_thickness": {
+  "type": "coFloat",
+  "unit": "mm"
+ },
+ "gap_fill_target": {
+  "enum_values": [
+   "everywhere",
+   "topbottom",
+   "nowhere"
+  ],
+  "type": "coEnum"
+ },
+ "gap_infill_speed": {
+  "flow_variant": "process",
+  "type": "coFloats",
+  "unit": "mm/s"
+ },
+ "gcode_add_line_number": {
+  "type": "coBool"
+ },
+ "gcode_comments": {
+  "type": "coBool"
+ },
+ "gcode_label_objects": {
+  "type": "coBool"
+ },
+ "hole_to_polyhole": {
+  "type": "coBool"
+ },
+ "hole_to_polyhole_threshold": {
+  "type": "coFloatOrPercent"
+ },
+ "hole_to_polyhole_twisted": {
+  "type": "coBool"
+ },
+ "independent_support_layer_height": {
+  "type": "coBool"
+ },
+ "infill_anchor": {
+  "enum_values": [
+   "0",
+   "1",
+   "2",
+   "5",
+   "10",
+   "1000"
+  ],
+  "type": "coFloatOrPercent"
+ },
+ "infill_anchor_max": {
+  "enum_values": [
+   "0",
+   "1",
+   "2",
+   "5",
+   "10",
+   "1000"
+  ],
+  "type": "coFloatOrPercent"
+ },
+ "infill_combination": {
+  "type": "coBool"
+ },
+ "infill_combination_max_layer_height": {
+  "type": "coFloatOrPercent"
+ },
+ "infill_direction": {
+  "type": "coFloat",
+  "unit": "°"
+ },
+ "infill_jerk": {
+  "flow_variant": "process",
+  "type": "coFloats",
+  "unit": "mm/s"
+ },
+ "infill_lock_depth": {
+  "type": "coFloat"
+ },
+ "infill_overhang_angle": {
+  "type": "coFloat",
+  "unit": "°"
+ },
+ "infill_shift_step": {
+  "type": "coFloat"
+ },
+ "infill_wall_overlap": {
+  "type": "coPercent",
+  "unit": "%"
+ },
+ "initial_layer_acceleration": {
+  "flow_variant": "process",
+  "type": "coFloats"
+ },
+ "initial_layer_infill_speed": {
+  "flow_variant": "process",
+  "type": "coFloats",
+  "unit": "mm/s"
+ },
+ "initial_layer_jerk": {
+  "flow_variant": "process",
+  "type": "coFloats",
+  "unit": "mm/s"
+ },
+ "initial_layer_line_width": {
+  "type": "coFloatOrPercent"
+ },
+ "initial_layer_min_bead_width": {
+  "type": "coPercent",
+  "unit": "%"
+ },
+ "initial_layer_print_height": {
+  "type": "coFloat",
+  "unit": "mm"
+ },
+ "initial_layer_speed": {
+  "flow_variant": "process",
+  "type": "coFloats",
+  "unit": "mm/s"
+ },
+ "initial_layer_travel_speed": {
+  "flow_variant": "process",
+  "type": "coFloatsOrPercents"
+ },
+ "inner_wall_acceleration": {
+  "flow_variant": "process",
+  "type": "coFloats"
+ },
+ "inner_wall_jerk": {
+  "flow_variant": "process",
+  "type": "coFloats",
+  "unit": "mm/s"
+ },
+ "inner_wall_line_width": {
+  "type": "coFloatOrPercent"
+ },
+ "inner_wall_speed": {
+  "flow_variant": "process",
+  "type": "coFloats",
+  "unit": "mm/s"
+ },
+ "interface_shells": {
+  "type": "coBool"
+ },
+ "interlocking_beam": {
+  "type": "coBool"
+ },
+ "interlocking_beam_layer_count": {
+  "type": "coInt"
+ },
+ "interlocking_beam_width": {
+  "type": "coFloat",
+  "unit": "mm"
+ },
+ "interlocking_boundary_avoidance": {
+  "type": "coInt"
+ },
+ "interlocking_depth": {
+  "type": "coInt"
+ },
+ "interlocking_orientation": {
+  "type": "coFloat",
+  "unit": "°"
+ },
+ "internal_bridge_angle": {
+  "type": "coFloat",
+  "unit": "°"
+ },
+ "internal_bridge_density": {
+  "type": "coPercent",
+  "unit": "%"
+ },
+ "internal_bridge_flow": {
+  "type": "coFloat"
+ },
+ "internal_bridge_speed": {
+  "flow_variant": "process",
+  "type": "coFloatsOrPercents"
+ },
+ "internal_solid_infill_acceleration": {
+  "flow_variant": "process",
+  "type": "coFloatsOrPercents"
+ },
+ "internal_solid_infill_line_width": {
+  "type": "coFloatOrPercent"
+ },
+ "internal_solid_infill_pattern": {
+  "enum_values": [
+   "monotonic",
+   "monotonicline",
+   "rectilinear",
+   "alignedrectilinear",
+   "concentric",
+   "hilbertcurve",
+   "archimedeanchords",
+   "octagramspiral"
+  ],
+  "type": "coEnum"
+ },
+ "internal_solid_infill_speed": {
+  "flow_variant": "process",
+  "type": "coFloats",
+  "unit": "mm/s"
+ },
+ "ironing_angle": {
+  "type": "coFloat",
+  "unit": "°"
+ },
+ "ironing_flow": {
+  "type": "coPercent",
+  "unit": "%"
+ },
+ "ironing_inset": {
+  "type": "coFloat",
+  "unit": "mm"
+ },
+ "ironing_pattern": {
+  "enum_values": [
+   "rectilinear",
+   "concentric"
+  ],
+  "type": "coEnum"
+ },
+ "ironing_spacing": {
+  "type": "coFloat",
+  "unit": "mm"
+ },
+ "ironing_speed": {
+  "flow_variant": "process",
+  "type": "coFloats",
+  "unit": "mm/s"
+ },
+ "ironing_type": {
+  "enum_values": [
+   "no ironing",
+   "top",
+   "topmost",
+   "solid"
+  ],
+  "type": "coEnum"
+ },
+ "is_infill_first": {
+  "type": "coBool"
+ },
+ "lateral_lattice_angle_1": {
+  "type": "coFloat",
+  "unit": "°"
+ },
+ "lateral_lattice_angle_2": {
+  "type": "coFloat",
+  "unit": "°"
+ },
+ "layer_height": {
+  "type": "coFloat",
+  "unit": "mm"
+ },
+ "line_width": {
+  "type": "coFloatOrPercent"
+ },
+ "local_z_wipe_tower_purge_lines": {
+  "type": "coFloat"
+ },
+ "make_overhang_printable": {
+  "type": "coBool"
+ },
+ "make_overhang_printable_angle": {
+  "type": "coFloat",
+  "unit": "°"
+ },
+ "make_overhang_printable_hole_size": {
+  "type": "coFloat",
+  "unit": "mm²"
+ },
+ "max_bridge_length": {
+  "type": "coFloat",
+  "unit": "mm"
+ },
+ "max_travel_detour_distance": {
+  "type": "coFloatOrPercent"
+ },
+ "max_volumetric_extrusion_rate_slope": {
+  "flow_variant": "process",
+  "type": "coFloats"
+ },
+ "max_volumetric_extrusion_rate_slope_segment_length": {
+  "flow_variant": "process",
+  "type": "coFloats",
+  "unit": "mm"
+ },
+ "meta": {
+  "generated_at": "2026-09-17T06:26:38Z",
+  "key_count": 319,
+  "source": "OrcaSlicer s_Preset_print_options @ PrintConfig.cpp",
+  "version": "2.4.0"
+ },
+ "min_bead_width": {
+  "type": "coPercent",
+  "unit": "%"
+ },
+ "min_feature_size": {
+  "type": "coPercent",
+  "unit": "%"
+ },
+ "min_length_factor": {
+  "type": "coFloat",
+  "unit": "mm"
+ },
+ "min_skirt_length": {
+  "type": "coFloat",
+  "unit": "mm"
+ },
+ "min_width_top_surface": {
+  "type": "coFloatOrPercent"
+ },
+ "minimum_sparse_infill_area": {
+  "type": "coFloat",
+  "unit": "mm²"
+ },
+ "mmu_segmented_region_interlocking_depth": {
+  "type": "coFloat",
+  "unit": "mm"
+ },
+ "mmu_segmented_region_max_width": {
+  "type": "coFloat",
+  "unit": "mm"
+ },
+ "notes": {
+  "type": "coString"
+ },
+ "nozzle": {
+  "role": "nozzle",
+  "type": "coString"
+ },
+ "only_one_wall_first_layer": {
+  "type": "coBool"
+ },
+ "only_one_wall_top": {
+  "type": "coBool"
+ },
+ "ooze_prevention": {
+  "type": "coBool"
+ },
+ "outer_wall_acceleration": {
+  "flow_variant": "process",
+  "type": "coFloats"
+ },
+ "outer_wall_jerk": {
+  "flow_variant": "process",
+  "type": "coFloats",
+  "unit": "mm/s"
+ },
+ "outer_wall_line_width": {
+  "type": "coFloatOrPercent"
+ },
+ "outer_wall_speed": {
+  "flow_variant": "process",
+  "type": "coFloats",
+  "unit": "mm/s"
+ },
+ "overhang_1_4_speed": {
+  "flow_variant": "process",
+  "type": "coFloatsOrPercents"
+ },
+ "overhang_2_4_speed": {
+  "flow_variant": "process",
+  "type": "coFloatsOrPercents"
+ },
+ "overhang_3_4_speed": {
+  "flow_variant": "process",
+  "type": "coFloatsOrPercents"
+ },
+ "overhang_4_4_speed": {
+  "flow_variant": "process",
+  "type": "coFloatsOrPercents"
+ },
+ "overhang_reverse": {
+  "type": "coBool"
+ },
+ "overhang_reverse_internal_only": {
+  "type": "coBool"
+ },
+ "overhang_reverse_threshold": {
+  "type": "coFloatOrPercent"
+ },
+ "post_process": {
+  "type": "coStrings"
+ },
+ "precise_outer_wall": {
+  "type": "coBool"
+ },
+ "precise_z_height": {
+  "type": "coBool"
+ },
+ "preheat_steps": {
+  "type": "coInt"
+ },
+ "preheat_time": {
+  "type": "coFloat",
+  "unit": "s"
+ },
+ "prime_tower_brim_chamfer": {
+  "type": "coBool"
+ },
+ "prime_tower_brim_chamfer_max_width": {
+  "type": "coFloat",
+  "unit": "mm"
+ },
+ "prime_tower_brim_width": {
+  "type": "coFloat",
+  "unit": "mm"
+ },
+ "prime_tower_width": {
+  "type": "coFloat",
+  "unit": "mm"
+ },
+ "prime_volume": {
+  "type": "coFloat"
+ },
+ "print_flow_ratio": {
+  "type": "coFloat"
+ },
+ "print_order": {
+  "enum_values": [
+   "default",
+   "as_obj_list"
+  ],
+  "type": "coEnum"
+ },
+ "print_sequence": {
+  "enum_values": [
+   "by layer",
+   "by object"
+  ],
+  "type": "coEnum"
+ },
+ "process_flow_support": {
+  "type": "coStrings"
+ },
+ "process_preset": {
+  "role": "process_preset",
+  "type": "coString"
+ },
+ "raft_contact_distance": {
+  "type": "coFloat",
+  "unit": "mm"
+ },
+ "raft_expansion": {
+  "type": "coFloat",
+  "unit": "mm"
+ },
+ "raft_first_layer_density": {
+  "type": "coPercent",
+  "unit": "%"
+ },
+ "raft_first_layer_expansion": {
+  "type": "coFloat",
+  "unit": "mm"
+ },
+ "raft_layers": {
+  "type": "coInt"
+ },
+ "reduce_crossing_wall": {
+  "type": "coBool"
+ },
+ "reduce_infill_retraction": {
+  "type": "coBool"
+ },
+ "resolution": {
+  "type": "coFloat",
+  "unit": "mm"
+ },
+ "role_based_wipe_speed": {
+  "type": "coBool"
+ },
+ "scarf_angle_threshold": {
+  "type": "coInt",
+  "unit": "°"
+ },
+ "scarf_joint_flow_ratio": {
+  "type": "coFloat"
+ },
+ "scarf_joint_speed": {
+  "type": "coFloatOrPercent"
+ },
+ "scarf_overhang_threshold": {
+  "type": "coPercent",
+  "unit": "%"
+ },
+ "seam_gap": {
+  "type": "coFloatOrPercent"
+ },
+ "seam_position": {
+  "enum_values": [
+   "nearest",
+   "aligned",
+   "aligned_back",
+   "back",
+   "random"
+  ],
+  "type": "coEnum"
+ },
+ "seam_slope_conditional": {
+  "type": "coBool"
+ },
+ "seam_slope_entire_loop": {
+  "type": "coBool"
+ },
+ "seam_slope_inner_walls": {
+  "type": "coBool"
+ },
+ "seam_slope_min_length": {
+  "type": "coFloat",
+  "unit": "mm"
+ },
+ "seam_slope_start_height": {
+  "type": "coFloatOrPercent"
+ },
+ "seam_slope_steps": {
+  "type": "coInt"
+ },
+ "seam_slope_type": {
+  "enum_values": [
+   "none",
+   "external",
+   "all"
+  ],
+  "type": "coEnum"
+ },
+ "single_extruder_multi_material_priming": {
+  "type": "coBool"
+ },
+ "single_loop_draft_shield": {
+  "type": "coBool"
+ },
+ "skeleton_infill_density": {
+  "type": "coPercent",
+  "unit": "%"
+ },
+ "skeleton_infill_line_width": {
+  "type": "coFloatOrPercent"
+ },
+ "skin_infill_density": {
+  "type": "coPercent",
+  "unit": "%"
+ },
+ "skin_infill_depth": {
+  "type": "coFloat"
+ },
+ "skin_infill_line_width": {
+  "type": "coFloatOrPercent"
+ },
+ "skirt_distance": {
+  "type": "coFloat",
+  "unit": "mm"
+ },
+ "skirt_height": {
+  "type": "coInt"
+ },
+ "skirt_loops": {
+  "type": "coInt"
+ },
+ "skirt_speed": {
+  "type": "coFloat",
+  "unit": "mm/s"
+ },
+ "skirt_start_angle": {
+  "type": "coFloat",
+  "unit": "°"
+ },
+ "skirt_type": {
+  "enum_values": [
+   "combined",
+   "perobject"
+  ],
+  "type": "coEnum"
+ },
+ "slice_closing_radius": {
+  "type": "coFloat",
+  "unit": "mm"
+ },
+ "slicing_mode": {
+  "enum_values": [
+   "regular",
+   "even_odd",
+   "close_holes"
+  ],
+  "type": "coEnum"
+ },
+ "slow_down_layers": {
+  "flow_variant": "process",
+  "type": "coInts"
+ },
+ "slowdown_for_curled_perimeters": {
+  "flow_variant": "process",
+  "type": "coBools"
+ },
+ "small_area_infill_flow_compensation": {
+  "type": "coBool"
+ },
+ "small_area_infill_flow_compensation_model": {
+  "type": "coStrings"
+ },
+ "small_perimeter_speed": {
+  "flow_variant": "process",
+  "type": "coFloatsOrPercents"
+ },
+ "small_perimeter_threshold": {
+  "flow_variant": "process",
+  "type": "coFloats",
+  "unit": "mm"
+ },
+ "solid_infill_direction": {
+  "type": "coFloat",
+  "unit": "°"
+ },
+ "solid_infill_filament": {
+  "type": "coInt"
+ },
+ "solid_infill_rotate_template": {
+  "type": "coString",
+  "unit": "°"
+ },
+ "sparse_infill_acceleration": {
+  "flow_variant": "process",
+  "type": "coFloatsOrPercents"
+ },
+ "sparse_infill_density": {
+  "type": "coPercent",
+  "unit": "%"
+ },
+ "sparse_infill_filament": {
+  "type": "coInt"
+ },
+ "sparse_infill_line_width": {
+  "type": "coFloatOrPercent"
+ },
+ "sparse_infill_pattern": {
+  "enum_values": [
+   "rectilinear",
+   "alignedrectilinear",
+   "zigzag",
+   "crosszag",
+   "lockedzag",
+   "line",
+   "grid",
+   "triangles",
+   "tri-hexagon",
+   "cubic",
+   "adaptivecubic",
+   "quartercubic",
+   "supportcubic",
+   "lightning",
+   "honeycomb",
+   "3dhoneycomb",
+   "lateral-honeycomb",
+   "lateral-lattice",
+   "crosshatch",
+   "tpmsd",
+   "tpmsfk",
+   "gyroid",
+   "concentric",
+   "hilbertcurve",
+   "archimedeanchords",
+   "octagramspiral"
+  ],
+  "type": "coEnum"
+ },
+ "sparse_infill_rotate_template": {
+  "type": "coString"
+ },
+ "sparse_infill_speed": {
+  "flow_variant": "process",
+  "type": "coFloats",
+  "unit": "mm/s"
+ },
+ "spiral_finishing_flow_ratio": {
+  "type": "coFloat"
+ },
+ "spiral_mode": {
+  "type": "coBool"
+ },
+ "spiral_mode_max_xy_smoothing": {
+  "type": "coFloatOrPercent"
+ },
+ "spiral_mode_smooth": {
+  "type": "coBool"
+ },
+ "spiral_starting_flow_ratio": {
+  "type": "coFloat"
+ },
+ "staggered_inner_seams": {
+  "type": "coBool"
+ },
+ "standby_temperature_delta": {
+  "type": "coInt"
+ },
+ "support_angle": {
+  "type": "coFloat",
+  "unit": "°"
+ },
+ "support_base_pattern": {
+  "enum_values": [
+   "default",
+   "rectilinear",
+   "rectilinear-grid",
+   "honeycomb",
+   "lightning",
+   "hollow"
+  ],
+  "type": "coEnum"
+ },
+ "support_base_pattern_spacing": {
+  "type": "coFloat",
+  "unit": "mm"
+ },
+ "support_bottom_interface_spacing": {
+  "type": "coFloat",
+  "unit": "mm"
+ },
+ "support_bottom_z_distance": {
+  "type": "coFloat",
+  "unit": "mm"
+ },
+ "support_critical_regions_only": {
+  "type": "coBool"
+ },
+ "support_expansion": {
+  "type": "coFloat",
+  "unit": "mm"
+ },
+ "support_filament": {
+  "type": "coInt"
+ },
+ "support_interface_bottom_layers": {
+  "enum_values": [
+   "-1"
+  ],
+  "type": "coInt"
+ },
+ "support_interface_filament": {
+  "type": "coInt"
+ },
+ "support_interface_loop_pattern": {
+  "type": "coBool"
+ },
+ "support_interface_not_for_body": {
+  "type": "coBool"
+ },
+ "support_interface_pattern": {
+  "enum_values": [
+   "auto",
+   "rectilinear",
+   "concentric",
+   "rectilinear_interlaced",
+   "grid"
+  ],
+  "type": "coEnum"
+ },
+ "support_interface_spacing": {
+  "type": "coFloat",
+  "unit": "mm"
+ },
+ "support_interface_speed": {
+  "flow_variant": "process",
+  "type": "coFloats",
+  "unit": "mm/s"
+ },
+ "support_interface_top_layers": {
+  "enum_values": [
+   "0",
+   "1",
+   "2",
+   "3"
+  ],
+  "type": "coInt"
+ },
+ "support_ironing": {
+  "type": "coBool"
+ },
+ "support_ironing_flow": {
+  "type": "coPercent",
+  "unit": "%"
+ },
+ "support_ironing_pattern": {
+  "enum_values": [
+   "rectilinear",
+   "concentric"
+  ],
+  "type": "coEnum"
+ },
+ "support_ironing_spacing": {
+  "type": "coFloat",
+  "unit": "mm"
+ },
+ "support_line_width": {
+  "type": "coFloatOrPercent"
+ },
+ "support_object_first_layer_gap": {
+  "type": "coFloat",
+  "unit": "mm"
+ },
+ "support_object_xy_distance": {
+  "type": "coFloat",
+  "unit": "mm"
+ },
+ "support_on_build_plate_only": {
+  "type": "coBool"
+ },
+ "support_remove_small_overhang": {
+  "type": "coBool"
+ },
+ "support_speed": {
+  "flow_variant": "process",
+  "type": "coFloats",
+  "unit": "mm/s"
+ },
+ "support_style": {
+  "enum_values": [
+   "default",
+   "grid",
+   "snug",
+   "organic",
+   "tree_slim",
+   "tree_strong",
+   "tree_hybrid"
+  ],
+  "type": "coEnum"
+ },
+ "support_threshold_angle": {
+  "type": "coInt",
+  "unit": "°"
+ },
+ "support_threshold_overlap": {
+  "type": "coFloatOrPercent"
+ },
+ "support_top_z_distance": {
+  "enum_values": [
+   "0",
+   "0.1",
+   "0.2"
+  ],
+  "type": "coFloat",
+  "unit": "mm"
+ },
+ "support_type": {
+  "enum_values": [
+   "normal(auto)",
+   "tree(auto)",
+   "normal(manual)",
+   "tree(manual)"
+  ],
+  "type": "coEnum"
+ },
+ "symmetric_infill_y_axis": {
+  "type": "coBool"
+ },
+ "thick_bridges": {
+  "type": "coBool"
+ },
+ "thick_internal_bridges": {
+  "type": "coBool"
+ },
+ "timelapse_type": {
+  "enum_values": [
+   "0",
+   "1"
+  ],
+  "type": "coEnum"
+ },
+ "top_bottom_infill_wall_overlap": {
+  "type": "coPercent",
+  "unit": "%"
+ },
+ "top_shell_layers": {
+  "type": "coInt"
+ },
+ "top_shell_thickness": {
+  "type": "coFloat",
+  "unit": "mm"
+ },
+ "top_solid_infill_flow_ratio": {
+  "type": "coFloat"
+ },
+ "top_surface_acceleration": {
+  "flow_variant": "process",
+  "type": "coFloats"
+ },
+ "top_surface_density": {
+  "type": "coPercent"
+ },
+ "top_surface_jerk": {
+  "flow_variant": "process",
+  "type": "coFloats",
+  "unit": "mm/s"
+ },
+ "top_surface_line_width": {
+  "type": "coFloatOrPercent"
+ },
+ "top_surface_pattern": {
+  "enum_values": [
+   "monotonic",
+   "monotonicline",
+   "rectilinear",
+   "alignedrectilinear",
+   "concentric",
+   "hilbertcurve",
+   "archimedeanchords",
+   "octagramspiral"
+  ],
+  "type": "coEnum"
+ },
+ "top_surface_speed": {
+  "flow_variant": "process",
+  "type": "coFloats",
+  "unit": "mm/s"
+ },
+ "travel_acceleration": {
+  "flow_variant": "process",
+  "type": "coFloats"
+ },
+ "travel_jerk": {
+  "flow_variant": "process",
+  "type": "coFloats",
+  "unit": "mm/s"
+ },
+ "travel_speed": {
+  "flow_variant": "process",
+  "type": "coFloats",
+  "unit": "mm/s"
+ },
+ "travel_speed_z": {
+  "type": "coFloat",
+  "unit": "mm/s"
+ },
+ "tree_support_adaptive_layer_height": {
+  "type": "coBool"
+ },
+ "tree_support_angle_slow": {
+  "type": "coFloat",
+  "unit": "°"
+ },
+ "tree_support_auto_brim": {
+  "type": "coBool"
+ },
+ "tree_support_branch_angle": {
+  "type": "coFloat",
+  "unit": "°"
+ },
+ "tree_support_branch_angle_organic": {
+  "type": "coFloat",
+  "unit": "°"
+ },
+ "tree_support_branch_diameter": {
+  "type": "coFloat",
+  "unit": "mm"
+ },
+ "tree_support_branch_diameter_angle": {
+  "type": "coFloat",
+  "unit": "°"
+ },
+ "tree_support_branch_diameter_organic": {
+  "type": "coFloat",
+  "unit": "mm"
+ },
+ "tree_support_branch_distance": {
+  "type": "coFloat",
+  "unit": "mm"
+ },
+ "tree_support_branch_distance_organic": {
+  "type": "coFloat",
+  "unit": "mm"
+ },
+ "tree_support_brim_width": {
+  "type": "coFloat"
+ },
+ "tree_support_tip_diameter": {
+  "type": "coFloat",
+  "unit": "mm"
+ },
+ "tree_support_top_rate": {
+  "type": "coPercent",
+  "unit": "%"
+ },
+ "tree_support_wall_count": {
+  "type": "coInt"
+ },
+ "wall_direction": {
+  "enum_values": [
+   "auto",
+   "ccw",
+   "cw"
+  ],
+  "type": "coEnum"
+ },
+ "wall_distribution_count": {
+  "type": "coInt"
+ },
+ "wall_filament": {
+  "type": "coInt"
+ },
+ "wall_generator": {
+  "enum_values": [
+   "classic",
+   "arachne"
+  ],
+  "type": "coEnum"
+ },
+ "wall_loops": {
+  "type": "coInt"
+ },
+ "wall_sequence": {
+  "enum_values": [
+   "inner wall/outer wall",
+   "outer wall/inner wall",
+   "inner-outer-inner wall"
+  ],
+  "type": "coEnum"
+ },
+ "wall_transition_angle": {
+  "type": "coFloat",
+  "unit": "°"
+ },
+ "wall_transition_filter_deviation": {
+  "type": "coPercent",
+  "unit": "%"
+ },
+ "wall_transition_length": {
+  "type": "coPercent",
+  "unit": "%"
+ },
+ "wipe_before_external_loop": {
+  "type": "coBool"
+ },
+ "wipe_on_loops": {
+  "type": "coBool"
+ },
+ "wipe_speed": {
+  "type": "coFloatOrPercent"
+ },
+ "wipe_tower_bridging": {
+  "type": "coFloat",
+  "unit": "mm"
+ },
+ "wipe_tower_cone_angle": {
+  "type": "coFloat",
+  "unit": "°"
+ },
+ "wipe_tower_extra_flow": {
+  "type": "coPercent",
+  "unit": "%"
+ },
+ "wipe_tower_extra_rib_length": {
+  "type": "coFloat",
+  "unit": "mm"
+ },
+ "wipe_tower_extra_spacing": {
+  "type": "coPercent",
+  "unit": "%"
+ },
+ "wipe_tower_filament": {
+  "type": "coInt"
+ },
+ "wipe_tower_fillet_wall": {
+  "type": "coBool"
+ },
+ "wipe_tower_max_purge_speed": {
+  "type": "coFloat",
+  "unit": "mm/s"
+ },
+ "wipe_tower_no_sparse_layers": {
+  "type": "coBool"
+ },
+ "wipe_tower_rib_width": {
+  "type": "coFloat",
+  "unit": "mm"
+ },
+ "wipe_tower_rotation_angle": {
+  "type": "coFloat",
+  "unit": "°"
+ },
+ "wipe_tower_wall_gap": {
+  "type": "coBool"
+ },
+ "wipe_tower_wall_type": {
+  "enum_values": [
+   "rectangle",
+   "cone",
+   "rib"
+  ],
+  "type": "coEnum"
+ },
+ "wiping_volumes_extruders": {
+  "type": "coFloats"
+ },
+ "xy_contour_compensation": {
+  "type": "coFloat",
+  "unit": "mm"
+ },
+ "xy_hole_compensation": {
+  "type": "coFloat",
+  "unit": "mm"
+ }
+}
