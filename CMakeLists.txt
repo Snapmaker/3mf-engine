@@ -70,6 +70,20 @@ else()
 endif()
 option(U1C_BUILD_TESTS "build test exes (the u1c_tests comparison dump needs CONVERT; the three buffer_test exes each follow their feature)" ${U1C_DEF_TESTS})
 
+# ---------------------------------------------------------------- monolith
+# Compile the whole kernel AND the vendored deps (pugixml/miniz/yaml-cpp)
+# straight into the single 3mf_engine dll - one project in a host tree's
+# solution, no per-layer static libs. Opt-in for DLL hosts (Orca); the layered
+# default stays because the wasm artifact needs the per-target .a outputs.
+option(U1C_MONOLITH "compile kernel + vendored deps into the single 3mf_engine target (DLL hosts; the layered default stays for wasm per-layer .a)" OFF)
+if(U1C_MONOLITH)
+  if(CMAKE_SYSTEM_NAME STREQUAL "Emscripten")
+    message(FATAL_ERROR "U1C_MONOLITH is not for the Emscripten toolchain: the wasm artifact needs the layered per-target .a outputs")
+  endif()
+  set(U1C_BUILD_TESTS OFF CACHE BOOL "" FORCE)
+  set(U1C_BUILD_DLL ON CACHE BOOL "" FORCE)
+endif()
+
 # ---------------------------------------------------------------- Emscripten
 # WASM whole-tree exception tables (JS EH): static-library consumers depend on
 # C++ exception support; without the tables every throw path becomes abort after
@@ -81,45 +95,52 @@ endif()
 # ---------------------------------------------------------------- third_party
 # Vendored targets carry the u1c_ prefix so a consumer tree that vendors the
 # same library (Orca's deps miniz, for one) never collides on target names.
-# pugixml v1.14 (read-only XML parsing; write paths always do string surgery, never XML serialization)
-add_library(u1c_pugixml STATIC third_party/pugixml/pugixml.cpp)
-target_include_directories(u1c_pugixml PUBLIC third_party/pugixml)
+# Skipped under U1C_MONOLITH - cabi compiles the vendored sources straight
+# into the dll instead (same file sets).
+if(NOT U1C_MONOLITH)
+  # pugixml v1.14 (read-only XML parsing; write paths always do string surgery, never XML serialization)
+  add_library(u1c_pugixml STATIC third_party/pugixml/pugixml.cpp)
+  target_include_directories(u1c_pugixml PUBLIC third_party/pugixml)
 
-# miniz v3.0.2 (zip container + deflate; 3.x split-source layout: miniz.c is the common utility layer)
-add_library(u1c_miniz STATIC
-  third_party/miniz/miniz.c
-  third_party/miniz/miniz_tdef.c
-  third_party/miniz/miniz_tinfl.c
-  third_party/miniz/miniz_zip.c)
-target_include_directories(u1c_miniz PUBLIC third_party/miniz)
+  # miniz v3.0.2 (zip container + deflate; 3.x split-source layout: miniz.c is the common utility layer)
+  add_library(u1c_miniz STATIC
+    third_party/miniz/miniz.c
+    third_party/miniz/miniz_tdef.c
+    third_party/miniz/miniz_tinfl.c
+    third_party/miniz/miniz_zip.c)
+  target_include_directories(u1c_miniz PUBLIC third_party/miniz)
 
-# yaml-cpp v0.8.0
-set(YAML_CPP_BUILD_CONTRIB OFF CACHE BOOL "" FORCE)
-set(YAML_CPP_BUILD_TESTS OFF CACHE BOOL "" FORCE)
-set(YAML_CPP_BUILD_TOOLS OFF CACHE BOOL "" FORCE)
-set(YAML_CPP_BUILD_DOCS OFF CACHE BOOL "" FORCE)
-set(YAML_CPP_FORMAT_SOURCE OFF CACHE BOOL "" FORCE)
-set(YAML_CPP_INSTALL OFF CACHE BOOL "" FORCE)
-set(YAML_CPP_BUILD_SHARED_LIBS OFF CACHE BOOL "" FORCE)
-add_subdirectory(third_party/yaml-cpp EXCLUDE_FROM_ALL)
+  # yaml-cpp v0.8.0
+  set(YAML_CPP_BUILD_CONTRIB OFF CACHE BOOL "" FORCE)
+  set(YAML_CPP_BUILD_TESTS OFF CACHE BOOL "" FORCE)
+  set(YAML_CPP_BUILD_TOOLS OFF CACHE BOOL "" FORCE)
+  set(YAML_CPP_BUILD_DOCS OFF CACHE BOOL "" FORCE)
+  set(YAML_CPP_FORMAT_SOURCE OFF CACHE BOOL "" FORCE)
+  set(YAML_CPP_INSTALL OFF CACHE BOOL "" FORCE)
+  set(YAML_CPP_BUILD_SHARED_LIBS OFF CACHE BOOL "" FORCE)
+  add_subdirectory(third_party/yaml-cpp EXCLUDE_FROM_ALL)
+endif()
 
-# ---------------------------------------------------------------- kernel 10 targets
+# ---------------------------------------------------------------- layered build
 # Kernel targets are self-managed (src/CMakeLists.txt; the u1c_target helper,
 # layered assembly and feature trimming all live there). The root only mounts
 # them - must come after third_party (u1c_base links third-party libs directly).
-add_subdirectory(src)
+# Skipped under U1C_MONOLITH - cabi compiles the same source lists straight
+# into the dll (src/sources.cmake is shared between the two shapes).
+if(NOT U1C_MONOLITH)
+  add_subdirectory(src)
 
-# ---------------------------------------------------------------- consumer aggregate
-# Single link target embedding the whole kernel (full closure under the
-# current feature switches). Mounting repos should link projectcore::engine
-# instead of referencing the ten internal targets by name.
-add_library(projectcore_engine INTERFACE)
-add_library(projectcore::engine ALIAS projectcore_engine)
-set(U1C_AGGREGATE_LIBS u1c_converters u1c_pugixml u1c_miniz yaml-cpp)
-if(U1C_FEATURE_CONVERT)
-  list(APPEND U1C_AGGREGATE_LIBS u1c_engine)
+  # ── consumer aggregate: single link target embedding the whole kernel (full
+  #  closure under the current feature switches). Mounting repos should link
+  #  projectcore::engine instead of referencing the ten internal targets by name.
+  add_library(projectcore_engine INTERFACE)
+  add_library(projectcore::engine ALIAS projectcore_engine)
+  set(U1C_AGGREGATE_LIBS u1c_converters u1c_pugixml u1c_miniz yaml-cpp)
+  if(U1C_FEATURE_CONVERT)
+    list(APPEND U1C_AGGREGATE_LIBS u1c_engine)
+  endif()
+  target_link_libraries(projectcore_engine INTERFACE ${U1C_AGGREGATE_LIBS})
 endif()
-target_link_libraries(projectcore_engine INTERFACE ${U1C_AGGREGATE_LIBS})
 
 # ---------------------------------------------------------------- 3mf_engine (.dll)
 # C ABI shim (bindings/cabi): dynamic-loading delivery channel for hosts such

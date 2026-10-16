@@ -100,7 +100,10 @@ add_subdirectory("${U1C_KERNEL_DIR}")
 - Consumers should link the aggregate target `projectcore::engine` (the full
   closure under the current feature switches) instead of naming the ten
   internal targets; for dynamic-loading hosts the repo also builds the C ABI
-  shim `3mf_engine.dll` (`bindings/cabi`, toggle `U1C_BUILD_DLL`).
+  shim `3mf_engine.dll` (`bindings/cabi`, toggle `U1C_BUILD_DLL`). Hosts that
+  want a single project in their solution mount with `U1C_MONOLITH=ON`
+  (kernel + vendored deps compiled straight into the dll;
+  `U1C_DLL_DEPLOY_DIR` adds a post-build copy) — see BUILD.md.
 
 ## Directory
 

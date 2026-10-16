@@ -16,7 +16,9 @@
 #   u1c_engine ── api/sessions (sessions; not built under STL_ONLY)
 # STL_ONLY trimming basis = link closure of stl_to_3mf: u1c_engine is the only
 # trimmable layer (api/sessions is referenced only by the pyd and CLI migration
-# paths).
+# paths). Source lists live in sources.cmake (shared with U1C_MONOLITH mode).
+include(sources.cmake)
+
 function(u1c_target t)
   # The function body is evaluated in the caller's scope - PROJECT_SOURCE_DIR
   # depends on the kernel scope (this repo's root project(u1c)); call it only
@@ -32,40 +34,23 @@ function(u1c_target t)
 endfunction()
 
 # ── base: asset surface (u1c::init/version) + 3mf container + labels + util
-add_library(u1c_base STATIC
-  base/assets.cpp
-  base/labels.cpp
-  base/threemf.cpp
-  util/et.cpp
-  util/fmt.cpp
-  util/fsio.cpp
-  util/html.cpp
-  util/scan.cpp
-  util/text.cpp)
+add_library(u1c_base STATIC ${U1C_SRC_BASE})
 u1c_target(u1c_base)
 target_compile_definitions(u1c_base PRIVATE U1C_VERSION_STRING="${PROJECT_VERSION}")
 target_link_libraries(u1c_base PUBLIC u1c_pugixml u1c_miniz yaml-cpp)
 
 # ── preset_reader: YAML rules + preset snapshots (machine/process/filament) + process-key allowlist table
-add_library(u1c_preset_reader STATIC
-  components/preset_reader/machine_presets.cpp
-  components/preset_reader/override_fields.cpp
-  components/preset_reader/presets.cpp
-  components/preset_reader/process_presets.cpp
-  components/preset_reader/rules.cpp)
+add_library(u1c_preset_reader STATIC ${U1C_SRC_PRESET_READER})
 u1c_target(u1c_preset_reader)
 target_link_libraries(u1c_preset_reader PUBLIC u1c_base)
 
 # ── template_gen: default template / loading / machine-process overrides (ctx-free)
-add_library(u1c_template_gen STATIC components/template_gen/template_gen.cpp)
+add_library(u1c_template_gen STATIC ${U1C_SRC_TEMPLATE_GEN})
 u1c_target(u1c_template_gen)
 target_link_libraries(u1c_template_gen PUBLIC u1c_preset_reader)
 
 # ── config_modifier: diff-to-system / object-extruder remapping / process-key migration / filament planning
-add_library(u1c_config_modifier STATIC
-  components/config_modifier/config_modifier.cpp
-  components/config_modifier/filament.cpp
-  components/config_modifier/migrate.cpp)
+add_library(u1c_config_modifier STATIC ${U1C_SRC_CONFIG_MODIFIER})
 u1c_target(u1c_config_modifier)
 target_link_libraries(u1c_config_modifier PUBLIC u1c_preset_reader)
 
@@ -81,20 +66,20 @@ target_link_libraries(u1c_config_modifier PUBLIC u1c_preset_reader)
 #    is visible via u1c_target's PUBLIC third_party include, CGLTF_IMPLEMENTATION
 #    is compiled into glb.cpp as the only TU)
 if(U1C_FEATURE_STL OR U1C_FEATURE_MESH OR U1C_FEATURE_GLB OR U1C_FEATURE_CONVERT)
-  add_library(u1c_conv_mesh STATIC converters/mesh/assemble.cpp)
+  add_library(u1c_conv_mesh STATIC ${U1C_SRC_CONV_MESH_CORE})
   u1c_target(u1c_conv_mesh)
   target_link_libraries(u1c_conv_mesh PUBLIC u1c_template_gen u1c_config_modifier)
   if(U1C_FEATURE_MESH)
-    target_sources(u1c_conv_mesh PRIVATE converters/mesh/mesh.cpp)
+    target_sources(u1c_conv_mesh PRIVATE ${U1C_SRC_CONV_MESH_INMEM})
   endif()
 endif()
 if(U1C_FEATURE_STL)
-  add_library(u1c_conv_stl STATIC converters/stl/stl.cpp)
+  add_library(u1c_conv_stl STATIC ${U1C_SRC_CONV_STL})
   u1c_target(u1c_conv_stl)
   target_link_libraries(u1c_conv_stl PUBLIC u1c_conv_mesh)
 endif()
 if(U1C_FEATURE_GLB)
-  add_library(u1c_conv_glb STATIC converters/glb/glb.cpp)
+  add_library(u1c_conv_glb STATIC ${U1C_SRC_CONV_GLB})
   u1c_target(u1c_conv_glb)
   target_link_libraries(u1c_conv_glb PUBLIC u1c_conv_mesh)
 endif()
@@ -104,12 +89,7 @@ endif()
 #    3MF, assembly side links conv_mesh - a third assemble consumer shaped like
 #    conv_stl)
 if(U1C_FEATURE_CONVERT)
-  add_library(u1c_conv_threemf STATIC
-    converters/threemf/apply_overrides.cpp
-    converters/threemf/generic.cpp
-    converters/threemf/geometry.cpp
-    converters/threemf/pipeline.cpp
-    converters/threemf/single_shot.cpp)
+  add_library(u1c_conv_threemf STATIC ${U1C_SRC_CONV_THREEMF})
   u1c_target(u1c_conv_threemf)
   target_link_libraries(u1c_conv_threemf
     PUBLIC u1c_conv_mesh u1c_template_gen u1c_config_modifier)
@@ -118,7 +98,7 @@ endif()
 # ── converters: registry (centralized switch; unified dispatch of Kind::Stl/Threemf).
 # Always built (the bridge's unified mount point); switch cases #if per feature -
 # the feature macros' only kernel-side landing spot.
-add_library(u1c_converters STATIC converters/converters.cpp)
+add_library(u1c_converters STATIC ${U1C_SRC_CONVERTERS})
 u1c_target(u1c_converters)
 target_compile_definitions(u1c_converters PRIVATE
   U1C_FEATURE_STL=$<BOOL:${U1C_FEATURE_STL}>
@@ -139,9 +119,7 @@ endif()
 
 # ── engine: 12 session functions (api/sessions; the bridge links only here)
 if(U1C_FEATURE_CONVERT)
-  add_library(u1c_engine STATIC
-    engine/api.cpp
-    engine/sessions.cpp)
+  add_library(u1c_engine STATIC ${U1C_SRC_ENGINE})
   u1c_target(u1c_engine)
   target_link_libraries(u1c_engine PUBLIC u1c_converters)
 endif()

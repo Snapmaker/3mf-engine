@@ -53,6 +53,29 @@ released independently (all ON by default):
 - `U1C_BUILD_TESTS` (derived from the feature surface by default) controls the
   4 white-box test exes.
 
+## Monolith Build (U1C_MONOLITH)
+
+Layered is the default (one static lib per layer). For DLL-host trees that
+want a single project in their solution (Orca mounts the kernel as a
+submodule), `-DU1C_MONOLITH=ON` compiles the whole kernel plus the vendored
+deps (pugixml / miniz / yaml-cpp, same file sets as `third_party/`) straight
+into the one `3mf_engine` target:
+
+```powershell
+cmake -S . -B build-mono -A x64 -DU1C_MONOLITH=ON
+cmake --build build-mono --config Release --target 3mf_engine
+```
+
+- No per-layer static libs, no vendored targets, no `projectcore::engine`
+  aggregate — the solution carries exactly one kernel project;
+- The layer source lists are shared between both shapes (`src/sources.cmake`);
+- `U1C_DLL_DEPLOY_DIR` (cache PATH): post-build copy destination for the dll
+  — hosts point it at their resources dir instead of wiring their own copy
+  target;
+- `U1C_BUILD_TESTS` is forced OFF and `U1C_BUILD_DLL` ON; not available under
+  Emscripten (the WASM artifact needs the layered per-target `.a` outputs —
+  the reason layered stays the default).
+
 ## Emscripten
 
 Under the Emscripten toolchain (emcmake), the kernel tree automatically gets
