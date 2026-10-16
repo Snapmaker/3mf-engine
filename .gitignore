@@ -3,3 +3,5 @@ build*/
 work/
 __pycache__/
 presets/
+rules/orca_field_labels.json
+template/

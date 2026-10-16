@@ -1,10 +1,11 @@
 # u1c-kernel
 
 Bambu 3mf → Snapmaker U1 **process parameter migration** C++ kernel (u1c) — a pure
-kernel repo: source + rules/template assets + vendored third-party code. It is
-designed for host repos such as snapmaker-3mf-agent to integrate by mounting it
-as a submodule (add_subdirectory); standalone build for self-testing is also
-supported.
+kernel repo: source + tracked rules assets + vendored third-party code (the U1
+template and the bilingual label table are consumer-supplied; see the asset
+contract below). It is designed for host repos such as snapmaker-3mf-agent to
+integrate by mounting it as a submodule (add_subdirectory); standalone build
+for self-testing is also supported.
 
 This is not a format converter: the U1 official template provides identity and
 hardware fields, and the kernel migrates only the **process whitelist +
@@ -44,16 +45,22 @@ snapmaker-3mf-agent.
   is already ignored by .gitignore); non-empty must be an absolute path;
   idempotent, lazy loading; missing assets error out at first use.
 
-Authoritative assets: `rules/` and `template/` are authoritative in this repo
-(the reference for cross-checking the dual copies in u1-convert); the
-`presets/` snapshot is maintained by each host repo (the authoritative copy
-lives at the snapmaker-3mf-agent repo root).
+Asset authority is three-way: `rules/u1_craft_migration.yaml` and
+`rules/orca_override_fields.json` are authoritative in this repo;
+`rules/orca_field_labels.json` and `template/` are **consumer-supplied like
+presets** (never committed here; authoritative copies live at
+`snapmaker-3mf-agent:assets/u1c/`, and the host syncs them into this tree for
+local runs — `tools/sync_internal_assets.py` in the host repo); the `presets/`
+snapshot is likewise maintained by each host repo.
 
 ## Standalone Build and Self-Testing
 
 ```powershell
-# Borrow the preset snapshot from outside (never committed; source: presets/ at the host repo root)
+# Borrow consumer-supplied assets from the host repo (never committed here):
+# presets/ from the host root, field_labels + template from the host assets dir
 Copy-Item -Recurse ..\snapmaker-3mf-agent\presets presets
+Copy-Item ..\snapmaker-3mf-agent\assets\u1c\rules\orca_field_labels.json rules\
+Copy-Item -Recurse ..\snapmaker-3mf-agent\assets\u1c\template template
 
 cmake -S . -B build -A x64
 cmake --build build --config Release
@@ -89,8 +96,19 @@ add_subdirectory("${U1C_KERNEL_DIR}")
 - Under Emscripten builds the kernel tree automatically adds `-fexceptions`
   (exceptions cross TU boundaries; consumers rely on C++ exception support);
 - C++ host integration: take `include/u1c/` + the kernel static library +
-  `third_party/nlohmann/json.hpp`; see BUILD.md for link order.
+  `third_party/nlohmann/json.hpp`; see BUILD.md for link order;
+- Consumers should link the aggregate target `projectcore::engine` (the full
+  closure under the current feature switches) instead of naming the ten
+  internal targets; for dynamic-loading hosts the repo also builds the C ABI
+  shim `3mf_engine.dll` (`bindings/cabi`, toggle `U1C_BUILD_DLL`).
 
 ## Directory
 
 See the directory tree at the end of BUILD.md.
+
+## License
+
+Apache License 2.0 — see [LICENSE](LICENSE), [NOTICE](NOTICE) and
+[THIRD_PARTY_NOTICES.md](THIRD_PARTY_NOTICES.md). This is an original,
+clean-room implementation; [CONTRIBUTING.md](CONTRIBUTING.md) states the
+provenance rules and `tools/check_provenance.py` is the mechanical gate.

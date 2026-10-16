@@ -107,6 +107,26 @@ add_subdirectory(third_party/yaml-cpp EXCLUDE_FROM_ALL)
 # them - must come after third_party (u1c_base links third-party libs directly).
 add_subdirectory(src)
 
+# ---------------------------------------------------------------- consumer aggregate
+# Single link target embedding the whole kernel (full closure under the
+# current feature switches). Mounting repos should link projectcore::engine
+# instead of referencing the ten internal targets by name.
+add_library(projectcore_engine INTERFACE)
+add_library(projectcore::engine ALIAS projectcore_engine)
+set(U1C_AGGREGATE_LIBS u1c_converters pugixml miniz yaml-cpp)
+if(U1C_FEATURE_CONVERT)
+  list(APPEND U1C_AGGREGATE_LIBS u1c_engine)
+endif()
+target_link_libraries(projectcore_engine INTERFACE ${U1C_AGGREGATE_LIBS})
+
+# ---------------------------------------------------------------- 3mf_engine (.dll)
+# C ABI shim (bindings/cabi): dynamic-loading delivery channel for hosts such
+# as Orca (runtime LoadLibrary) and other-language FFI; self-managed target.
+option(U1C_BUILD_DLL "build 3mf_engine.dll (C ABI shim for dynamic-loading hosts)" ON)
+if(U1C_BUILD_DLL)
+  add_subdirectory(bindings/cabi)
+endif()
+
 # ---------------------------------------------------------------- tests mounting
 if(U1C_BUILD_TESTS)
   add_subdirectory(tests)

@@ -13,4 +13,4 @@
 
 ## Asset Discipline
 
-- The presets/ preset snapshot is never committed (provided by the consumer; already ignored by .gitignore); rules/ and template/ are this repo's authoritative assets.
+- The presets/ preset snapshot is never committed (provided by the consumer; already ignored by .gitignore). rules/orca_field_labels.json and template/ are consumer-supplied the same way (ignored); the remaining rules/ files are this repo's authoritative assets.
