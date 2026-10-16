@@ -70,6 +70,21 @@ if(U1C_MONOLITH)
     ${PROJECT_SOURCE_DIR}/third_party/yaml-cpp/src/contrib/*.cpp)
   list(APPEND U1C_MONO_SOURCES ${U1C_MONO_YAML_CPP_SRC} ${U1C_MONO_YAML_CPP_CONTRIB})
 
+  # Header browsing surface (listed in the IDE, never compiled): kernel
+  # public + internal headers and the vendor headers the kernel includes
+  # (yaml-cpp's public tree only - its src/ internals stay out).
+  file(GLOB_RECURSE U1C_MONO_HEADERS CONFIGURE_DEPENDS
+    ${PROJECT_SOURCE_DIR}/include/*.h
+    ${PROJECT_SOURCE_DIR}/include/*.hpp
+    ${PROJECT_SOURCE_DIR}/src/*.h
+    ${PROJECT_SOURCE_DIR}/third_party/pugixml/*.hpp
+    ${PROJECT_SOURCE_DIR}/third_party/miniz/*.h
+    ${PROJECT_SOURCE_DIR}/third_party/nlohmann/*.hpp
+    ${PROJECT_SOURCE_DIR}/third_party/cgltf/*.h)
+  file(GLOB_RECURSE U1C_MONO_HEADERS_YAML
+    ${PROJECT_SOURCE_DIR}/third_party/yaml-cpp/include/*.h)
+  list(APPEND U1C_MONO_SOURCES ${U1C_MONO_HEADERS} ${U1C_MONO_HEADERS_YAML})
+
   target_sources(3mf_engine PRIVATE ${U1C_MONO_SOURCES})
   # VS solution explorer: mirror the repo layout (src/<layer>/...,
   # third_party/<lib>/...) instead of dumping every file into the flat
