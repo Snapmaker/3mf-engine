@@ -79,17 +79,19 @@ if(CMAKE_SYSTEM_NAME STREQUAL "Emscripten")
 endif()
 
 # ---------------------------------------------------------------- third_party
+# Vendored targets carry the u1c_ prefix so a consumer tree that vendors the
+# same library (Orca's deps miniz, for one) never collides on target names.
 # pugixml v1.14 (read-only XML parsing; write paths always do string surgery, never XML serialization)
-add_library(pugixml STATIC third_party/pugixml/pugixml.cpp)
-target_include_directories(pugixml PUBLIC third_party/pugixml)
+add_library(u1c_pugixml STATIC third_party/pugixml/pugixml.cpp)
+target_include_directories(u1c_pugixml PUBLIC third_party/pugixml)
 
 # miniz v3.0.2 (zip container + deflate; 3.x split-source layout: miniz.c is the common utility layer)
-add_library(miniz STATIC
+add_library(u1c_miniz STATIC
   third_party/miniz/miniz.c
   third_party/miniz/miniz_tdef.c
   third_party/miniz/miniz_tinfl.c
   third_party/miniz/miniz_zip.c)
-target_include_directories(miniz PUBLIC third_party/miniz)
+target_include_directories(u1c_miniz PUBLIC third_party/miniz)
 
 # yaml-cpp v0.8.0
 set(YAML_CPP_BUILD_CONTRIB OFF CACHE BOOL "" FORCE)
@@ -113,7 +115,7 @@ add_subdirectory(src)
 # instead of referencing the ten internal targets by name.
 add_library(projectcore_engine INTERFACE)
 add_library(projectcore::engine ALIAS projectcore_engine)
-set(U1C_AGGREGATE_LIBS u1c_converters pugixml miniz yaml-cpp)
+set(U1C_AGGREGATE_LIBS u1c_converters u1c_pugixml u1c_miniz yaml-cpp)
 if(U1C_FEATURE_CONVERT)
   list(APPEND U1C_AGGREGATE_LIBS u1c_engine)
 endif()

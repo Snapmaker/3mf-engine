@@ -72,7 +72,7 @@ first):
 ```
 u1c_engine u1c_converters u1c_conv_threemf u1c_conv_stl u1c_conv_glb
 u1c_conv_mesh u1c_config_modifier u1c_template_gen u1c_preset_reader u1c_base
-pugixml miniz yaml-cpp
+u1c_pugixml u1c_miniz yaml-cpp
 ```
 
 (`u1c_engine` comes with CONVERT; the actual trimmed target set follows the

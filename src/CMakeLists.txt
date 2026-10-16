@@ -44,7 +44,7 @@ add_library(u1c_base STATIC
   util/text.cpp)
 u1c_target(u1c_base)
 target_compile_definitions(u1c_base PRIVATE U1C_VERSION_STRING="${PROJECT_VERSION}")
-target_link_libraries(u1c_base PUBLIC pugixml miniz yaml-cpp)
+target_link_libraries(u1c_base PUBLIC u1c_pugixml u1c_miniz yaml-cpp)
 
 # ── preset_reader: YAML rules + preset snapshots (machine/process/filament) + process-key allowlist table
 add_library(u1c_preset_reader STATIC
