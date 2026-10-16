@@ -71,6 +71,10 @@ if(U1C_MONOLITH)
   list(APPEND U1C_MONO_SOURCES ${U1C_MONO_YAML_CPP_SRC} ${U1C_MONO_YAML_CPP_CONTRIB})
 
   target_sources(3mf_engine PRIVATE ${U1C_MONO_SOURCES})
+  # VS solution explorer: mirror the repo layout (src/<layer>/...,
+  # third_party/<lib>/...) instead of dumping every file into the flat
+  # default "Source Files" filter; cabi.cpp stays at the project root.
+  source_group(TREE "${PROJECT_SOURCE_DIR}" FILES ${U1C_MONO_SOURCES})
   target_include_directories(3mf_engine PRIVATE
     ${PROJECT_SOURCE_DIR}/include
     ${PROJECT_SOURCE_DIR}/src
