@@ -212,10 +212,14 @@ struct TreeNode {
 // Scene asset entry: the core consumes only the name (UUID seed/display/
 // report) and the color (color clustering); geometry is injected by index
 // via the load_mesh(i) callback -- front-end extras such as file paths or
-// variant provenance do not enter the core.
+// variant provenance do not enter the core. tri_paint (GLB texture painting
+// front end only) carries per kept-triangle palette indices into
+// Scene.paint_palette; empty = unpainted (stl/mesh/generic stay byte-stable).
 struct AssetEntry {
   std::string name;
   std::string color;
+  std::vector<uint8_t> tri_paint;  // per kept triangle -> Scene.paint_palette index
+  int paint_default = -1;          // dominant palette index; -1 = no painting
 };
 
 // Assembly request (tree form): assets asset table + nodes top-level forest.
@@ -229,6 +233,11 @@ struct Scene {
   Settings settings;
   int max_colors = 0;               // set only by the GLB front end (0 = template slot count)
   std::string plate_thumbnail_png;  // set only by the generic 3MF front end
+  // Face-paint palette (GLB texture quantization front end only; first-seen
+  // #RRGGBB order). AssetEntry.tri_paint indexes into it; entries join the
+  // same distinct-color clustering as mesh colors. Empty = no painting
+  // anywhere (all downstream paint paths stay gated off).
+  std::vector<std::string> paint_palette;
   // When an asset is referenced by multiple groups, check_scene emits
   // supplementary v1 consistency warnings under "first-declared parent wins"
   // semantics (the "children take precedence" family). All current front ends
@@ -251,6 +260,22 @@ struct ParsedStl {
   size_t bytes = 0;
   size_t dropped_degenerate = 0;
 };
+
+// ---- Orca paint_color encoding (per-triangle face painting) ----------------
+// Wire form of the per-<triangle> paint_color attribute in 3D/Objects/*.model
+// (Snapmaker Orca reads it via bbs_3mf; missing attribute = state 0 = follow
+// the part's extruder). The bitstream (TriangleSelector::serialize) stores
+// per unsplit triangle 2 bits yy = split sides (always 0 here) then the
+// 1-based extruder state; get_triangle_as_string packs bits LSB-first per
+// nibble and prepends each nibble to the string, which folds to a closed
+// form: n=1 -> "4", n=2 -> "8", n>=3 -> hex((n-3)%15) + 'F'*((n-3)/15) + "C"
+// (anchors: 3->"0C", 17->"EC", 18->"0FC", 32->"EFC"). Encoding bound: 255.
+
+/** 1-based extruder slot -> paint_color attribute value; "" on out-of-range. */
+std::string paint_color_of(int slot_1based);
+
+/** Inverse of paint_color_of for the whole-triangle form; 0 = not decodable. */
+int parse_paint_color(const std::string& hex);
 
 // ---- Validation leaves (defined in assemble.cpp) ----------------------------------------------
 

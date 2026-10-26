@@ -23,8 +23,8 @@
 //     the mirrored instance name gains "_mirrored"; geometry = a verbatim
 //     vertex copy + index winding-order flip per triangle (a,c,b).
 //  4. Color linear→sRGB: baseColorFactor is linear space, 3MF hex is sRGB;
-//     0.5 → #BCBCBC (e2e assertion anchor). Texture/translucency → warning,
-//     then a flat color from the factor.
+//     0.5 → #BCBCBC (e2e assertion anchor). Translucency → warning, then an
+//     opaque flat color.
 //  5. Triangulation: TRIANGLE_STRIP odd/even flip / TRIANGLE_FAN fan; point
 //     and line modes are skipped.
 //  6. Parameter surface v2: options = the four-key settings (same table and
@@ -35,6 +35,17 @@
 //     register_variant — parsing determinism over the same file guarantees
 //     the two lists never drift); an unknown part name → InvalidArgument
 //     (stale configs must not be silently dropped).
+//  7. Texture face painting (Bambu Studio "Multi-Color" texture conversion
+//     equivalent): per kept triangle a representative color = bilinear
+//     texture samples (3 corner UVs + the UV centroid) × baseColorFactor ×
+//     COLOR_0 in linear space, quantized into one scene-wide greedy-ΔE
+//     palette (cap = max_colors) → AssetEntry.tri_paint → per-triangle
+//     paint_color attributes. Fallbacks (undecodable/uri/basisu image, no or
+//     mismatched TEXCOORD_0, non-finite values, paint_textures off) keep the
+//     flat factor color and the legacy per-material warning verbatim;
+//     color_overrides beat painting. Image decode: PNG/JPEG only via the
+//     vendored stb_image (image.{h,cpp}); sampling/quantization in
+//     paint.{h,cpp}.
 //
 // cgltf call sequence (fixed order): magic → cgltf_parse (GLB auto-splits
 // chunks, BIN zero-copy) → version/extensions/uri buffer pre-checks →
@@ -65,12 +76,15 @@
 #include <functional>
 #include <map>
 #include <optional>
+#include <set>
 #include <string>
 #include <unordered_map>
 #include <unordered_set>
 #include <utility>
 #include <vector>
 
+#include "converters/glb/image.h"
+#include "converters/glb/paint.h"
 #include "converters/mesh/assemble.h"
 
 #include "u1c/converters.hpp"
@@ -307,6 +321,13 @@ struct DecodedPrim {
   std::string color;  // #RRGGBB
   Mesh mesh;          // degenerate triangles already filtered out
   size_t dropped = 0;
+  // Face-paint inputs (empty/absent = not paintable; a prim falls back to the
+  // flat color with the legacy warning when its texture cannot be consumed)
+  std::vector<float> uv;                    // 2N TEXCOORD_0, empty = none/invalid
+  std::vector<float> vcolor;                // 3N COLOR_0 linear RGB, empty = none
+  double factor[3] = {1, 1, 1};             // baseColorFactor linear (glTF default)
+  const cgltf_texture_view* base_tex = nullptr;  // null = untextured
+  const cgltf_material* mat = nullptr;      // paint-warning accounting (decode index ≠ raw index)
 };
 
 struct DecodedMesh {
@@ -411,6 +432,7 @@ Result<std::optional<DecodedPrim>> decode_primitive(
 
   // Material → color (texture/translucency warnings are enqueued by the
   // caller after per-material dedup)
+  out.mat = p->material;
   if (!p->material || !p->material->has_pbr_metallic_roughness) {
     out.color = "#808080";
   } else {
@@ -419,6 +441,54 @@ Result<std::optional<DecodedPrim>> decode_primitive(
     std::snprintf(hex, sizeof hex, "#%02X%02X%02X", linear_to_srgb_byte(f[0]),
                   linear_to_srgb_byte(f[1]), linear_to_srgb_byte(f[2]));
     out.color = hex;
+    for (int i = 0; i < 3; ++i) out.factor[i] = f[i];
+    out.base_tex = p->material->pbr_metallic_roughness.base_color_texture.texture
+                       ? &p->material->pbr_metallic_roughness.base_color_texture
+                       : nullptr;
+  }
+
+  // Paint inputs. Any defect (wrong type, count mismatch, short data,
+  // non-finite) drops just that input and the prim falls back to the flat
+  // color (robustness first — the legacy warning already covers the case)
+  const cgltf_accessor* uv_acc = nullptr;
+  const cgltf_accessor* col_acc = nullptr;
+  for (size_t i = 0; i < p->attributes_count; ++i) {
+    if (p->attributes[i].type == cgltf_attribute_type_texcoord &&
+        p->attributes[i].index == 0)
+      uv_acc = p->attributes[i].data;
+    else if (p->attributes[i].type == cgltf_attribute_type_color &&
+             p->attributes[i].index == 0)
+      col_acc = p->attributes[i].data;
+  }
+  if (uv_acc && uv_acc->type == cgltf_type_vec2 && uv_acc->count == nv) {
+    out.uv.resize(2 * nv);
+    if (cgltf_accessor_unpack_floats(uv_acc, out.uv.data(), out.uv.size()) !=
+        out.uv.size())
+      out.uv.clear();
+    else
+      for (float t : out.uv)
+        if (!std::isfinite(t)) {
+          out.uv.clear();
+          break;
+        }
+  }
+  if (col_acc &&
+      (col_acc->type == cgltf_type_vec3 || col_acc->type == cgltf_type_vec4) &&
+      col_acc->count == nv) {
+    const size_t nc = col_acc->type == cgltf_type_vec3 ? 3 : 4;  // alpha ignored
+    std::vector<float> raw(nc * nv);
+    if (cgltf_accessor_unpack_floats(col_acc, raw.data(), raw.size()) != raw.size()) {
+      raw.clear();  // short data: drop the input (unpack_floats zero-fills otherwise)
+    }
+    out.vcolor.resize(3 * nv);
+    bool fin = !raw.empty();
+    for (size_t i = 0; i < nv && fin; ++i)
+      for (int c = 0; c < 3; ++c) {
+        float v = raw.empty() ? 0.0f : raw[i * nc + c];
+        if (!std::isfinite(v)) fin = false;
+        out.vcolor[3 * i + c] = v;
+      }
+    if (!fin) out.vcolor.clear();
   }
   return std::optional<DecodedPrim>{std::move(out)};
 }
@@ -445,6 +515,11 @@ struct GlbScene {  // run_glb's decode product (shared by both passes)
   std::map<std::pair<size_t, size_t>, std::pair<size_t, size_t>> registry;
   std::vector<std::pair<size_t, size_t>> geom_src;  // asset → (mesh, primitive)
   std::vector<bool> geom_flip;                       // asset → mirrored (index winding-order flip)
+  // Parse-time baseColorTexture warnings (material → index into the shared
+  // warns vector): conversion erases the entries of materials whose texture
+  // was actually consumed by face painting; glb_scan keeps them all (the
+  // pre-parse surface always reports the raw material approximation)
+  std::vector<std::pair<const cgltf_material*, size_t>> tex_warns;
 };
 
 // Pass A: sign census (per-instance accumulation Σ=Σ_parent·σ_node) + cycle
@@ -737,13 +812,16 @@ Result<void> parse_glb_scene(const uint8_t* bytes, size_t size, GltfFile& gf,
           decode_primitive(p, warns, label + " primitive " + std::to_string(pi));
       if (!pr) return fail(pr.error());
       if (!pr.value().has_value()) continue;
-      // Material approximation warning (at most one per material: texture first, then non-opaque/translucent)
+      // Material approximation warning (at most one per material: texture first, then non-opaque/translucent).
+      // Texture warnings are recorded in s.tex_warns so conversion can erase
+      // them for materials that got face-painted (glb_scan keeps all)
       if (p->material && mat_names.count(p->material) &&
           !mat_warned.count(p->material) &&
           p->material->has_pbr_metallic_roughness) {
         const auto& pbr = p->material->pbr_metallic_roughness;
         const std::string& mn = mat_names.at(p->material);
         if (pbr.base_color_texture.texture) {
+          s.tex_warns.push_back({p->material, warns.size()});
           warns.push_back("material " + mn + " uses a baseColorTexture, approximated by the flat baseColorFactor color");
           mat_warned.insert(p->material);
         } else if (p->material->alpha_mode != cgltf_alpha_mode_opaque ||
@@ -800,15 +878,139 @@ Result<void> parse_glb_scene(const uint8_t* bytes, size_t size, GltfFile& gf,
   return {};
 }
 
+// ---- 5.5 Texture face painting ------------------------------------------------
+//
+// Per kept triangle of every paintable primitive a representative color:
+// bilinear texture samples at the 3 corner UVs + the UV centroid (v1 samples
+// the centroid as the plain average — wrong across UV seams, acceptable once
+// quantized), each × baseColorFactor × interpolated COLOR_0, in linear space;
+// the mean goes back out as #RRGGBB. One scene-wide greedy-ΔE palette (cap =
+// max_colors, threshold kPaintDeltaE) collects all triangles; AssetEntry
+// tri_paint then carries the palette index per kept triangle (mirrored
+// variants share it — the winding-order flip keeps the triangle order).
+// Returns the (mesh, decoded-prim) pairs whose baseColorTexture was actually
+// consumed (their parse-time warnings get erased by the caller).
+constexpr double kPaintDeltaE = 10.0;  // frontend pre-quantization merge threshold (CIE76)
+
+std::set<std::pair<size_t, size_t>> compute_texture_paint(GlbScene& s, size_t cap) {
+  std::set<std::pair<size_t, size_t>> consumed;
+  std::map<const cgltf_image*, std::optional<DecodedImage>> images;  // decode cache (failures cached)
+  std::map<const cgltf_texture*, TexSampler> samplers;               // w=0 marks unusable
+  const double* lut = paint_srgb_lut();
+  auto sampler_for = [&](const cgltf_texture* tex) -> const TexSampler* {
+    auto it = samplers.find(tex);
+    if (it != samplers.end()) return it->second.w > 0 ? &it->second : nullptr;
+    TexSampler ts;
+    ts.wrap_s = tex->sampler ? tex->sampler->wrap_s : 10497;  // glTF default REPEAT
+    ts.wrap_t = tex->sampler ? tex->sampler->wrap_t : 10497;
+    ts.srgb_lut = lut;
+    const cgltf_image* img = tex->image;
+    if (img && img->buffer_view && img->buffer_view->buffer &&
+        img->buffer_view->buffer->data) {  // embedded BIN only; uri images unusable
+      const auto* data = static_cast<const uint8_t*>(img->buffer_view->buffer->data) +
+                         img->buffer_view->offset;
+      auto [iit, inserted] = images.emplace(img, std::nullopt);
+      if (inserted) iit->second = decode_image_rgb(data, img->buffer_view->size, nullptr);
+      if (iit->second) {
+        ts.w = iit->second->w;
+        ts.h = iit->second->h;
+        ts.rgb = iit->second->rgb.data();  // map nodes + the decoded vector are stable
+      }
+    }
+    it = samplers.emplace(tex, ts).first;
+    return it->second.w > 0 ? &it->second : nullptr;
+  };
+
+  std::vector<std::string> tri_colors;  // concatenated per-prim (mesh, prim) in fixed order
+  std::vector<std::pair<size_t, std::pair<size_t, size_t>>> prim_order;
+  for (size_t mi = 0; mi < s.decoded.size(); ++mi)
+    for (size_t pi = 0; pi < s.decoded[mi].prims.size(); ++pi) {
+      const DecodedPrim& pr = s.decoded[mi].prims[pi];
+      const TexSampler* ts = nullptr;
+      if (pr.base_tex && pr.base_tex->texcoord == 0 && !pr.uv.empty()) {
+        ts = sampler_for(pr.base_tex->texture);
+        if (ts) consumed.insert({mi, pi});
+      }
+      if (!ts && pr.vcolor.empty()) continue;  // nothing paintable
+      prim_order.push_back({tri_colors.size(), {mi, pi}});
+      const size_t nt = pr.mesh.idx.size() / 3;
+      const float* uv = pr.uv.empty() ? nullptr : pr.uv.data();  // null = vcolor-only
+      const float* vc = pr.vcolor.empty() ? nullptr : pr.vcolor.data();
+      for (size_t k = 0; k < nt; ++k) {
+        const uint32_t* ix = &pr.mesh.idx[3 * k];
+        double acc[3] = {0, 0, 0};
+        // 4 sample points: 3 corners + the centroid (UV and vertex color alike)
+        double uvs[4][2] = {{0, 0}, {0, 0}, {0, 0}, {0, 0}};
+        double vcs[4][3] = {{1, 1, 1}, {1, 1, 1}, {1, 1, 1}, {1, 1, 1}};
+        if (uv) {
+          for (int corner = 0; corner < 3; ++corner) {
+            uvs[corner][0] = uv[2 * ix[corner]];
+            uvs[corner][1] = uv[2 * ix[corner] + 1];
+          }
+          uvs[3][0] = (uvs[0][0] + uvs[1][0] + uvs[2][0]) / 3;
+          uvs[3][1] = (uvs[0][1] + uvs[1][1] + uvs[2][1]) / 3;
+        }
+        for (int corner = 0; corner < 3 && vc; ++corner)
+          for (int c = 0; c < 3; ++c) vcs[corner][c] = vc[3 * ix[corner] + c];
+        if (vc)
+          for (int c = 0; c < 3; ++c)
+            vcs[3][c] = (vcs[0][c] + vcs[1][c] + vcs[2][c]) / 3;
+        for (int q = 0; q < 4; ++q) {
+          double tex[3] = {1, 1, 1};
+          if (ts) sample_uv(*ts, uvs[q][0], uvs[q][1], tex);
+          for (int c = 0; c < 3; ++c) acc[c] += tex[c] * pr.factor[c] * vcs[q][c];
+        }
+        char hex[8];
+        std::snprintf(hex, sizeof hex, "#%02X%02X%02X", linear_to_srgb_byte(acc[0] / 4),
+                      linear_to_srgb_byte(acc[1] / 4), linear_to_srgb_byte(acc[2] / 4));
+        tri_colors.push_back(hex);
+      }
+    }
+  if (tri_colors.empty()) return consumed;
+
+  std::vector<std::string> palette;
+  std::vector<uint8_t> mapping;
+  quantize_palette(tri_colors, cap, kPaintDeltaE, palette, mapping);
+  s.sc.paint_palette = std::move(palette);
+  auto dominant = [&s](const std::vector<uint8_t>& tp) {
+    if (tp.empty()) return -1;
+    std::vector<int> cnt(s.sc.paint_palette.size(), 0);
+    for (uint8_t v : tp) ++cnt[v];
+    size_t best = 0;
+    for (size_t i = 1; i < cnt.size(); ++i)
+      if (cnt[i] > cnt[best]) best = i;  // smallest index wins ties
+    return static_cast<int>(best);
+  };
+  // Slice the global mapping per prim and wire it into every asset
+  // referencing that prim (positive and mirrored variants share it)
+  std::map<std::pair<size_t, size_t>, std::vector<uint8_t>> prim_paint;
+  for (size_t r = 0; r < prim_order.size(); ++r) {
+    size_t begin = prim_order[r].first;
+    size_t end = r + 1 < prim_order.size() ? prim_order[r + 1].first : mapping.size();
+    prim_paint[prim_order[r].second].assign(
+        mapping.begin() + static_cast<std::ptrdiff_t>(begin),
+        mapping.begin() + static_cast<std::ptrdiff_t>(end));
+  }
+  for (size_t a = 0; a < s.geom_src.size(); ++a) {
+    auto it = prim_paint.find(s.geom_src[a]);
+    if (it == prim_paint.end()) continue;
+    s.sc.assets[a].tri_paint = it->second;
+    s.sc.assets[a].paint_default = dominant(it->second);
+  }
+  return consumed;
+}
+
 // options: the settings surface (same table and messages as manifest/mesh —
 // fully table-driven, slot keys + direct-write process keys in any flat
 // layout) + GLB-specific color_overrides (part name → #RRGGBB, key domain =
-// the glb_scan list — final model names) and max_colors (cap on the
-// color-clustering target slot count, 1-32, default 32).
+// the glb_scan list — final model names), max_colors (cap on the
+// color-clustering target slot count, 1-32, default 32) and paint_textures
+// (face-paint from textures/vertex colors, default on).
 struct GlbOptions {
   Settings settings;
   std::map<std::string, std::string> color_overrides;
   std::optional<int> max_colors;
+  bool paint_textures = true;
 };
 
 Result<GlbOptions> parse_glb_options(const Json& options) {
@@ -816,10 +1018,11 @@ Result<GlbOptions> parse_glb_options(const Json& options) {
     return fail(ErrKind::InvalidArgument, "options: must be an object");
   GlbOptions o;
   if (options.empty()) return o;
-  // The settings surface = options minus the two GLB-specific keys (the process-key whitelist is ruled on by parse_settings)
+  // The settings surface = options minus the GLB-specific keys (the process-key whitelist is ruled on by parse_settings)
   Json skeys = Json::object();
   for (auto it = options.begin(); it != options.end(); ++it)
-    if (it.key() != "color_overrides" && it.key() != "max_colors")
+    if (it.key() != "color_overrides" && it.key() != "max_colors" &&
+        it.key() != "paint_textures")
       skeys[it.key()] = it.value();
   if (!skeys.empty()) {
     Result<Settings> st = parse_settings(skeys);
@@ -845,6 +1048,12 @@ Result<GlbOptions> parse_glb_options(const Json& options) {
         v.get<long long>() < 1 || v.get<long long>() > 32)
       return fail(ErrKind::InvalidArgument, "options.max_colors: must be an integer in 1-32");
     o.max_colors = static_cast<int>(v.get<long long>());
+  }
+  if (options.contains("paint_textures")) {
+    const Json& v = options.at("paint_textures");
+    if (!v.is_boolean())
+      return fail(ErrKind::InvalidArgument, "options.paint_textures: must be a boolean");
+    o.paint_textures = v.get<bool>();
   }
   return o;
 }
@@ -873,6 +1082,39 @@ Result<Json> run_glb(const uint8_t* bytes, size_t size, const std::string& out,
   // ≤32 passes through 1:1)
   s.sc.settings = opt.settings;
   s.sc.max_colors = opt.max_colors.value_or(32);
+
+  // 11.6 Texture face painting (paint_textures off = the legacy flat-color
+  // path untouched). The parse-time baseColorTexture warnings of materials
+  // whose every textured primitive got painted are erased afterwards (a
+  // material counts as consumed only when painted prims == textured prims;
+  // the surviving warnings keep their text and relative order)
+  std::set<std::pair<size_t, size_t>> painted_prims;
+  if (opt.paint_textures)
+    painted_prims = compute_texture_paint(s, static_cast<size_t>(s.sc.max_colors));
+  if (!s.tex_warns.empty()) {
+    std::map<const cgltf_material*, std::pair<int, int>> tex_stat;  // (textured, painted)
+    for (size_t mi = 0; mi < s.decoded.size(); ++mi)
+      for (size_t pi = 0; pi < s.decoded[mi].prims.size(); ++pi) {
+        const DecodedPrim& pr = s.decoded[mi].prims[pi];
+        if (!pr.base_tex || !pr.mat) continue;
+        auto& st = tex_stat[pr.mat];
+        ++st.first;
+        if (painted_prims.count({mi, pi})) ++st.second;
+      }
+    std::vector<bool> drop(warns.size(), false);
+    for (const auto& [mat, ix] : s.tex_warns) {
+      auto st = tex_stat.find(mat);
+      if (st != tex_stat.end() && st->second.first > 0 &&
+          st->second.first == st->second.second)
+        drop[ix] = true;
+    }
+    std::vector<std::string> kept;
+    kept.reserve(warns.size());
+    for (size_t i = 0; i < warns.size(); ++i)
+      if (!drop[i]) kept.push_back(std::move(warns[i]));
+    warns = std::move(kept);
+  }
+
   if (!opt.color_overrides.empty()) {
     for (const auto& [name, color] : opt.color_overrides) {
       bool hit = false;
@@ -887,7 +1129,14 @@ Result<Json> run_glb(const uint8_t* bytes, size_t size, const std::string& out,
     }
     for (AssetEntry& e : s.sc.assets) {
       auto it = opt.color_overrides.find(e.name);
-      if (it != opt.color_overrides.end()) e.color = it->second;
+      if (it == opt.color_overrides.end()) continue;
+      e.color = it->second;
+      if (!e.tri_paint.empty()) {  // the explicit color wins over painting
+        e.tri_paint.clear();
+        e.paint_default = -1;
+        warns.push_back("options.color_overrides: part " + e.name +
+                        ": texture painting dropped in favor of the explicit color");
+      }
     }
   }
 

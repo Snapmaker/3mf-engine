@@ -174,9 +174,12 @@ Result<ThreemfBuffer> mesh_to_3mf_buffer(const MeshRequest& req);
 
 // GLB → 3MF: structure-preserving scene-graph mapping (always hung under a synthetic
 // root assembly that carries the glTF meters +Y-up → 3MF millimeters +Z-up conversion);
-// materials take baseColorFactor only; v1 mapping boundaries in the README GLB section.
+// baseColorFactor + embedded PNG/JPEG textures and COLOR_0 vertex colors quantize into
+// filament slots + per-triangle paint_color (Bambu/Orca face-paint carrier); v1 mapping
+// boundaries in the README GLB section.
 // Empty out_path = <stem>.3mf in the input's directory. options: settings keys (same as
-// manifest) + color_overrides{part name: #RRGGBB} + max_colors (1-32, default 32).
+// manifest) + color_overrides{part name: #RRGGBB} + max_colors (1-32, default 32) +
+// paint_textures (boolean, default true; false = the legacy flat baseColorFactor path).
 // Report = mesh report shape + source key (= glb_path).
 Result<Json> glb_to_3mf(const std::string& glb_path, const std::string& out_path = "",
                         const Json& options = Json::object());

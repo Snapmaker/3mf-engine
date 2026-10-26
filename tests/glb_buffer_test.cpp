@@ -27,7 +27,13 @@
 //      pass-through (trim/direct) / error surface + determinism (the color
 //      table is generated offline by work/gen_maxcolors_table.py; the
 //      expected values were verified by fully simulating align_count with
-//      the same script; the test embeds an independent ΔE self-check).
+//      the same script; the test embeds an independent ΔE self-check);
+//  10. texture face painting (paint_color): encode/decode gold table,
+//      checkerboard painted GLB (slots/extruder/report/warning erasure),
+//      16-hue quantize convergence under max_colors, single-color default
+//      slot omission, paint off = byte-identical legacy output, fallback
+//      family (old warning texts verbatim), COLOR_0 × factor, wrap modes,
+//      color_overrides, mirrored variant sharing the same painting.
 // Usage: u1c_glb_tests; the asset root defaults to exe/../.. (= repo root).
 #include <algorithm>
 #include <array>
@@ -37,6 +43,7 @@
 #include <cstdlib>
 #include <cstring>
 #include <filesystem>
+#include <set>
 #include <string>
 #include <vector>
 
@@ -47,6 +54,7 @@
 #include "pugixml.hpp"
 
 #include "base/threemf.h"
+#include "converters/mesh/assemble.h"  // detail::paint_color_of/parse_paint_color
 #include "u1c/converters.hpp"  // u1c::conv::glb_to_3mf(_buffer)
 #include "u1c/error.hpp"
 #include "u1c/json.hpp"
@@ -143,8 +151,9 @@ std::string jquatf(const float v[4]) {
 // buffer 0 (the GLB BIN chunk), 4-byte aligned.
 struct GlbBuilder {
   std::vector<uint8_t> bin;
-  std::string views, accessors, materials, meshes;
-  int nviews = 0, naccs = 0, nmats = 0, nmeshes = 0;
+  std::string views, accessors, materials, meshes, images, textures, samplers;
+  int nviews = 0, naccs = 0, nmats = 0, nmeshes = 0, nimages = 0, ntextures = 0,
+      nsamplers = 0;
 
   int add_view(const void* p, size_t n) {
     while (bin.size() % 4) bin.push_back(0);
@@ -164,6 +173,26 @@ struct GlbBuilder {
     accessors += "{\"bufferView\":" + std::to_string(bv) +
                  ",\"componentType\":5126,\"count\":" + std::to_string(v.size() / 3) +
                  ",\"type\":\"VEC3\"" + (sparse.empty() ? "" : ",\"sparse\":" + sparse) + "}";
+    return naccs - 1;
+  }
+
+  // VEC2/FLOAT (TEXCOORD_0)
+  int uv_acc(const std::vector<float>& v) {
+    int bv = add_view(v.data(), v.size() * sizeof(float));
+    if (naccs++) accessors += ",";
+    accessors += "{\"bufferView\":" + std::to_string(bv) +
+                 ",\"componentType\":5126,\"count\":" + std::to_string(v.size() / 2) +
+                 ",\"type\":\"VEC2\"}";
+    return naccs - 1;
+  }
+
+  // VEC3/VEC4 FLOAT (COLOR_0; comps = 3 or 4, alpha ignored by the kernel)
+  int color_acc(const std::vector<float>& v, int comps) {
+    int bv = add_view(v.data(), v.size() * sizeof(float));
+    if (naccs++) accessors += ",";
+    accessors += "{\"bufferView\":" + std::to_string(bv) +
+                 ",\"componentType\":5126,\"count\":" + std::to_string(v.size() / comps) +
+                 ",\"type\":\"" + std::string(comps == 3 ? "VEC3" : "VEC4") + "\"}";
     return naccs - 1;
   }
 
@@ -202,6 +231,35 @@ struct GlbBuilder {
     return nmats - 1;
   }
 
+  // Material with a baseColorTexture (face-paint input)
+  int mat_texture(double r, double g, double b, double a, int tex_ix) {
+    if (nmats++) materials += ",";
+    materials += "{\"pbrMetallicRoughness\":{\"baseColorFactor\":[" + jnum(r) + "," +
+                 jnum(g) + "," + jnum(b) + "," + jnum(a) +
+                 "],\"baseColorTexture\":{\"index\":" + std::to_string(tex_ix) + "}}}";
+    return nmats - 1;
+  }
+
+  // Embedded image (bufferView slice) + texture/sampler wiring
+  int image(const std::vector<uint8_t>& bytes) {
+    int bv = add_view(bytes.data(), bytes.size());
+    if (nimages++) images += ",";
+    images += "{\"bufferView\":" + std::to_string(bv) + ",\"mimeType\":\"image/png\"}";
+    return nimages - 1;
+  }
+  int sampler(int wrap_s, int wrap_t) {
+    if (nsamplers++) samplers += ",";
+    samplers += "{\"wrapS\":" + std::to_string(wrap_s) +
+                ",\"wrapT\":" + std::to_string(wrap_t) + "}";
+    return nsamplers - 1;
+  }
+  int texture(int image_ix, int sampler_ix = -1) {
+    if (ntextures++) textures += ",";
+    textures += "{\"source\":" + std::to_string(image_ix) +
+                (sampler_ix >= 0 ? ",\"sampler\":" + std::to_string(sampler_ix) : "") + "}";
+    return ntextures - 1;
+  }
+
   int add_mesh(const std::string& prims, const char* name = nullptr) {  // prims = "[{...}]"
     if (nmeshes++) meshes += ",";
     meshes += "{" + (name ? "\"name\":\"" + std::string(name) + "\"," : "") +
@@ -220,8 +278,11 @@ struct GlbBuilder {
     std::string json =
         "{\"asset\":{\"version\":\"2.0\"},\"scene\":0,\"scenes\":[{\"nodes\":" + roots +
         "}],\"nodes\":" + nodes + ",\"meshes\":[" + meshes + "],\"materials\":[" + materials +
-        "],\"accessors\":[" + accessors + "],\"bufferViews\":[" + views +
-        "],\"buffers\":[{\"byteLength\":" + std::to_string(bin.size()) +
+        "],\"accessors\":[" + accessors + "],\"bufferViews\":[" + views + "]" +
+        (nimages ? ",\"images\":[" + images + "]" : "") +
+        (ntextures ? ",\"textures\":[" + textures + "]" : "") +
+        (nsamplers ? ",\"samplers\":[" + samplers + "]" : "") +
+        ",\"buffers\":[{\"byteLength\":" + std::to_string(bin.size()) +
         (buffer_uri ? ",\"uri\":\"x.bin\"" : "") + "}]" + extra + "}";
     return pack_glb(json, bin);
   }
@@ -375,6 +436,93 @@ u1c::Result<u1c::ThreemfDoc> load_buffer(const std::string& path,
           path, std::string_view(reinterpret_cast<const char*>(bytes.data()), bytes.size())))
     return u1c::fail(u1c::ErrKind::Io, "failed to write buffer: " + path);
   return u1c::ThreemfDoc::load(path);
+}
+
+// ---- PNG synthesis (§10 painting tests) --------------------------------------
+// Minimal RGB8 PNG: zlib stream uses stored (uncompressed) DEFLATE blocks —
+// self-contained, no compression dependency; stb decodes stored blocks fine.
+uint32_t png_crc(const uint8_t* p, size_t n) {
+  uint32_t c = 0xFFFFFFFFu;
+  for (size_t i = 0; i < n; ++i) {
+    c ^= p[i];
+    for (int k = 0; k < 8; ++k) c = (c >> 1) ^ (0xEDB88320u & (0u - (c & 1)));
+  }
+  return c ^ 0xFFFFFFFFu;
+}
+
+void png_u32(std::vector<uint8_t>& out, uint32_t v) {
+  for (int i = 3; i >= 0; --i) out.push_back(static_cast<uint8_t>(v >> (8 * i)));
+}
+
+void png_chunk(std::vector<uint8_t>& out, const char* type, const std::vector<uint8_t>& data) {
+  png_u32(out, static_cast<uint32_t>(data.size()));
+  size_t at = out.size();
+  out.insert(out.end(), type, type + 4);
+  out.insert(out.end(), data.begin(), data.end());
+  png_u32(out, png_crc(out.data() + at, data.size() + 4));
+}
+
+std::vector<uint8_t> make_png(int w, int h, const std::vector<uint8_t>& rgb) {
+  // Scanlines: filter byte 0 + w*3 bytes each; raw stream ≤ 65535 per stored block
+  std::vector<uint8_t> raw;
+  for (int y = 0; y < h; ++y) {
+    raw.push_back(0);
+    raw.insert(raw.end(), rgb.begin() + y * w * 3, rgb.begin() + (y + 1) * w * 3);
+  }
+  std::vector<uint8_t> z{0x78, 0x01};  // zlib header, no dict, fastest
+  size_t at = 0;
+  do {
+    size_t n = std::min(raw.size() - at, static_cast<size_t>(65535));
+    bool final_block = at + n == raw.size();
+    z.push_back(final_block ? 1 : 0);  // stored block header (BFINAL + BTYPE=00)
+    z.push_back(static_cast<uint8_t>(n & 0xFF));
+    z.push_back(static_cast<uint8_t>(n >> 8));
+    z.push_back(static_cast<uint8_t>(~n & 0xFF));
+    z.push_back(static_cast<uint8_t>((~n >> 8) & 0xFF));
+    z.insert(z.end(), raw.begin() + at, raw.begin() + at + n);
+    at += n;
+  } while (at < raw.size());
+  uint32_t a = 1, b = 0;  // adler32
+  for (uint8_t v : raw) {
+    a = (a + v) % 65521;
+    b = (b + a) % 65521;
+  }
+  png_u32(z, (b << 16) | a);
+
+  std::vector<uint8_t> ihdr;
+  png_u32(ihdr, static_cast<uint32_t>(w));
+  png_u32(ihdr, static_cast<uint32_t>(h));
+  ihdr.insert(ihdr.end(), {8, 2, 0, 0, 0});  // 8-bit, RGB, deflate, adaptive, no filter
+  std::vector<uint8_t> png{0x89, 'P', 'N', 'G', '\r', '\n', 0x1A, '\n'};
+  png_chunk(png, "IHDR", ihdr);
+  png_chunk(png, "IDAT", z);
+  png_chunk(png, "IEND", {});
+  return png;
+}
+
+// paint_color attribute per triangle of an object file ("" = none)
+std::vector<std::string> object_paint_colors(const u1c::ThreemfDoc& doc, const char* entry) {
+  std::vector<std::string> out;
+  const std::string* xml = doc.get_text(entry);
+  if (!xml) return out;
+  pugi::xml_document xd;
+  if (!xd.load_string(xml->c_str())) return out;
+  for (pugi::xml_node t : xd.child("model").child("resources").child("object")
+                             .child("mesh").child("triangles").children("triangle"))
+    out.push_back(t.attribute("paint_color").as_string());
+  return out;
+}
+
+// Object-level extruder of Metadata/model_settings.config ("" = absent)
+std::string object_extruder(const u1c::ThreemfDoc& doc) {
+  const std::string* xml = doc.get_text("Metadata/model_settings.config");
+  if (!xml) return "";
+  pugi::xml_document xd;
+  if (!xd.load_string(xml->c_str())) return "";
+  for (pugi::xml_node m : xd.child("config").child("object").children("metadata"))
+    if (std::strcmp(m.attribute("key").as_string(), "extruder") == 0)
+      return m.attribute("value").as_string();
+  return "";
 }
 
 // Error assertion: kind + message substring
@@ -1272,6 +1420,454 @@ int main() {
         check(err_is(u1c::conv::glb_to_3mf_buffer(glb, opt), u1c::ErrKind::InvalidArgument,
                      "1-32"),
               what.c_str(), "");
+      }
+    }
+  }
+
+  // ---- 10. texture face painting (paint_color) ---------------------------------
+  {
+    auto warns_has = [](const u1c::Json& rep, const char* needle) {
+      for (const auto& w : rep["warnings"])
+        if (w.get<std::string>().find(needle) != std::string::npos) return true;
+      return false;
+    };
+
+    // 10.1 Encoding gold table: whole-triangle states (Orca bitstream closed
+    // form; anchors cross-checked against TriangleSelector::serialize output)
+    {
+      const std::pair<int, const char*> gold[] = {{1, "4"},  {2, "8"},  {3, "0C"}, {4, "1C"},
+                                                  {7, "4C"}, {16, "DC"}, {17, "EC"}, {18, "0FC"},
+                                                  {32, "EFC"}, {33, "0FFC"}};
+      bool enc = true, dec = true;
+      for (int n = 1; n <= 255; ++n) {
+        for (const auto& [v, s] : gold)
+          if (v == n) enc = enc && u1c::conv::detail::paint_color_of(n) == s;
+        dec = dec && u1c::conv::detail::parse_paint_color(u1c::conv::detail::paint_color_of(n)) == n;
+      }
+      check(enc, "10.1 paint_color_of gold anchors (single nibble, terminal chunk, F-chain)");
+      check(dec, "10.1 parse_paint_color inverts paint_color_of over 1..255");
+      check(u1c::conv::detail::paint_color_of(0).empty() &&
+                u1c::conv::detail::paint_color_of(256).empty() &&
+                u1c::conv::detail::paint_color_of(-1).empty(),
+            "10.1 out-of-range slots encode to empty");
+      const char* bad[] = {"", "C", "3", "0F", "4F", "FC", "0G", "4c"};
+      bool all_bad = true;
+      for (const char* b : bad)
+        all_bad = all_bad && u1c::conv::detail::parse_paint_color(b) == 0;
+      check(all_bad, "10.1 malformed paint_color strings decode to 0");
+    }
+
+    // 10.2 Checkerboard: 2 texels (red|green), one triangle per texel at pure
+    // texel-center UVs → 2 palette entries, 2 slots; dominant (red, tie →
+    // smaller index) drives extruder 1 and its triangle omits the attribute
+    {
+      GlbBuilder g;
+      int pa = g.pos_acc({0, 0, 0, 0.1f, 0, 0, 0, 0.1f, 0,
+                          0.3f, 0, 0, 0.4f, 0, 0, 0.3f, 0.1f, 0});
+      int ua = g.uv_acc({0.25f, 0.5f, 0.25f, 0.5f, 0.25f, 0.5f,
+                         0.75f, 0.5f, 0.75f, 0.5f, 0.75f, 0.5f});
+      int im = g.image(make_png(2, 1, {255, 0, 0, 0, 255, 0}));
+      int tx = g.texture(im);  // no sampler → glTF default REPEAT
+      int mt = g.mat_texture(1, 1, 1, 1, tx);
+      g.add_mesh("[{\"attributes\":{\"POSITION\":" + std::to_string(pa) +
+                 ",\"TEXCOORD_0\":" + std::to_string(ua) +
+                 "},\"material\":" + std::to_string(mt) + "}]", "paint_board");
+      std::vector<uint8_t> glb = g.build("{\"name\":\"paint_board\",\"mesh\":0}", "[0]");
+      u1c::Result<u1c::conv::ThreemfBuffer> r = u1c::conv::glb_to_3mf_buffer(glb);
+      check(r.has_value(), "10.2 checkerboard textured GLB converts",
+            r.has_value() ? "" : r.error().message);
+      if (r) {
+        const u1c::Json& rep = r.value().report;
+        check(!warns_has(rep, "baseColorTexture"),
+              "10.2 parse-time texture warning erased (every textured prim painted)");
+        const u1c::Json& pnt = rep["paint"];
+        check(pnt.value("assets", -1) == 1 && pnt.value("palette", -1) == 2 &&
+                  pnt.value("clamped", true) == false && pnt["used_slots"].size() == 2,
+              "10.2 paint report {assets:1, palette:2, used_slots 2, clamped:false}");
+        check(rep["models"][0].value("paint_colors", -1) == 2 &&
+                  rep["models"][0].value("extruder", -2) == 0,
+              "10.2 models row: paint_colors 2, extruder 0 (report is 0-based)");
+        u1c::Result<u1c::ThreemfDoc> doc = load_buffer(tmp + "/paint.3mf", r.value().data);
+        check(doc.has_value(), "10.2 painted output opens",
+              doc.has_value() ? "" : doc.error().message);
+        if (doc) {
+          std::vector<std::string> pc =
+              object_paint_colors(doc.value(), "3D/Objects/paint_board.model");
+          check(pc.size() == 2 && pc[0].empty() && pc[1] == "8",
+                "10.2 default-slot triangle omits paint_color; green triangle = state 2 \"8\"");
+          u1c::Result<u1c::Json> ps = doc.value().get_json("Metadata/project_settings.config");
+          check(ps && ps.value()["filament_colour"].size() == 2 &&
+                    ps.value()["filament_colour"][0] == "#FF0000" &&
+                    ps.value()["filament_colour"][1] == "#00FF00",
+                "10.2 filament_colour = [#FF0000, #00FF00] (no basematerials carrier)");
+          check(object_extruder(doc.value()) == "1",
+                "10.2 model_settings extruder = 1 (dominant palette color's slot)");
+        }
+      }
+    }
+
+    // 10.3 Hue convergence: 16 fully-saturated hues, one triangle per texel;
+    // adjacent ΔE > 10 → first 8 open the palette (max_colors cap), the rest
+    // map nearest. HSL→RGB implemented test-side (q/p formula, no kernel code)
+    {
+      auto hsl_byte = [](double h_deg) {
+        double h = h_deg / 360.0, q = 1.0, p = 0.0;  // s=1, l=0.5
+        auto ch = [&](double t) {
+          if (t < 0) t += 1;
+          if (t > 1) t -= 1;
+          if (t < 1.0 / 6) return p + (q - p) * 6 * t;
+          if (t < 0.5) return q;
+          if (t < 2.0 / 3) return p + (q - p) * (2.0 / 3 - t) * 6;
+          return p;
+        };
+        return std::array<int, 3>{static_cast<int>(ch(h + 1.0 / 3) * 255 + 0.5),
+                                  static_cast<int>(ch(h) * 255 + 0.5),
+                                  static_cast<int>(ch(h - 1.0 / 3) * 255 + 0.5)};
+      };
+      const int NH = 16;
+      std::vector<float> pos, uv;
+      std::vector<uint8_t> img;
+      for (int i = 0; i < NH; ++i) {
+        float x = i * 0.1f;
+        float u = (i + 0.5f) / NH;  // exact texel center: u*16-0.5 = i
+        for (int c = 0; c < 3; ++c) {
+          pos.insert(pos.end(), {x, 0, 0});
+          uv.insert(uv.end(), {u, 0.5f});
+        }
+        pos[static_cast<size_t>(9 * i) + 3] += 0.05f;  // vert 1 +x
+        pos[static_cast<size_t>(9 * i) + 8] = 0.05f;   // vert 2 +y
+        auto rgb = hsl_byte(i * 360.0 / NH);
+        img.insert(img.end(), {static_cast<uint8_t>(rgb[0]), static_cast<uint8_t>(rgb[1]),
+                               static_cast<uint8_t>(rgb[2])});
+      }
+      GlbBuilder g;
+      int pa = g.pos_acc(pos);
+      int ua = g.uv_acc(uv);
+      int im = g.image(make_png(NH, 1, img));
+      int tx = g.texture(im);
+      int mt = g.mat_texture(1, 1, 1, 1, tx);
+      g.add_mesh("[{\"attributes\":{\"POSITION\":" + std::to_string(pa) +
+                 ",\"TEXCOORD_0\":" + std::to_string(ua) +
+                 "},\"material\":" + std::to_string(mt) + "}]", "hues");
+      std::vector<uint8_t> glb = g.build("{\"name\":\"hues\",\"mesh\":0}", "[0]");
+      u1c::Json opt = u1c::Json{{"max_colors", 8}};
+      u1c::Result<u1c::conv::ThreemfBuffer> r = u1c::conv::glb_to_3mf_buffer(glb, opt);
+      check(r.has_value(), "10.3 16-hue GLB max_colors=8 converts",
+            r.has_value() ? "" : r.error().message);
+      if (r) {
+        const u1c::Json& rep = r.value().report;
+        const u1c::Json& pnt = rep["paint"];
+        const u1c::Json& ca = rep["count_align"];
+        check(pnt.value("palette", -1) == 8 && ca.value("k_out", -1) == 8 &&
+                  ca.value("status", std::string()) == "direct",
+              "10.3 palette clamped to 8 by first-hit greedy; 8 distinct slots pass 1:1 (direct)");
+        check(rep["models"][0].value("paint_colors", -1) == 8 &&
+                  pnt["used_slots"].size() == 8,
+              "10.3 all 8 slots exercised by the painted asset");
+        std::set<std::string> valid;
+        for (int j = 1; j <= 8; ++j) valid.insert(u1c::conv::detail::paint_color_of(j));
+        u1c::Result<u1c::ThreemfDoc> doc = load_buffer(tmp + "/hues.3mf", r.value().data);
+        bool paint_ok = doc.has_value();
+        if (paint_ok) {
+          std::vector<std::string> pc = object_paint_colors(doc.value(), "3D/Objects/hues.model");
+          paint_ok = pc.size() == static_cast<size_t>(NH);
+          bool seen_empty = false;
+          for (const std::string& v : pc) {
+            if (v.empty()) {
+              seen_empty = true;
+            } else if (!valid.count(v)) {
+              paint_ok = false;
+            }
+          }
+          paint_ok = paint_ok && seen_empty;  // dominant slot triangles omit the attribute
+        }
+        check(paint_ok, "10.3 16 triangles: values ⊆ slots 1..8 encodings, default slot omitted",
+              doc.has_value() ? "" : doc.error().message);
+        u1c::Result<u1c::conv::ThreemfBuffer> again = u1c::conv::glb_to_3mf_buffer(glb, opt);
+        bool det = again.has_value();
+        if (det) {
+          u1c::Result<u1c::ThreemfDoc> d2 =
+              load_buffer(tmp + "/hues2.3mf", again.value().data);
+          det = d2.has_value() && doc.has_value() && same_entries(doc.value(), d2.value());
+        }
+        check(det, "10.3 quantization deterministic across calls (identical entry bytes)");
+      }
+    }
+
+    // 10.4 Single-color texture → palette 1 → zero paint_color attributes;
+    // paint_textures=false = legacy path byte-identical to a flat-color GLB
+    {
+      auto build_red = [](bool textured) {
+        GlbBuilder g;
+        int pa = g.pos_acc({0, 0, 0, 0.1f, 0, 0, 0, 0.1f, 0,
+                            0.3f, 0, 0, 0.4f, 0, 0, 0.3f, 0.1f, 0});
+        std::string prim = "{\"attributes\":{\"POSITION\":" + std::to_string(pa);
+        if (textured) {
+          int ua = g.uv_acc({0.5f, 0.5f, 0.5f, 0.5f, 0.5f, 0.5f,
+                             0.5f, 0.5f, 0.5f, 0.5f, 0.5f, 0.5f});
+          int im = g.image(make_png(1, 1, {255, 0, 0}));
+          int tx = g.texture(im);
+          int mt = g.mat_texture(1, 0, 0, 1, tx);  // red factor = the painted fallback color
+          prim += ",\"TEXCOORD_0\":" + std::to_string(ua) + "},\"material\":" +
+                  std::to_string(mt);
+        } else {
+          int mt = g.mat_factor(1, 0, 0, 1);
+          prim += "},\"material\":" + std::to_string(mt);
+        }
+        prim += "}";
+        g.add_mesh("[" + prim + "]", "flat_red");
+        return g.build("{\"name\":\"flat_red\",\"mesh\":0}", "[0]");
+      };
+      std::vector<uint8_t> glb = build_red(true);
+      u1c::Result<u1c::conv::ThreemfBuffer> r = u1c::conv::glb_to_3mf_buffer(glb);
+      check(r.has_value(), "10.4 single-color texture converts",
+            r.has_value() ? "" : r.error().message);
+      if (r) {
+        const u1c::Json& pnt = r.value().report["paint"];
+        check(pnt.value("palette", -1) == 1 && pnt["used_slots"].size() == 1,
+              "10.4 palette collapses to 1; used_slots [1]");
+        u1c::Result<u1c::ThreemfDoc> doc = load_buffer(tmp + "/flat.3mf", r.value().data);
+        bool ok = doc.has_value();
+        if (ok) {
+          std::vector<std::string> pc =
+              object_paint_colors(doc.value(), "3D/Objects/flat_red.model");
+          ok = pc.size() == 2 && pc[0].empty() && pc[1].empty() &&
+               object_extruder(doc.value()) == "1";
+        }
+        check(ok, "10.4 both triangles on the default slot → no paint_color attributes, extruder 1");
+      }
+      u1c::Json off = u1c::Json{{"paint_textures", false}};
+      u1c::Result<u1c::conv::ThreemfBuffer> r2 = u1c::conv::glb_to_3mf_buffer(glb, off);
+      check(r2.has_value(), "10.4 paint_textures=false converts",
+            r2.has_value() ? "" : r2.error().message);
+      if (r2) {
+        const u1c::Json& rep = r2.value().report;
+        check(warns_has(rep, "uses a baseColorTexture, approximated by the flat baseColorFactor color"),
+              "10.4 legacy baseColorTexture warning back verbatim");
+        check(!rep.contains("paint") && !rep["models"][0].contains("paint_colors"),
+              "10.4 no paint report keys on the legacy path");
+        u1c::Result<u1c::conv::ThreemfBuffer> rf = u1c::conv::glb_to_3mf_buffer(build_red(false));
+        u1c::Result<u1c::ThreemfDoc> d_off = load_buffer(tmp + "/flat_off.3mf", r2.value().data);
+        u1c::Result<u1c::ThreemfDoc> d_flat = load_buffer(tmp + "/flat_ref.3mf", rf.value().data);
+        check(d_off.has_value() && d_flat.has_value() &&
+                  same_entries(d_off.value(), d_flat.value()),
+              "10.4 texture GLB with paint off ≡ flat-factor GLB byte-for-byte per entry");
+      }
+      check(err_is(u1c::conv::glb_to_3mf_buffer(glb, u1c::Json{{"paint_textures", 1}}),
+                   u1c::ErrKind::InvalidArgument, "options.paint_textures: must be a boolean"),
+            "10.4 non-boolean paint_textures → InvalidArgument", "");
+    }
+
+    // 10.5 Fallback family: undecodable/uri images, missing/non-finite
+    // TEXCOORD_0, basisu extension — every defect keeps the flat path, the
+    // old warning text verbatim and zero paint keys (attribute count
+    // mismatch is rejected by cgltf validation itself, before the kernel's
+    // own count guard)
+    {
+      auto fb_build = [](const char* mode) {
+        GlbBuilder g;
+        int pa = g.pos_acc({0, 0, 0, 0.1f, 0, 0, 0, 0.1f, 0,
+                            0.3f, 0, 0, 0.4f, 0, 0, 0.3f, 0.1f, 0});
+        std::string attrs = "\"POSITION\":" + std::to_string(pa);
+        if (std::strcmp(mode, "no-uv") != 0) {
+          int ua = std::strcmp(mode, "nan-uv") == 0
+                       ? g.uv_acc({std::nanf(""), 0.5f, 0.25f, 0.5f, 0.25f, 0.5f,
+                                   0.75f, 0.5f, 0.75f, 0.5f, 0.75f, 0.5f})
+                       : g.uv_acc({0.25f, 0.5f, 0.25f, 0.5f, 0.25f, 0.5f,
+                                   0.75f, 0.5f, 0.75f, 0.5f, 0.75f, 0.5f});
+          attrs += ",\"TEXCOORD_0\":" + std::to_string(ua);
+        }
+        std::string extra;
+        int mt;
+        if (std::strcmp(mode, "uri") == 0) {  // texture 0 injected via extra
+          mt = g.mat_texture(1, 0, 0, 1, 0);
+          extra = ",\"images\":[{\"uri\":\"x.png\"}],\"textures\":[{\"source\":0}]";
+        } else {
+          std::vector<uint8_t> bytes =
+              std::strcmp(mode, "badpng") == 0 || std::strcmp(mode, "basisu") == 0
+                  ? std::vector<uint8_t>{0x89, 'P', 'N', 'G', '\r', '\n', 0x1A, '\n',
+                                         0, 0, 0, 0, 0, 0, 0, 0}
+                  : make_png(2, 1, {255, 0, 0, 0, 255, 0});
+          int tx = g.texture(g.image(bytes));
+          mt = g.mat_texture(1, 0, 0, 1, tx);
+          if (std::strcmp(mode, "basisu") == 0)
+            extra = ",\"extensionsUsed\":[\"KHR_texture_basisu\"]";
+        }
+        g.add_mesh("[{\"attributes\":{" + attrs + "},\"material\":" + std::to_string(mt) +
+                   "}]", "fb");
+        return g.build("{\"name\":\"fb\",\"mesh\":0}", "[0]", extra);
+      };
+      const std::pair<const char*, const char*> cases[] = {
+          {"badpng", ""}, {"no-uv", ""}, {"nan-uv", ""}, {"uri", ""},
+          {"basisu", "unsupported extension KHR_texture_basisu"}};
+      for (const auto& [mode, extra_needle] : cases) {
+        std::string tag = std::string("10.5 ") + mode;
+        u1c::Result<u1c::conv::ThreemfBuffer> rr =
+            u1c::conv::glb_to_3mf_buffer(fb_build(mode));
+        check(rr.has_value(), (tag + " converts").c_str(),
+              rr.has_value() ? "" : rr.error().message);
+        if (rr) {
+          const u1c::Json& rep = rr.value().report;
+          check(warns_has(rep, "uses a baseColorTexture, approximated by the flat baseColorFactor color"),
+                (tag + ": legacy warning kept verbatim").c_str());
+          check(!rep.contains("paint") && !rep["models"][0].contains("paint_colors"),
+                (tag + ": flat path, no paint keys").c_str());
+          bool flat = false;
+          for (const auto& s : rep["filament_slots"])
+            if (s.value("color", std::string()) == "#FF0000") flat = true;
+          check(flat, (tag + ": flat factor #FF0000 in the slot table").c_str());
+          if (extra_needle[0])
+            check(warns_has(rep, extra_needle), (tag + ": extension warning present").c_str());
+        }
+      }
+    }
+
+    // 10.6 COLOR_0 (no texture): texel defaults white → color = factor ×
+    // vertex color in linear space; VEC4 alpha ignored
+    {
+      GlbBuilder g;
+      int pa = g.pos_acc({0, 0, 0, 0.1f, 0, 0, 0, 0.1f, 0});
+      int pb = g.pos_acc({0.5f, 0, 0, 0.6f, 0, 0, 0.5f, 0.1f, 0});
+      int ca = g.color_acc({1, 0, 0, 1, 0, 0, 1, 0, 0}, 3);
+      int cb = g.color_acc({0, 1, 0, 0.3f, 0, 1, 0, 0.3f, 0, 1, 0, 0.3f}, 4);
+      int ma = g.mat_factor(0.5, 0.5, 0.5, 1.0);
+      int mb = g.mat_factor(1, 1, 1, 1.0);
+      g.add_mesh("[{\"attributes\":{\"POSITION\":" + std::to_string(pa) +
+                 ",\"COLOR_0\":" + std::to_string(ca) + "},\"material\":" +
+                 std::to_string(ma) + "}]", "vc3");
+      g.add_mesh("[{\"attributes\":{\"POSITION\":" + std::to_string(pb) +
+                 ",\"COLOR_0\":" + std::to_string(cb) + "},\"material\":" +
+                 std::to_string(mb) + "}]", "vc4");
+      u1c::Result<u1c::conv::ThreemfBuffer> r = u1c::conv::glb_to_3mf_buffer(
+          g.build("[{\"name\":\"vc3\",\"mesh\":0},{\"name\":\"vc4\",\"mesh\":1}]", "[0,1]"));
+      check(r.has_value(), "10.6 vertex-colored GLB converts",
+            r.has_value() ? "" : r.error().message);
+      if (r) {
+        const u1c::Json& rep = r.value().report;
+        check(rep["paint"].value("palette", -1) == 2 &&
+                  rep["models"][0].value("paint_colors", -1) == 1 &&
+                  rep["models"][1].value("paint_colors", -1) == 1,
+              "10.6 both vcolor prims painted, 2 palette entries");
+        u1c::Result<u1c::ThreemfDoc> doc = load_buffer(tmp + "/vcol.3mf", r.value().data);
+        bool ok = doc.has_value();
+        if (ok) {
+          u1c::Result<u1c::Json> ps = doc.value().get_json("Metadata/project_settings.config");
+          ok = ps && ps.value()["filament_colour"].size() == 2 &&
+               ps.value()["filament_colour"][0] == "#BC0000" &&   // (1,0,0) × 0.5 linear
+               ps.value()["filament_colour"][1] == "#00FF00";     // alpha 0.3 ignored
+        }
+        check(ok, "10.6 filament_colour = [#BC0000, #00FF00] (linear multiply, alpha ignored)",
+              doc.has_value() ? "" : doc.error().message);
+      }
+    }
+
+    // 10.7 Wrap modes at u=1.25 on a 2×1 red|green image: REPEAT folds to
+    // texel 0 (red), CLAMP pins both taps to texel 1 (green), MIRRORED folds
+    // 0.75 onto texel 1 (green)
+    {
+      GlbBuilder g;
+      int im = g.image(make_png(2, 1, {255, 0, 0, 0, 255, 0}));
+      int t0 = g.texture(im);               // no sampler → glTF default REPEAT
+      int t1 = g.texture(im, g.sampler(33071, 33071));   // CLAMP_TO_EDGE
+      int t2 = g.texture(im, g.sampler(33648, 33648));   // MIRRORED_REPEAT
+      const char* names[3] = {"wrap_def", "wrap_clamp", "wrap_mirror"};
+      std::string nodes;
+      for (int i = 0; i < 3; ++i) {
+        float x = i * 0.5f;
+        int pa = g.pos_acc({x, 0, 0, x + 0.1f, 0, 0, x, 0.1f, 0});
+        int ua = g.uv_acc({1.25f, 0.5f, 1.25f, 0.5f, 1.25f, 0.5f});
+        int mt = g.mat_texture(1, 1, 1, 1, i == 0 ? t0 : i == 1 ? t1 : t2);
+        g.add_mesh("[{\"attributes\":{\"POSITION\":" + std::to_string(pa) +
+                   ",\"TEXCOORD_0\":" + std::to_string(ua) +
+                   "},\"material\":" + std::to_string(mt) + "}]", names[i]);
+        nodes += (i ? "," : "") + std::string("{\"name\":\"") + names[i] +
+                 "\",\"mesh\":" + std::to_string(i) + "}";
+      }
+      u1c::Result<u1c::conv::ThreemfBuffer> r =
+          u1c::conv::glb_to_3mf_buffer(g.build(nodes, "[0,1,2]"));
+      check(r.has_value(), "10.7 wrap-mode GLB converts",
+            r.has_value() ? "" : r.error().message);
+      if (r) {
+        const u1c::Json& rep = r.value().report;
+        check(rep["models"][0].value("extruder", -2) == 0 &&
+                  rep["models"][1].value("extruder", -2) == 1 &&
+                  rep["models"][2].value("extruder", -2) == 1,
+              "10.7 slots [REPEAT, CLAMP, MIRRORED] → extruders [0, 1, 1] (0-based)");
+        check(rep["paint"].value("palette", -1) == 2 &&
+                  rep["filament_slots"].size() == 2,
+              "10.7 two distinct sample colors (#FF0000 / #00FF00)");
+      }
+    }
+
+    // 10.8 color_overrides win over painting: tri_paint cleared, drop warning,
+    // explicit color becomes the only slot
+    {
+      GlbBuilder g;
+      int pa = g.pos_acc({0, 0, 0, 0.1f, 0, 0, 0, 0.1f, 0,
+                          0.3f, 0, 0, 0.4f, 0, 0, 0.3f, 0.1f, 0});
+      int ua = g.uv_acc({0.25f, 0.5f, 0.25f, 0.5f, 0.25f, 0.5f,
+                         0.75f, 0.5f, 0.75f, 0.5f, 0.75f, 0.5f});
+      int tx = g.texture(g.image(make_png(2, 1, {255, 0, 0, 0, 255, 0})));
+      int mt = g.mat_texture(1, 1, 1, 1, tx);
+      g.add_mesh("[{\"attributes\":{\"POSITION\":" + std::to_string(pa) +
+                 ",\"TEXCOORD_0\":" + std::to_string(ua) +
+                 "},\"material\":" + std::to_string(mt) + "}]", "paint_board");
+      u1c::Json ov = u1c::Json{{"color_overrides", u1c::Json{{"paint_board", "#123456"}}}};
+      u1c::Result<u1c::conv::ThreemfBuffer> r = u1c::conv::glb_to_3mf_buffer(
+          g.build("{\"name\":\"paint_board\",\"mesh\":0}", "[0]"), ov);
+      check(r.has_value(), "10.8 override over painting converts",
+            r.has_value() ? "" : r.error().message);
+      if (r) {
+        const u1c::Json& rep = r.value().report;
+        check(warns_has(rep, "texture painting dropped in favor of the explicit color") &&
+                  !warns_has(rep, "baseColorTexture"),
+              "10.8 drop warning emitted; texture warning still erased");
+        check(!rep.contains("paint") && rep["filament_slots"].size() == 1,
+              "10.8 painting gone, a single explicit-color slot");
+        u1c::Result<u1c::ThreemfDoc> doc = load_buffer(tmp + "/ovr.3mf", r.value().data);
+        bool ok = doc.has_value();
+        if (ok) {
+          std::vector<std::string> pc =
+              object_paint_colors(doc.value(), "3D/Objects/paint_board.model");
+          ok = pc.size() == 2 && pc[0].empty() && pc[1].empty();
+        }
+        check(ok, "10.8 no paint_color attributes after the override");
+      }
+    }
+
+    // 10.9 Mirrored variant shares the painting: one textured mesh instanced
+    // by a positive and a negative-scale node → equal tri_paint on both
+    {
+      GlbBuilder g;
+      int pa = g.pos_acc({0, 0, 0, 0.1f, 0, 0, 0, 0.1f, 0,
+                          0.3f, 0, 0, 0.4f, 0, 0, 0.3f, 0.1f, 0});
+      int ua = g.uv_acc({0.25f, 0.5f, 0.25f, 0.5f, 0.25f, 0.5f,
+                         0.75f, 0.5f, 0.75f, 0.5f, 0.75f, 0.5f});
+      int tx = g.texture(g.image(make_png(2, 1, {255, 0, 0, 0, 255, 0})));
+      int mt = g.mat_texture(1, 1, 1, 1, tx);
+      g.add_mesh("[{\"attributes\":{\"POSITION\":" + std::to_string(pa) +
+                 ",\"TEXCOORD_0\":" + std::to_string(ua) +
+                 "},\"material\":" + std::to_string(mt) + "}]", "tm");
+      std::string nodes =
+          "[{\"name\":\"tm\",\"mesh\":0,\"scale\":[1,1,1]},"
+          "{\"name\":\"tm\",\"mesh\":0,\"scale\":[-1,1,1]}]";
+      u1c::Result<u1c::conv::ThreemfBuffer> r =
+          u1c::conv::glb_to_3mf_buffer(g.build(nodes, "[0,1]"));
+      check(r.has_value(), "10.9 mirrored textured GLB converts",
+            r.has_value() ? "" : r.error().message);
+      if (r) {
+        check(r.value().report["paint"].value("assets", -1) == 2,
+              "10.9 both variants painted");
+        u1c::Result<u1c::ThreemfDoc> doc = load_buffer(tmp + "/mir.3mf", r.value().data);
+        bool ok = doc.has_value();
+        if (ok) {
+          std::vector<std::string> a = object_paint_colors(doc.value(), "3D/Objects/tm.model");
+          std::vector<std::string> b =
+              object_paint_colors(doc.value(), "3D/Objects/tm_mirrored.model");
+          ok = a.size() == 2 && a == b && a[1] == "8";  // b: {"", "8"} on both
+        }
+        check(ok, "10.9 tm and tm_mirrored carry identical paint_color {\"\", \"8\"}",
+              doc.has_value() ? "" : doc.error().message);
       }
     }
   }
