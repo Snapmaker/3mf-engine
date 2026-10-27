@@ -2,6 +2,7 @@
 
 #include <array>
 #include <cmath>
+#include <map>
 
 #include "components/config_modifier/filament.h"
 
@@ -76,6 +77,19 @@ void quantize_palette(const std::vector<std::string>& tri_colors, size_t cap, do
   palette.clear();
   mapping.clear();
   mapping.reserve(tri_colors.size());
+  // At or below the cap every distinct color passes through as its own entry
+  // (no merging); dedup in first-seen order decides which regime applies.
+  {
+    std::vector<std::string> uniq;
+    std::map<std::string, size_t> index;
+    for (const std::string& c : tri_colors)
+      if (index.emplace(c, uniq.size()).second) uniq.push_back(c);
+    if (uniq.size() <= cap) {
+      palette = std::move(uniq);
+      for (const std::string& c : tri_colors) mapping.push_back(index[c]);
+      return;
+    }
+  }
   for (const std::string& c : tri_colors) {
     long hit = -1;            // first palette entry within max_de
     size_t near_k = 0;        // nearest entry otherwise (cap reached)

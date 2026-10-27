@@ -1870,6 +1870,44 @@ int main() {
               doc.has_value() ? "" : doc.error().message);
       }
     }
+
+    // 10.10 Under the cap no merging: two close reds (ΔE ≈ 2 < 10) on one
+    // triangle each stay two palette entries — the greedy-ΔE merge only
+    // starts once distinct colors exceed max_colors
+    {
+      GlbBuilder g;
+      int pa = g.pos_acc({0, 0, 0, 0.1f, 0, 0, 0, 0.1f, 0,
+                          0.3f, 0, 0, 0.4f, 0, 0, 0.3f, 0.1f, 0});
+      int ua = g.uv_acc({0.25f, 0.5f, 0.25f, 0.5f, 0.25f, 0.5f,
+                         0.75f, 0.5f, 0.75f, 0.5f, 0.75f, 0.5f});
+      int tx = g.texture(g.image(make_png(2, 1, {255, 0, 0, 248, 0, 0})));
+      int mt = g.mat_texture(1, 1, 1, 1, tx);
+      g.add_mesh("[{\"attributes\":{\"POSITION\":" + std::to_string(pa) +
+                 ",\"TEXCOORD_0\":" + std::to_string(ua) +
+                 "},\"material\":" + std::to_string(mt) + "}]", "close_reds");
+      u1c::Result<u1c::conv::ThreemfBuffer> r =
+          u1c::conv::glb_to_3mf_buffer(g.build("{\"name\":\"close_reds\",\"mesh\":0}", "[0]"));
+      check(r.has_value(), "10.10 close-red GLB converts",
+            r.has_value() ? "" : r.error().message);
+      if (r) {
+        const u1c::Json& pnt = r.value().report["paint"];
+        check(pnt.value("palette", -1) == 2 && pnt["used_slots"].size() == 2,
+              "10.10 2 distinct colors ≤ cap → palette 2, both slots used");
+        u1c::Result<u1c::ThreemfDoc> doc = load_buffer(tmp + "/close.3mf", r.value().data);
+        bool ok = doc.has_value();
+        if (ok) {
+          std::vector<std::string> pc =
+              object_paint_colors(doc.value(), "3D/Objects/close_reds.model");
+          u1c::Result<u1c::Json> ps = doc.value().get_json("Metadata/project_settings.config");
+          ok = pc.size() == 2 && pc[0].empty() && pc[1] == "8" && ps &&
+               ps.value()["filament_colour"].size() == 2 &&
+               ps.value()["filament_colour"][0] == "#FF0000" &&
+               ps.value()["filament_colour"][1] == "#F80000";
+        }
+        check(ok, "10.10 colors pass through unmerged (#FF0000 / #F80000), pc {\"\", \"8\"}",
+              doc.has_value() ? "" : doc.error().message);
+      }
+    }
   }
 
   if (g_failed) {

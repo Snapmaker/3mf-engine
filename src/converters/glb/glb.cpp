@@ -38,8 +38,9 @@
 //  7. Texture face painting (Bambu Studio "Multi-Color" texture conversion
 //     equivalent): per kept triangle a representative color = bilinear
 //     texture samples (3 corner UVs + the UV centroid) × baseColorFactor ×
-//     COLOR_0 in linear space, quantized into one scene-wide greedy-ΔE
-//     palette (cap = max_colors) → AssetEntry.tri_paint → per-triangle
+//     COLOR_0 in linear space → one scene-wide palette: distinct colors at
+//     or below max_colors pass through unmerged, above it the greedy-ΔE
+//     merge kicks in → AssetEntry.tri_paint → per-triangle
 //     paint_color attributes. Fallbacks (undecodable/uri/basisu image, no or
 //     mismatched TEXCOORD_0, non-finite values, paint_textures off) keep the
 //     flat factor color and the legacy per-material warning verbatim;
@@ -884,13 +885,14 @@ Result<void> parse_glb_scene(const uint8_t* bytes, size_t size, GltfFile& gf,
 // bilinear texture samples at the 3 corner UVs + the UV centroid (v1 samples
 // the centroid as the plain average — wrong across UV seams, acceptable once
 // quantized), each × baseColorFactor × interpolated COLOR_0, in linear space;
-// the mean goes back out as #RRGGBB. One scene-wide greedy-ΔE palette (cap =
-// max_colors, threshold kPaintDeltaE) collects all triangles; AssetEntry
+// the mean goes back out as #RRGGBB. One scene-wide palette collects all
+// triangles: distinct colors ≤ max_colors pass through 1:1, above it the
+// greedy-ΔE merge (threshold kPaintDeltaE) applies; AssetEntry
 // tri_paint then carries the palette index per kept triangle (mirrored
 // variants share it — the winding-order flip keeps the triangle order).
 // Returns the (mesh, decoded-prim) pairs whose baseColorTexture was actually
 // consumed (their parse-time warnings get erased by the caller).
-constexpr double kPaintDeltaE = 10.0;  // frontend pre-quantization merge threshold (CIE76)
+constexpr double kPaintDeltaE = 10.0;  // over-cap greedy merge threshold (CIE76)
 
 std::set<std::pair<size_t, size_t>> compute_texture_paint(GlbScene& s, size_t cap) {
   std::set<std::pair<size_t, size_t>> consumed;

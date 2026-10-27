@@ -1,8 +1,9 @@
 // GLB face-paint computation leaves: texture sampling (bilinear, linear
-// space) and the first-seen-order ΔE greedy palette quantization feeding
-// AssetEntry.tri_paint. The color space is shared with the filament
-// clustering (CIE76 ΔE over the same sRGB->linear->Lab chain), so quantized
-// paint colors and mesh material colors land in one slot planning pass.
+// space) and the palette quantization feeding AssetEntry.tri_paint (distinct
+// colors pass through up to the cap, greedy ΔE merge above it). The color
+// space is shared with the filament clustering (CIE76 ΔE over the same
+// sRGB->linear->Lab chain), so quantized paint colors and mesh material
+// colors land in one slot planning pass.
 #pragma once
 
 #include <cstddef>
@@ -33,10 +34,10 @@ const double* paint_srgb_lut();
 void sample_uv(const TexSampler& s, double u, double v, double out[3]);
 
 /**
- * First-seen-order greedy palette quantization: a color within max_de of an
- * existing palette entry joins the first such entry; otherwise it opens a new
- * entry until cap is reached, past which it maps to the nearest entry
- * (deterministic: iteration order fixed, first hit wins ties).
+ * Two-regime palette quantization: at or below cap every distinct color
+ * passes through unmerged; above cap the first-seen greedy merge applies (a
+ * color within max_de of an entry joins the first such entry, new entries
+ * open until cap, past cap the nearest entry wins).
  * @param tri_colors per-triangle #RRGGBB representatives
  * @param cap        palette size cap (>=1)
  * @param palette    out: first-seen palette colors (size <= cap)
