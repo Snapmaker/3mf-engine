@@ -173,13 +173,16 @@ Result<Json> mesh_to_3mf(const MeshRequest& req);
 Result<ThreemfBuffer> mesh_to_3mf_buffer(const MeshRequest& req);
 
 // GLB → 3MF: structure-preserving scene-graph mapping (always hung under a synthetic
-// root assembly that carries the glTF meters +Y-up → 3MF millimeters +Z-up conversion);
-// baseColorFactor + embedded PNG/JPEG textures and COLOR_0 vertex colors quantize into
-// filament slots + per-triangle paint_color (Bambu/Orca face-paint carrier); v1 mapping
-// boundaries in the README GLB section.
+// root assembly that carries the glTF meters +Y-up → 3MF millimeters +Z-up conversion).
+// Multi-placement scenes (several meshes/primitives/instances/mirror signs) merge into
+// ONE model: per-placement transforms baked (mirror flips the winding), every mesh
+// color — texture, COLOR_0 or flat factor — rides the per-triangle paint_color palette
+// (Bambu/Orca face-paint carrier); single-placement scenes keep the flat slot path.
 // Empty out_path = <stem>.3mf in the input's directory. options: settings keys (same as
-// manifest) + color_overrides{part name: #RRGGBB} + max_colors (1-32, default 32) +
-// paint_textures (boolean, default true; false = the legacy flat baseColorFactor path).
+// manifest) + color_overrides{part name: #RRGGBB} (merged scenes repaint the named
+// variant's triangle region; names = the glb_scan list) + max_colors (1-32, default 32;
+// caps the paint palette) + paint_textures (boolean, default true; false disables
+// texture sampling only — merged scenes still paint flat/vertex colors).
 // Report = mesh report shape + source key (= glb_path).
 Result<Json> glb_to_3mf(const std::string& glb_path, const std::string& out_path = "",
                         const Json& options = Json::object());
@@ -190,9 +193,9 @@ Result<ThreemfBuffer> glb_to_3mf_buffer(const std::vector<uint8_t>& glb_bytes,
                                         const Json& options = Json::object());
 
 // GLB pre-scan (no assembly, no 3mf output): {models: [{name, color}], warnings: [...]}
-// — the final model name list (including dedup/multi-primitive/mirroring suffixes) is
-// exactly the key domain of color_overrides; the same file's list does not drift between
-// this call and conversion time.
+// — the variant name list (including dedup/multi-primitive/mirroring suffixes) is
+// exactly the key domain of color_overrides; conversion merges multi-placement scenes
+// into one model, but overrides keep addressing these variant names.
 Result<Json> glb_scan(const std::string& glb_path);
 
 // 3MF→3MF one-shot migration (no session): report same as engine::convert. Source zip

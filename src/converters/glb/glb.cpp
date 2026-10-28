@@ -29,9 +29,10 @@
 //     and line modes are skipped.
 //  6. Parameter surface v2: options = the four-key settings (same table and
 //     messages as manifest/mesh) + color_overrides overriding material color
-//     per part. The part list = the final model names returned by the
-//     glb_scan pre-parse (after name-pool dedup / multi-primitive _N /
-//     mixed-sign _mirrored suffixes, verbatim identical to conversion-time
+//     per mesh (merged scenes repaint the named variant's triangle regions).
+//     The part list = the final model names returned by the glb_scan
+//     pre-parse (after name-pool dedup / multi-primitive _N / mixed-sign
+//     _mirrored suffixes, verbatim identical to conversion-time
 //     register_variant — parsing determinism over the same file guarantees
 //     the two lists never drift); an unknown part name → InvalidArgument
 //     (stale configs must not be silently dropped).
@@ -47,6 +48,13 @@
 //     color_overrides beat painting. Image decode: PNG/JPEG only via the
 //     vendored stb_image (image.{h,cpp}); sampling/quantization in
 //     paint.{h,cpp}.
+//  8. Multi-mesh merging: scenes with more than one placement (meshes/
+//     primitives/instances/mirrors) collapse into ONE 3MF model — every
+//     occurrence's accumulated transform is baked into a concatenated mesh
+//     (a mirror flips the winding), all mesh colors (texture/vertex/flat
+//     factor) ride the face-paint palette, and the root assembly xf stays
+//     the sole component transform. Single-placement scenes keep the legacy
+//     layout (flat factor colors on filament slots, painting off).
 //
 // cgltf call sequence (fixed order): magic → cgltf_parse (GLB auto-splits
 // chunks, BIN zero-copy) → version/extensions/uri buffer pre-checks →
@@ -64,6 +72,7 @@
 #if defined(_MSC_VER)
 #pragma warning(push, 0)
 #endif
+#include <algorithm>
 #include <cgltf/cgltf.h>
 #if defined(_MSC_VER)
 #pragma warning(pop)
@@ -84,6 +93,7 @@
 #include <utility>
 #include <vector>
 
+#include "components/config_modifier/filament.h"
 #include "converters/glb/image.h"
 #include "converters/glb/paint.h"
 #include "converters/mesh/assemble.h"
@@ -147,6 +157,12 @@ class NamePool {
       if (used_.emplace(lower_key(dedup), 1).second) return dedup;
     }
   }
+
+  /** Free a taken name and its suffix counter (variant retirement at merge). */
+  void release(const std::string& name) { used_.erase(lower_key(name)); }
+
+  /** Whether a name is free (would operator() return it verbatim?). */
+  bool free(const std::string& name) const { return used_.find(lower_key(name)) == used_.end(); }
 
  private:
   // Pool key: ASCII-lowercased (the Windows case-insensitive convention)
@@ -894,7 +910,25 @@ Result<void> parse_glb_scene(const uint8_t* bytes, size_t size, GltfFile& gf,
 // consumed (their parse-time warnings get erased by the caller).
 constexpr double kPaintDeltaE = 10.0;  // over-cap greedy merge threshold (CIE76)
 
-std::set<std::pair<size_t, size_t>> compute_texture_paint(GlbScene& s, size_t cap) {
+/** Dominant palette index (most frequent; smallest index wins ties); -1 = empty. */
+int dominant_index(const std::vector<uint8_t>& tp, size_t palette_size) {
+  if (tp.empty()) return -1;
+  std::vector<int> cnt(palette_size, 0);
+  for (uint8_t v : tp)
+    if (v < palette_size) ++cnt[v];
+  size_t best = 0;
+  for (size_t i = 1; i < cnt.size(); ++i)
+    if (cnt[i] > cnt[best]) best = i;
+  return static_cast<int>(best);
+}
+
+// textures_enabled=false skips texture sampling only (vertex-color and flat
+// sampling stay on — merging needs every triangle painted); paint_flat=true
+// paints flat-factor primitives too (the merged single part has no per-part
+// slot colors to fall back on).
+std::set<std::pair<size_t, size_t>> compute_texture_paint(GlbScene& s, size_t cap,
+                                                          bool textures_enabled,
+                                                          bool paint_flat) {
   std::set<std::pair<size_t, size_t>> consumed;
   std::map<const cgltf_image*, std::optional<DecodedImage>> images;  // decode cache (failures cached)
   std::map<const cgltf_texture*, TexSampler> samplers;               // w=0 marks unusable
@@ -929,16 +963,21 @@ std::set<std::pair<size_t, size_t>> compute_texture_paint(GlbScene& s, size_t ca
     for (size_t pi = 0; pi < s.decoded[mi].prims.size(); ++pi) {
       const DecodedPrim& pr = s.decoded[mi].prims[pi];
       const TexSampler* ts = nullptr;
-      if (pr.base_tex && pr.base_tex->texcoord == 0 && !pr.uv.empty()) {
+      if (textures_enabled && pr.base_tex && pr.base_tex->texcoord == 0 &&
+          !pr.uv.empty()) {
         ts = sampler_for(pr.base_tex->texture);
         if (ts) consumed.insert({mi, pi});
       }
-      if (!ts && pr.vcolor.empty()) continue;  // nothing paintable
+      if (!ts && pr.vcolor.empty() && !paint_flat) continue;  // nothing paintable
       prim_order.push_back({tri_colors.size(), {mi, pi}});
       const size_t nt = pr.mesh.idx.size() / 3;
       const float* uv = pr.uv.empty() ? nullptr : pr.uv.data();  // null = vcolor-only
       const float* vc = pr.vcolor.empty() ? nullptr : pr.vcolor.data();
       for (size_t k = 0; k < nt; ++k) {
+        if (!ts && !vc) {  // flat prim: the factor color verbatim (#808080 without a material)
+          tri_colors.push_back(pr.color);
+          continue;
+        }
         const uint32_t* ix = &pr.mesh.idx[3 * k];
         double acc[3] = {0, 0, 0};
         // 4 sample points: 3 corners + the centroid (UV and vertex color alike)
@@ -974,15 +1013,6 @@ std::set<std::pair<size_t, size_t>> compute_texture_paint(GlbScene& s, size_t ca
   std::vector<uint8_t> mapping;
   quantize_palette(tri_colors, cap, kPaintDeltaE, palette, mapping);
   s.sc.paint_palette = std::move(palette);
-  auto dominant = [&s](const std::vector<uint8_t>& tp) {
-    if (tp.empty()) return -1;
-    std::vector<int> cnt(s.sc.paint_palette.size(), 0);
-    for (uint8_t v : tp) ++cnt[v];
-    size_t best = 0;
-    for (size_t i = 1; i < cnt.size(); ++i)
-      if (cnt[i] > cnt[best]) best = i;  // smallest index wins ties
-    return static_cast<int>(best);
-  };
   // Slice the global mapping per prim and wire it into every asset
   // referencing that prim (positive and mirrored variants share it)
   std::map<std::pair<size_t, size_t>, std::vector<uint8_t>> prim_paint;
@@ -997,9 +1027,233 @@ std::set<std::pair<size_t, size_t>> compute_texture_paint(GlbScene& s, size_t ca
     auto it = prim_paint.find(s.geom_src[a]);
     if (it == prim_paint.end()) continue;
     s.sc.assets[a].tri_paint = it->second;
-    s.sc.assets[a].paint_default = dominant(it->second);
+    s.sc.assets[a].paint_default = dominant_index(it->second, s.sc.paint_palette.size());
   }
   return consumed;
+}
+
+// ---- 5.6 Multi-mesh merging ----------------------------------------------------
+//
+// Multi-variant scenes (several meshes/primitives/instances/mirrors) collapse
+// into ONE 3MF model: every placement's accumulated edge transform is baked
+// into a concatenated mesh (a mirror flips the winding order), and each source
+// mesh's color rides the face-paint palette — the whole scene prints as a
+// single part painted per face. Single-placement scenes keep the legacy
+// multi-part layout untouched.
+
+constexpr size_t kPaintPaletteMax = 256;  // tri_paint index carrier is uint8_t
+
+// One variant occurrence: asset + accumulated edge matrix (row-vector
+// p'=p*M, glTF meter space; the root assembly xf stays out — it remains the
+// sole component transform of the merged part).
+struct PartPlacement {
+  size_t asset = 0;
+  double m[12] = {1, 0, 0, 0, 1, 0, 0, 0, 1, 0, 0, 0};
+};
+
+// Merge product + per-occurrence provenance (color_overrides region keying).
+struct MergeOut {
+  ParsedStl mesh;                              // baked concatenation
+  std::vector<std::string> names;              // per-occurrence variant name (scan key domain)
+  std::vector<std::pair<size_t, size_t>> tri;  // per-occurrence [begin, end) triangle range
+};
+
+/**
+ * Leaf occurrences in expand_scene order (a group's own resource first, then
+ * children pre-order; each child edge xf multiplies onto the ancestor chain).
+ * @param out appended placements (root assembly xf excluded)
+ * @return occurrence count
+ */
+size_t collect_placements(const GlbScene& s, std::vector<PartPlacement>& out) {
+  std::function<void(const TreeNode&, const double*)> walk_group;
+  std::function<void(const TreeNode&, const double*)> walk_child =
+      [&](const TreeNode& n, const double* suffix) {
+        double own[12], next[12];
+        n.xf.mat12(own);
+        mul12(own, suffix, next);  // this level: own * ancestors
+        if (n.children.empty()) {
+          if (!n.resource) return;
+          PartPlacement p;
+          p.asset = *n.resource;
+          std::memcpy(p.m, next, sizeof p.m);
+          out.push_back(p);
+          return;
+        }
+        walk_group(n, next);
+      };
+  walk_group = [&](const TreeNode& n, const double* suffix) {
+    if (n.resource) {  // group with its own asset: identity-transform occurrence
+      PartPlacement p;
+      p.asset = *n.resource;
+      std::memcpy(p.m, suffix, sizeof p.m);
+      out.push_back(p);
+    }
+    for (const TreeNode& c : n.children) walk_child(c, suffix);
+  };
+  double ident[12];
+  Xf{}.mat12(ident);
+  for (const TreeNode& n : s.sc.nodes) {
+    if (n.children.empty()) {  // GLB always nests under the root assembly (defensive)
+      if (!n.resource) continue;
+      PartPlacement p;
+      p.asset = *n.resource;
+      n.xf.mat12(p.m);
+      out.push_back(p);
+      continue;
+    }
+    walk_group(n, ident);
+  }
+  return out.size();
+}
+
+/** Determinant of the 3x3 linear part of a row-major 4x3 matrix. */
+double mat12_det(const double m[12]) {
+  return m[0] * (m[4] * m[8] - m[5] * m[7]) -
+         m[1] * (m[3] * m[8] - m[5] * m[6]) +
+         m[2] * (m[3] * m[7] - m[4] * m[6]);
+}
+
+/**
+ * Collapse the variant table into one asset: bakes every occurrence's
+ * accumulated transform into a concatenated mesh (double math, mirrored
+ * occurrences flip the winding), concatenates tri_paint in the same order and
+ * rewrites the scene to a single asset under the root assembly.
+ * @param pl placements from collect_placements (>1, caller-checked)
+ * @param out merged mesh + provenance
+ * @return true = Scene rewritten; false = layout unexpected, caller keeps legacy
+ */
+bool merge_variants(GlbScene& s, const std::vector<PartPlacement>& pl, MergeOut& out) {
+  if (pl.size() <= 1 || s.sc.nodes.size() != 1) return false;
+  // Merged part name, content-derived (the buffer API has no file name): the
+  // scene name (taken over from the synthetic root assembly, which falls back
+  // to its generated name), else the first occurrence's mesh base name.
+  std::string base;
+  if (s.d->scene->name && *s.d->scene->name) {
+    base = sanitize_name(s.d->scene->name);
+    s.pool.release(base);
+    s.sc.nodes[0].name = s.pool("assembly_" + std::to_string(++s.group_seq));
+  }
+  if (base.empty()) base = s.decoded[s.geom_src[pl[0].asset].first].base_name;
+  if (base.empty()) base = "model";
+
+  size_t total_v = 0, total_t = 0;
+  for (const PartPlacement& p : pl) {
+    const auto& [mi, pi] = s.geom_src[p.asset];
+    const DecodedPrim& pr = s.decoded[mi].prims[pi];
+    total_v += pr.mesh.pos.size() / 3;
+    total_t += pr.mesh.idx.size() / 3;
+    out.mesh.dropped_degenerate += pr.dropped;
+  }
+  out.mesh.mesh.pos.reserve(3 * total_v);
+  out.mesh.mesh.idx.reserve(3 * total_t);
+  out.mesh.binary = true;
+  out.mesh.bytes = 0;
+
+  std::vector<uint8_t> tri_paint;
+  tri_paint.reserve(total_t);
+  for (const PartPlacement& p : pl) {
+    const auto& [mi, pi] = s.geom_src[p.asset];
+    const DecodedPrim& pr = s.decoded[mi].prims[pi];
+    const AssetEntry& var = s.sc.assets[p.asset];
+    const size_t base_off = out.mesh.mesh.pos.size() / 3;
+    const size_t nv = pr.mesh.pos.size() / 3;
+    for (size_t v = 0; v < nv; ++v) {  // row-vector p*M, double math, back to float
+      const double x = pr.mesh.pos[3 * v], y = pr.mesh.pos[3 * v + 1],
+                   z = pr.mesh.pos[3 * v + 2];
+      for (int c = 0; c < 3; ++c)
+        out.mesh.mesh.pos.push_back(static_cast<float>(
+            x * p.m[c] + y * p.m[3 + c] + z * p.m[6 + c] + p.m[9 + c]));
+    }
+    const bool flip = mat12_det(p.m) < 0;  // mirrored occurrence: flip winding
+    const size_t nt = pr.mesh.idx.size() / 3;
+    out.tri.push_back({tri_paint.size(), tri_paint.size() + nt});
+    for (size_t t = 0; t < 3 * nt; t += 3) {
+      uint32_t a = pr.mesh.idx[t] + static_cast<uint32_t>(base_off);
+      uint32_t b = pr.mesh.idx[t + 1] + static_cast<uint32_t>(base_off);
+      uint32_t c = pr.mesh.idx[t + 2] + static_cast<uint32_t>(base_off);
+      if (flip) std::swap(b, c);
+      out.mesh.mesh.idx.push_back(a);
+      out.mesh.mesh.idx.push_back(b);
+      out.mesh.mesh.idx.push_back(c);
+    }
+    tri_paint.insert(tri_paint.end(), var.tri_paint.begin(), var.tri_paint.end());
+    out.names.push_back(var.name);
+  }
+
+  for (const AssetEntry& e : s.sc.assets) s.pool.release(e.name);
+  AssetEntry merged;
+  merged.name = s.pool(base);
+  merged.tri_paint = std::move(tri_paint);
+  merged.paint_default = dominant_index(merged.tri_paint, s.sc.paint_palette.size());
+  merged.color = merged.paint_default >= 0
+                     ? s.sc.paint_palette[static_cast<size_t>(merged.paint_default)]
+                     : s.sc.assets[pl[0].asset].color;
+  TreeNode leaf;  // sole part under the root assembly; the root xf stays the component transform
+  leaf.resource = 0;
+  s.sc.nodes[0].children = {std::move(leaf)};
+  s.sc.assets = {std::move(merged)};
+  s.geom_src.clear();
+  s.geom_flip.clear();
+  return true;
+}
+
+// ---- 5.7 Override region repaint ------------------------------------------------
+
+/** Uppercase #RRGGBB (palette entries are uppercase; overrides may arrive lowercase). */
+std::string upper_hex6(std::string c) {
+  for (char& ch : c)
+    if (ch >= 'a' && ch <= 'f') ch = static_cast<char>(ch - 'a' + 'A');
+  return c;
+}
+
+/**
+ * Palette index of an override color: equal entry reused, otherwise appended
+ * verbatim (explicit colors never join the ΔE merge).
+ * @param over_limit set true when the uint8_t carrier is full and the
+ *        nearest-ΔE entry was substituted
+ * @return palette index
+ */
+size_t palette_index_for(Scene& sc, const std::string& color, bool& over_limit) {
+  const std::string up = upper_hex6(color);
+  for (size_t i = 0; i < sc.paint_palette.size(); ++i)
+    if (sc.paint_palette[i] == up) return i;
+  if (sc.paint_palette.size() < kPaintPaletteMax) {
+    sc.paint_palette.push_back(up);
+    return sc.paint_palette.size() - 1;
+  }
+  over_limit = true;
+  size_t best = 0;
+  double best_d = fil::delta_e(up, sc.paint_palette[0]);
+  for (size_t i = 1; i < sc.paint_palette.size(); ++i) {
+    double d = fil::delta_e(up, sc.paint_palette[i]);
+    if (d < best_d) {
+      best_d = d;
+      best = i;
+    }
+  }
+  return best;
+}
+
+/** Drop unreferenced palette entries and remap tri_paint (override residue). */
+void compact_palette(Scene& sc) {
+  std::vector<bool> used(sc.paint_palette.size(), false);
+  for (const AssetEntry& e : sc.assets)
+    for (uint8_t v : e.tri_paint)
+      if (v < used.size()) used[v] = true;
+  std::vector<uint8_t> remap(sc.paint_palette.size(), 0);
+  std::vector<std::string> kept;
+  for (size_t i = 0; i < sc.paint_palette.size(); ++i)
+    if (used[i]) {
+      remap[i] = static_cast<uint8_t>(kept.size());
+      kept.push_back(sc.paint_palette[i]);
+    }
+  if (kept.size() == sc.paint_palette.size()) return;
+  sc.paint_palette = std::move(kept);
+  for (AssetEntry& e : sc.assets) {
+    for (uint8_t& v : e.tri_paint) v = remap[v];
+    e.paint_default = dominant_index(e.tri_paint, sc.paint_palette.size());
+    if (e.paint_default >= 0) e.color = sc.paint_palette[static_cast<size_t>(e.paint_default)];
+  }
 }
 
 // options: the settings surface (same table and messages as manifest/mesh —
@@ -1085,14 +1339,23 @@ Result<Json> run_glb(const uint8_t* bytes, size_t size, const std::string& out,
   s.sc.settings = opt.settings;
   s.sc.max_colors = opt.max_colors.value_or(32);
 
-  // 11.6 Texture face painting (paint_textures off = the legacy flat-color
-  // path untouched). The parse-time baseColorTexture warnings of materials
-  // whose every textured primitive got painted are erased afterwards (a
-  // material counts as consumed only when painted prims == textured prims;
-  // the surviving warnings keep their text and relative order)
+  // 11.6 Merge decision: more than one placement (several meshes/primitives/
+  // instances/mirrors) collapses into a single painted model; one placement
+  // keeps the legacy layout
+  std::vector<PartPlacement> placements;
+  collect_placements(s, placements);
+  const bool merge_mode = placements.size() > 1 && s.sc.nodes.size() == 1;
+
+  // 11.7 Texture face painting (paint_textures off disables texture sampling
+  // only — merged scenes still paint vertex/flat colors, else the single part
+  // would lose its per-mesh colors). The parse-time baseColorTexture warnings
+  // of materials whose every textured primitive got painted are erased
+  // afterwards (a material counts as consumed only when painted prims ==
+  // textured prims; the surviving warnings keep their text and relative order)
   std::set<std::pair<size_t, size_t>> painted_prims;
-  if (opt.paint_textures)
-    painted_prims = compute_texture_paint(s, static_cast<size_t>(s.sc.max_colors));
+  if (opt.paint_textures || merge_mode)
+    painted_prims = compute_texture_paint(s, static_cast<size_t>(s.sc.max_colors),
+                                          opt.paint_textures, merge_mode);
   if (!s.tex_warns.empty()) {
     std::map<const cgltf_material*, std::pair<int, int>> tex_stat;  // (textured, painted)
     for (size_t mi = 0; mi < s.decoded.size(); ++mi)
@@ -1117,39 +1380,74 @@ Result<Json> run_glb(const uint8_t* bytes, size_t size, const std::string& out,
     warns = std::move(kept);
   }
 
+  // 11.8 Multi-mesh merge into the single painted model
+  MergeOut mo;
+  const bool is_merged = merge_mode && merge_variants(s, placements, mo);
+
+  // 11.9 color_overrides: merged scenes repaint the named variant's triangle
+  // regions (a single part has no per-part slot colors to take over);
+  // single-part scenes keep the legacy whole-asset takeover
   if (!opt.color_overrides.empty()) {
-    for (const auto& [name, color] : opt.color_overrides) {
-      bool hit = false;
-      for (const AssetEntry& e : s.sc.assets)
-        if (e.name == name) {
-          hit = true;
-          break;
+    if (is_merged) {
+      for (const auto& [name, color] : opt.color_overrides) {
+        if (std::find(mo.names.begin(), mo.names.end(), name) == mo.names.end())
+          return fail(ErrKind::InvalidArgument,
+                      "options.color_overrides: unknown part: " + name);
+      }
+      AssetEntry& e = s.sc.assets[0];
+      const size_t nt = e.tri_paint.size();
+      for (const auto& [name, color] : opt.color_overrides) {
+        bool over_limit = false;
+        size_t ix = palette_index_for(s.sc, color, over_limit);
+        if (over_limit)
+          warns.push_back("options.color_overrides: part " + name +
+                          ": palette full, the nearest color applies");
+        for (size_t p = 0; p < mo.names.size(); ++p)
+          if (mo.names[p] == name) {
+            const size_t begin = std::min(mo.tri[p].first, nt);
+            const size_t end = std::min(mo.tri[p].second, nt);
+            std::fill(e.tri_paint.begin() + static_cast<std::ptrdiff_t>(begin),
+                      e.tri_paint.begin() + static_cast<std::ptrdiff_t>(end),
+                      static_cast<uint8_t>(ix));
+          }
+      }
+      compact_palette(s.sc);
+    } else {
+      for (const auto& [name, color] : opt.color_overrides) {
+        bool hit = false;
+        for (const AssetEntry& e : s.sc.assets)
+          if (e.name == name) {
+            hit = true;
+            break;
+          }
+        if (!hit)
+          return fail(ErrKind::InvalidArgument,
+                      "options.color_overrides: unknown part: " + name);
+      }
+      for (AssetEntry& e : s.sc.assets) {
+        auto it = opt.color_overrides.find(e.name);
+        if (it == opt.color_overrides.end()) continue;
+        e.color = it->second;
+        if (!e.tri_paint.empty()) {  // the explicit color wins over painting
+          e.tri_paint.clear();
+          e.paint_default = -1;
+          warns.push_back("options.color_overrides: part " + e.name +
+                          ": texture painting dropped in favor of the explicit color");
         }
-      if (!hit)
-        return fail(ErrKind::InvalidArgument,
-                    "options.color_overrides: unknown part: " + name);
-    }
-    for (AssetEntry& e : s.sc.assets) {
-      auto it = opt.color_overrides.find(e.name);
-      if (it == opt.color_overrides.end()) continue;
-      e.color = it->second;
-      if (!e.tri_paint.empty()) {  // the explicit color wins over painting
-        e.tri_paint.clear();
-        e.paint_default = -1;
-        warns.push_back("options.color_overrides: part " + e.name +
-                        ": texture painting dropped in favor of the explicit color");
       }
     }
   }
 
-  // 12. Geometry source: variant geometry = a verbatim copy of the decoded
-  // primitive (mirrored variants flip the winding order (a,c,b); degenerates
-  // were already filtered at decode time, and the winding-order flip does
-  // not change degeneracy)
+  // 12. Geometry source: merged scenes inject the baked concatenation;
+  // otherwise variant geometry = a verbatim copy of the decoded primitive
+  // (mirrored variants flip the winding order (a,c,b); degenerates were
+  // already filtered at decode time, and the winding-order flip does not
+  // change degeneracy)
   std::vector<std::pair<size_t, size_t>> geom_src = std::move(s.geom_src);
   std::vector<bool> geom_flip = std::move(s.geom_flip);
   const std::vector<DecodedMesh>* decoded = &s.decoded;
   auto load_mesh = [&](size_t i) -> Result<ParsedStl> {
+    if (is_merged) return mo.mesh;  // single asset, transforms already baked
     const auto& [mi, pi] = geom_src[i];
     const DecodedPrim& p = (*decoded)[mi].prims[pi];
     ParsedStl out;

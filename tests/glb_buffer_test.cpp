@@ -13,8 +13,8 @@
 //      M_edge·M_root (the test implements the matrix algebra independently,
 //      reusing no kernel code);
 //   3. matrix ≡ TRS byte-identical per entry + shear/zero-scale errors;
-//   4. mirroring: mixed-sign "_mirrored" variant + winding flip; pure
-//      negative adds no suffix but still flips winding;
+//   4. mirroring: mixed-sign instances merge into one model (baked mirror +
+//      winding flip); pure negative adds no suffix but still flips winding;
 //   5. strip/fan triangulation, degenerate counting, material colors (0.5
 //      linear → #BCBCBC / no material → #808080);
 //   6. buffer ≡ file version (entry-level byte equality + report equality
@@ -22,18 +22,23 @@
 //   7. error surface, 12 cases (classification + message text);
 //   8. options parameter surface (settings four keys + color_overrides) +
 //      glb_scan;
-//   9. max_colors color cap (1-32, default 32): 40 colors ΔE clustering
-//      (cluster) / max_colors=16 forced merge (forced_merge) / ≤N direct
-//      pass-through (trim/direct) / error surface + determinism (the color
-//      table is generated offline by work/gen_maxcolors_table.py; the
-//      expected values were verified by fully simulating align_count with
-//      the same script; the test embeds an independent ΔE self-check);
+//   9. max_colors color cap (1-32, default 32) end-to-end through the merged
+//      paint pipeline: 40 colors fold onto the 21 far heads at paint-time
+//      quantize (greedy ΔE 10; the near-duplicates sit at ΔE ≈ 8) → align_count
+//      trims 1:1 / max_colors=16 stops the palette at the first 16 heads →
+//      direct / ≤N pass-through / error surface + determinism (the color
+//      table is generated offline by work/gen_maxcolors_table.py; the test
+//      embeds an independent ΔE self-check);
 //  10. texture face painting (paint_color): encode/decode gold table,
 //      checkerboard painted GLB (slots/extruder/report/warning erasure),
 //      16-hue quantize convergence under max_colors, single-color default
 //      slot omission, paint off = byte-identical legacy output, fallback
 //      family (old warning texts verbatim), COLOR_0 × factor, wrap modes,
-//      color_overrides, mirrored variant sharing the same painting.
+//      color_overrides, mirrored variant sharing the same painting;
+//  11. multi-mesh merge: placements > 1 collapse into a single painted model
+//      (structure, transform bake, instances, flat→paint, override region
+//      repaint, _mirrored suffix keys, mirror+instance winding, paint off,
+//      single-mesh regression, buffer ≡ file, cap 1, naming edges).
 // Usage: u1c_glb_tests; the asset root defaults to exe/../.. (= repo root).
 #include <algorithm>
 #include <array>
@@ -543,6 +548,7 @@ std::vector<uint8_t> tri_glb(const float q[4], const float s[3], const float t[3
 }  // namespace
 
 int main() {
+  std::setvbuf(stdout, nullptr, _IONBF, 0);  // crash reports keep their output
   u1c::init(exe_asset_root(), exe_presets_dir());
 
   namespace fs = std::filesystem;
@@ -739,27 +745,22 @@ int main() {
     check(r.has_value(), "4.1 mixed mirroring converts", r.has_value() ? "" : r.error().message);
     if (r) {
       const u1c::Json& rep = r.value().report;
-      check(rep["models"].size() == 2 &&
-                rep["models"][0].value("name", std::string()) == "box" &&
-                rep["models"][1].value("name", std::string()) == "box_mirrored",
-            "4.1 mixed signs → two models box / box_mirrored");
+      check(rep["models"].size() == 1 &&
+                rep["models"][0].value("name", std::string()) == "box",
+            "4.1 mixed signs merge into a single model named after the mesh");
       u1c::Result<u1c::ThreemfDoc> doc = load_buffer(tmp + "/mirror.3mf", r.value().data);
-      std::vector<Tri> t0 = object_triangles(doc.value(), "3D/Objects/box.model");
-      std::vector<Tri> t1 = object_triangles(doc.value(), "3D/Objects/box_mirrored.model");
-      std::vector<std::array<double, 3>> v0 = object_vertices(doc.value(), "3D/Objects/box.model");
-      std::vector<std::array<double, 3>> v1 =
-          object_vertices(doc.value(), "3D/Objects/box_mirrored.model");
-      check(t0.size() == 1 && t1.size() == 1 && t0[0] == Tri{{0, 1, 2}} &&
-                t1[0] == Tri{{0, 2, 1}},
-            "4.2 mirrored variant triangles flip winding per group (v1,v3,v2)");
-      bool vsame = v0.size() == v1.size() && v0.size() == 3;
-      for (size_t i = 0; vsame && i < v0.size(); ++i)
-        vsame = v0[i] == v1[i];
-      check(vsame, "4.3 mirrored variant vertices identical to the original (no vertex duplication, index flip only)");
+      std::vector<Tri> t = object_triangles(doc.value(), "3D/Objects/box.model");
+      std::vector<std::array<double, 3>> v = object_vertices(doc.value(), "3D/Objects/box.model");
+      check(t.size() == 2 && t[0] == Tri{{0, 1, 2}} && t[1] == Tri{{3, 5, 4}},
+            "4.2 mirrored occurrence baked with flipped winding (offset copy, v1,v3,v2)");
+      bool bake = v.size() == 6 &&
+                  std::fabs(v[1][0] - 0.1) < 1e-6 && std::fabs(v[4][0] + 0.1) < 1e-6 &&
+                  std::fabs(v[2][1] - 0.1) < 1e-6 && std::fabs(v[5][1] - 0.1) < 1e-6;
+      check(bake, "4.3 mirrored occurrence vertices x-negated in place (baked into one part)");
       const u1c::Json& objs = rep["objects"];
       check(objs.size() == 1 && objs[0].value("kind", std::string()) == "assembly" &&
-                objs[0]["parts"].size() == 2,
-            "4.4 single container (root assembly) with two parts");
+                objs[0]["parts"].size() == 1,
+            "4.4 single container (root assembly) with one merged part");
     }
     // Pure negative: single instance scale(-1,1,1) → base name without suffix, winding still flips
     GlbBuilder g2;
@@ -1033,7 +1034,8 @@ int main() {
       }
     }
 
-    // 8.2 color_overrides: full override with one color → single slot; partial override → material color kept
+    // 8.2 color_overrides (merged): full override → palette compacted to the
+    // explicit color; partial override → region repaint keeps the other colors
     {
       u1c::Json both = u1c::Json{{"color_overrides",
                                   u1c::Json{{"gray", "#112233"}, {"plain", "#112233"}}}};
@@ -1041,24 +1043,30 @@ int main() {
       check(r.has_value(), "8.2 full override converts", r.has_value() ? "" : r.error().message);
       if (r) {
         const u1c::Json& rep = r.value().report;
-        check(rep["filament_slots"].size() == 1 &&
-                  slot_of(rep, "#112233") != nullptr &&
-                  (*slot_of(rep, "#112233"))["models"].size() == 2,
-              "8.2 full override with one color → a single filament slot holding both parts");
+        check(rep["filament_slots"].size() == 1 && slot_of(rep, "#112233") != nullptr &&
+                  rep["paint"].value("palette", -1) == 1,
+              "8.2 full override with one color → single slot, palette compacted to #112233");
         check(slot_of(rep, "#BCBCBC") == nullptr && slot_of(rep, "#808080") == nullptr,
-              "8.2 material default colors no longer split into slots");
+              "8.2 original mesh colors repainted away (no dead palette entries)");
       }
       u1c::Json part = u1c::Json{{"color_overrides", u1c::Json{{"plain", "#445566"}}}};
       u1c::Result<u1c::conv::ThreemfBuffer> r2 = u1c::conv::glb_to_3mf_buffer(build_two(), part);
       check(r2.has_value(), "8.2 partial override converts", r2.has_value() ? "" : r2.error().message);
       if (r2) {
         const u1c::Json& rep = r2.value().report;
-        const u1c::Json* s1 = slot_of(rep, "#BCBCBC");
-        const u1c::Json* s2 = slot_of(rep, "#445566");
-        check(s1 && s2 && (*s1)["models"].size() == 1 &&
-                  (*s1)["models"][0].get<std::string>() == "gray" &&
-                  (*s2)["models"][0].get<std::string>() == "plain",
-              "8.2 partial override: gray keeps material color #BCBCBC, plain switches to #445566");
+        const u1c::Json& slots = rep["filament_slots"];
+        check(slots.size() == 2 &&
+                  slots[0].value("color", std::string()) == "#BCBCBC" &&
+                  slots[1].value("color", std::string()) == "#445566",
+              "8.2 partial override: gray keeps #BCBCBC, plain region repainted #445566");
+        u1c::Result<u1c::ThreemfDoc> doc = load_buffer(tmp + "/ovr_p.3mf", r2.value().data);
+        bool ok = doc.has_value();
+        if (ok) {
+          std::vector<std::string> pc = object_paint_colors(doc.value(), "3D/Objects/gray.model");
+          ok = pc.size() == 2 && pc[0].empty() && pc[1] == "8";
+        }
+        check(ok, "8.2 partial override paints the plain region, gray stays the default slot",
+              doc.has_value() ? "" : doc.error().message);
       }
     }
 
@@ -1176,17 +1184,13 @@ int main() {
       check(colors_ok, "8.5 scan default color = material-derived (no material #808080)");
       check(warn_ok, "8.5 scan warnings contain the unreferenced mesh warning");
 
-      // scan name list ≡ conversion report name list (deterministic parse of the same file)
+      // Merged conversion collapses the scan variants into one model named
+      // after the first variant's mesh base name; the scan list remains the
+      // color_overrides key domain
       u1c::Result<u1c::conv::ThreemfBuffer> cv = u1c::conv::glb_to_3mf_buffer(glb);
-      bool same = sc && cv;
-      if (same) {
-        const u1c::Json& rm = cv.value().report["models"];
-        same = rm.size() == sc.value()["models"].size();
-        for (size_t i = 0; same && i < rm.size(); ++i)
-          same = rm[i].value("name", std::string()) ==
-                 sc.value()["models"][i].value("name", std::string());
-      }
-      check(same, "8.5 scan and convert model name lists match verbatim (color_overrides key domain)");
+      bool one = sc && cv && cv.value().report["models"].size() == 1 &&
+                 cv.value().report["models"][0].value("name", std::string()) == "box";
+      check(one, "8.5 convert collapses the scan variant list into a single model");
 
       // scan error surface: missing file → NotFound; bad magic → Parse
       check(err_is(u1c::conv::glb_scan(tmp + "/no_such.glb"), u1c::ErrKind::NotFound,
@@ -1199,7 +1203,7 @@ int main() {
     }
   }
 
-  // ---- 9. max_colors color cap (1-32, default 32; >N clusters colors down to ≤N) ------------------
+  // ---- 9. max_colors color cap through the merged paint pipeline (quantize cap = max_colors) ------
   {
     // Color table (generated and verified offline by work/gen_maxcolors_table.py):
     // 21 far-color heads pairwise ΔE(CIE76) ≥ 41 > the clustering threshold 40
@@ -1252,7 +1256,7 @@ int main() {
         {{0.938685728, 0.391572478, 0.991102097}, "#F8A8FE"},
         {{1, 0.341914425, 0.318546778}, "#FF9E99"},
     };
-    const int NFAR = 21, NDUP = 19, NTOTAL = 40;
+    const int NFAR = 21, NDUP = 19;
 
     // Independent ΔE self-check (mirrors the filament.cpp formula, reusing no
     // kernel code): far colors pairwise ≥ 41; each near-duplicate's nearest
@@ -1321,34 +1325,34 @@ int main() {
       return g.build(nodes, "[" + roots + "]");  // roots needs the brackets (see the §1 case)
     };
 
-    // 9.1 Default (32): 40 colors → greedy 21 clusters ≤ 32 → cluster,
-    //     merges=19; slot colors = far-head order (cluster heads); the
-    //     grouping union covers 0..39; deterministic across calls
+    // 9.1 Default (32): the merged pipeline quantizes at paint time — the 19
+    //     near-duplicates (ΔE ≈ 8 ≤ 10) fold into their heads, far heads pass
+    //     pairwise ≥ 41 → palette 21; align_count then sees 21 ≤ 32 → trim
     {
       std::vector<uint8_t> glb = build_n(NFAR, true);
       u1c::Result<u1c::conv::ThreemfBuffer> r = u1c::conv::glb_to_3mf_buffer(glb);
       check(r.has_value(), "9.1 40-color default converts", r.has_value() ? "" : r.error().message);
       if (r) {
         const u1c::Json& ca = r.value().report["count_align"];
-        check(ca.value("n_source", -1) == NTOTAL && ca.value("m_template", -1) == 32 &&
+        check(ca.value("n_source", -1) == NFAR && ca.value("m_template", -1) == 32 &&
                   ca.value("k_out", -1) == NFAR &&
-                  ca.value("status", std::string()) == "cluster" &&
+                  ca.value("status", std::string()) == "trim" &&
                   ca.value("forced", true) == false &&
-                  ca["merges"].size() == NDUP,
-              "9.1 count_align = 40→21 cluster (greedy merges 19, forced merge not triggered)");
+                  ca["merges"].size() == 0,
+              "9.1 paint-time quantize folds 40 colors onto the 21 heads; align_count trims 1:1");
         const u1c::Json& slots = r.value().report["filament_slots"];
         check(slots.size() == NFAR, "9.1 outputs 21 slots (≤ 32)");
         bool head_order = slots.size() == NFAR;
         for (int i = 0; head_order && i < NFAR; ++i)
           head_order = slots[i].value("color", std::string()) == far21[i].hex;
         check(head_order, "9.1 slot colors = far-head order (representative color is the first of each group)");
-        std::vector<bool> hit(NTOTAL, false);
+        std::vector<bool> hit(NFAR, false);
         int covered = 0;
         for (const auto& s : slots)
           for (int si : s["source_indices"]) {
             if (!hit[si]) { hit[si] = true; ++covered; }
           }
-        check(covered == NTOTAL, "9.1 grouping union covers exactly 0..39 (no color loss)");
+        check(covered == NFAR, "9.1 grouping union covers exactly 0..20 (each head one distinct color)");
         u1c::Result<u1c::conv::ThreemfBuffer> r2 = u1c::conv::glb_to_3mf_buffer(glb);
         bool det = r2.has_value();
         if (det) {
@@ -1362,7 +1366,8 @@ int main() {
       }
     }
 
-    // 9.2 max_colors=16: 21 clusters > 16 → nearest cluster pairs force-merged down to exactly 16 (forced_merge)
+    // 9.2 max_colors=16: paint-time quantize stops opening entries at the cap
+    //     → palette = the first 16 heads, the rest map nearest; align_count direct
     {
       std::vector<uint8_t> glb = build_n(NFAR, true);
       u1c::Json opt = u1c::Json{{"max_colors", 16}};
@@ -1370,11 +1375,23 @@ int main() {
       check(r.has_value(), "9.2 max_colors=16 converts", r.has_value() ? "" : r.error().message);
       if (r) {
         const u1c::Json& ca = r.value().report["count_align"];
-        check(ca.value("n_source", -1) == NTOTAL && ca.value("m_template", -1) == 16 &&
+        const u1c::Json& slots = r.value().report["filament_slots"];
+        bool head16 = slots.size() == 16;  // set equality: dominant-first rotates the order
+        if (head16) {
+          std::vector<std::string> got, want;
+          for (int i = 0; i < 16; ++i) {
+            got.push_back(slots[static_cast<size_t>(i)].value("color", std::string()));
+            want.push_back(far21[i].hex);
+          }
+          std::sort(got.begin(), got.end());
+          std::sort(want.begin(), want.end());
+          head16 = got == want;
+        }
+        check(ca.value("n_source", -1) == 16 && ca.value("m_template", -1) == 16 &&
                   ca.value("k_out", -1) == 16 &&
-                  ca.value("status", std::string()) == "forced_merge" &&
-                  ca.value("forced", false) == true && ca["merges"].size() == 14,
-              "9.2 count_align = 40→16 forced_merge (5 forced merges + 19 greedy)");
+                  ca.value("status", std::string()) == "direct" &&
+                  ca.value("forced", true) == false && ca["merges"].size() == 0 && head16,
+              "9.2 palette capped at the first 16 heads; slots = far21[0..15] as a set");
       }
     }
 
@@ -1745,16 +1762,19 @@ int main() {
       if (r) {
         const u1c::Json& rep = r.value().report;
         check(rep["paint"].value("palette", -1) == 2 &&
-                  rep["models"][0].value("paint_colors", -1) == 1 &&
-                  rep["models"][1].value("paint_colors", -1) == 1,
-              "10.6 both vcolor prims painted, 2 palette entries");
+                  rep["paint"].value("assets", -1) == 1 &&
+                  rep["models"].size() == 1 &&
+                  rep["models"][0].value("paint_colors", -1) == 2,
+              "10.6 both vcolor prims painted into one merged model, 2 palette entries");
         u1c::Result<u1c::ThreemfDoc> doc = load_buffer(tmp + "/vcol.3mf", r.value().data);
         bool ok = doc.has_value();
         if (ok) {
           u1c::Result<u1c::Json> ps = doc.value().get_json("Metadata/project_settings.config");
+          std::vector<std::string> pc = object_paint_colors(doc.value(), "3D/Objects/vc3.model");
           ok = ps && ps.value()["filament_colour"].size() == 2 &&
                ps.value()["filament_colour"][0] == "#BC0000" &&   // (1,0,0) × 0.5 linear
-               ps.value()["filament_colour"][1] == "#00FF00";     // alpha 0.3 ignored
+               ps.value()["filament_colour"][1] == "#00FF00" &&   // alpha 0.3 ignored
+               pc.size() == 2 && pc[0].empty() && pc[1] == "8";
         }
         check(ok, "10.6 filament_colour = [#BC0000, #00FF00] (linear multiply, alpha ignored)",
               doc.has_value() ? "" : doc.error().message);
@@ -1789,12 +1809,14 @@ int main() {
             r.has_value() ? "" : r.error().message);
       if (r) {
         const u1c::Json& rep = r.value().report;
-        check(rep["models"][0].value("extruder", -2) == 0 &&
-                  rep["models"][1].value("extruder", -2) == 1 &&
-                  rep["models"][2].value("extruder", -2) == 1,
-              "10.7 slots [REPEAT, CLAMP, MIRRORED] → extruders [0, 1, 1] (0-based)");
-        check(rep["paint"].value("palette", -1) == 2 &&
-                  rep["filament_slots"].size() == 2,
+        const u1c::Json& slots = rep["filament_slots"];
+        check(slots.size() == 2 &&
+                  slots[0].value("color", std::string()) == "#00FF00" &&
+                  slots[1].value("color", std::string()) == "#FF0000" &&
+                  rep["models"].size() == 1 &&
+                  rep["models"][0].value("extruder", -2) == 0,
+              "10.7 samples [REPEAT, CLAMP, MIRRORED] → dominant green slot first, extruder 0 (0-based)");
+        check(rep["paint"].value("palette", -1) == 2,
               "10.7 two distinct sample colors (#FF0000 / #00FF00)");
       }
     }
@@ -1856,17 +1878,18 @@ int main() {
       check(r.has_value(), "10.9 mirrored textured GLB converts",
             r.has_value() ? "" : r.error().message);
       if (r) {
-        check(r.value().report["paint"].value("assets", -1) == 2,
-              "10.9 both variants painted");
+        check(r.value().report["paint"].value("assets", -1) == 1,
+              "10.9 mirrored instances painted inside the single merged model");
         u1c::Result<u1c::ThreemfDoc> doc = load_buffer(tmp + "/mir.3mf", r.value().data);
         bool ok = doc.has_value();
         if (ok) {
-          std::vector<std::string> a = object_paint_colors(doc.value(), "3D/Objects/tm.model");
-          std::vector<std::string> b =
-              object_paint_colors(doc.value(), "3D/Objects/tm_mirrored.model");
-          ok = a.size() == 2 && a == b && a[1] == "8";  // b: {"", "8"} on both
+          std::vector<std::string> pc = object_paint_colors(doc.value(), "3D/Objects/tm.model");
+          std::vector<Tri> t = object_triangles(doc.value(), "3D/Objects/tm.model");
+          ok = pc.size() == 4 && pc[0].empty() && pc[1] == "8" &&
+               pc[2].empty() && pc[3] == "8" &&  // the mirrored copy carries the same painting
+               t.size() == 4 && t[2] == Tri{{6, 8, 7}} && t[3] == Tri{{9, 11, 10}};
         }
-        check(ok, "10.9 tm and tm_mirrored carry identical paint_color {\"\", \"8\"}",
+        check(ok, "10.9 merged tm: paint {\"\", \"8\", \"\", \"8\"}, mirrored copy flips winding",
               doc.has_value() ? "" : doc.error().message);
       }
     }
@@ -1907,6 +1930,432 @@ int main() {
         check(ok, "10.10 colors pass through unmerged (#FF0000 / #F80000), pc {\"\", \"8\"}",
               doc.has_value() ? "" : doc.error().message);
       }
+    }
+  }
+
+  // ---- 11. multi-mesh merge: one painted model ---------------------------------
+  {
+    // Carrier: gray (#BCBCBC material) + plain (#808080 no material)
+    auto build_two = []() {
+      GlbBuilder g;
+      int pa = g.pos_acc({0, 0, 0, 0.1f, 0, 0, 0, 0.1f, 0});
+      int pb = g.pos_acc({0.5f, 0, 0, 0.6f, 0, 0, 0.5f, 0.1f, 0});
+      int mt = g.mat_factor(0.5, 0.5, 0.5, 1.0);
+      g.add_mesh("[{\"attributes\":{\"POSITION\":" + std::to_string(pa) +
+                 "},\"material\":" + std::to_string(mt) + "}]", "gray");
+      g.add_mesh("[{\"attributes\":{\"POSITION\":" + std::to_string(pb) + "}}]", "plain");
+      std::string nodes =
+          "[{\"name\":\"gray\",\"mesh\":0},{\"name\":\"plain\",\"mesh\":1}]";
+      return g.build(nodes, "[0,1]");
+    };
+    auto part_count = [](const u1c::ThreemfDoc& doc) {
+      size_t n = 0;
+      for (const auto& e : doc.entries)
+        if (e.first.rfind("3D/Objects/", 0) == 0) ++n;
+      return n;
+    };
+    auto count_substr = [](const std::string& s, const char* needle) {
+      size_t n = 0, at = 0;
+      while ((at = s.find(needle, at)) != std::string::npos) {
+        ++n;
+        ++at;
+      }
+      return n;
+    };
+
+    // 11.1 structure: one model row, one part file, one component (root anchor)
+    // + one build item; both mesh colors land in the paint palette
+    {
+      u1c::Result<u1c::conv::ThreemfBuffer> r = u1c::conv::glb_to_3mf_buffer(build_two());
+      check(r.has_value(), "11.1 two-mesh GLB converts", r.has_value() ? "" : r.error().message);
+      if (r) {
+        const u1c::Json& rep = r.value().report;
+        const u1c::Json& m0 = rep["models"];
+        const u1c::Json& objs = rep["objects"];
+        check(m0.size() == 1 && m0[0].value("name", std::string()) == "gray" &&
+                  m0[0].value("triangles", -1) == 2 && m0[0].value("vertices", -1) == 6 &&
+                  m0[0].value("dropped_degenerate", -1) == 0 &&
+                  objs.size() == 1 && objs[0].value("kind", std::string()) == "assembly" &&
+                  objs[0]["parts"].size() == 1,
+              "11.1 models/objects rows collapse to one part under the root assembly");
+        const u1c::Json& pnt = rep["paint"];
+        check(pnt.value("assets", -1) == 1 && pnt.value("palette", -1) == 2 &&
+                  pnt.value("clamped", true) == false && pnt["used_slots"].size() == 2,
+              "11.1 paint report {assets:1, palette:2, used_slots 2}");
+        u1c::Result<u1c::ThreemfDoc> doc = load_buffer(tmp + "/m2.3mf", r.value().data);
+        bool ok = doc.has_value();
+        if (ok) {
+          const std::string* xml = doc.value().get_text("3D/3dmodel.model");
+          std::vector<std::vector<double>> tf = component_transforms(doc.value());
+          ok = part_count(doc.value()) == 1 &&
+               doc.value().get_text("3D/Objects/gray.model") != nullptr && tf.size() == 1 &&
+               xml && xml->find("1000 0 0 0 0 1000 0 -1000 0 0 0 0") != std::string::npos &&
+               count_substr(*xml, "<item ") == 1;
+        }
+        check(ok, "11.1 one part file, one component with the root anchor, one build item",
+              doc.has_value() ? "" : doc.error().message);
+      }
+    }
+
+    // 11.2 transform bake: per-node translations land in the merged vertex
+    // buffer (tolerance vs %g rounding)
+    {
+      GlbBuilder g;
+      int pa = g.pos_acc({0, 0, 0, 0.1f, 0, 0, 0, 0.1f, 0});
+      g.add_mesh("[{\"attributes\":{\"POSITION\":" + std::to_string(pa) + "}}]", "one");
+      g.add_mesh("[{\"attributes\":{\"POSITION\":" + std::to_string(pa) + "}}]", "two");
+      float t1[3] = {0.5f, -0.25f, 0.75f}, t2[3] = {-1, 2, 0};
+      float q[4] = {0, 0, 0, 1}, s[3] = {1, 1, 1};
+      std::string nodes = "[" + node_trs("a", 0, t1, q, s) + "," +
+                          node_trs("b", 1, t2, q, s) + "]";
+      u1c::Result<u1c::conv::ThreemfBuffer> r =
+          u1c::conv::glb_to_3mf_buffer(g.build(nodes, "[0,1]"));
+      check(r.has_value(), "11.2 translated pair converts", r.has_value() ? "" : r.error().message);
+      if (r) {
+        u1c::Result<u1c::ThreemfDoc> doc = load_buffer(tmp + "/bake.3mf", r.value().data);
+        std::vector<std::array<double, 3>> v = object_vertices(doc.value(), "3D/Objects/one.model");
+        std::vector<Tri> t = object_triangles(doc.value(), "3D/Objects/one.model");
+        bool ok = v.size() == 6 && t.size() == 2 && t[0] == Tri{{0, 1, 2}} && t[1] == Tri{{3, 4, 5}};
+        const double want[6][3] = {{0.5, -0.25, 0.75}, {0.6, -0.25, 0.75}, {0.5, -0.15, 0.75},
+                                   {-1, 2, 0}, {-0.9, 2, 0}, {-1, 2.1, 0}};
+        for (int i = 0; ok && i < 6; ++i)
+          for (int c = 0; c < 3; ++c)
+            ok = ok && std::fabs(v[static_cast<size_t>(i)][c] - want[i][c]) < 1e-6;
+        check(ok, "11.2 per-node translations baked into the merged vertices");
+      }
+    }
+
+    // 11.3 instances: one mesh referenced twice → geometry duplicated, both
+    // placements at their own offsets
+    {
+      GlbBuilder g;
+      int pa = g.pos_acc({0, 0, 0, 0.1f, 0, 0, 0, 0.1f, 0});
+      int ia = g.idx_acc({0, 1, 2});
+      g.add_mesh("[{\"attributes\":{\"POSITION\":" + std::to_string(pa) +
+                 "},\"indices\":" + std::to_string(ia) + "}]", "box");
+      float t1[3] = {0, 0, 0}, t2[3] = {0.5f, 0, 0};
+      float q[4] = {0, 0, 0, 1}, s[3] = {1, 1, 1};
+      std::string nodes = "[" + node_trs("a", 0, t1, q, s) + "," +
+                          node_trs("b", 0, t2, q, s) + "]";
+      u1c::Result<u1c::conv::ThreemfBuffer> r =
+          u1c::conv::glb_to_3mf_buffer(g.build(nodes, "[0,1]"));
+      check(r.has_value(), "11.3 instanced mesh converts", r.has_value() ? "" : r.error().message);
+      if (r) {
+        check(r.value().report["models"][0].value("triangles", -1) == 2 &&
+                  r.value().report["models"][0].value("vertices", -1) == 6,
+              "11.3 two placements of one mesh double the geometry");
+        u1c::Result<u1c::ThreemfDoc> doc = load_buffer(tmp + "/inst.3mf", r.value().data);
+        std::vector<std::array<double, 3>> v = object_vertices(doc.value(), "3D/Objects/box.model");
+        double xmin1 = 1e9, xmax1 = -1e9, xmin2 = 1e9, xmax2 = -1e9;
+        for (int i = 0; i < 3; ++i) {
+          xmin1 = std::min(xmin1, v[static_cast<size_t>(i)][0]);
+          xmax1 = std::max(xmax1, v[static_cast<size_t>(i)][0]);
+        }
+        for (int i = 3; i < 6; ++i) {
+          xmin2 = std::min(xmin2, v[static_cast<size_t>(i)][0]);
+          xmax2 = std::max(xmax2, v[static_cast<size_t>(i)][0]);
+        }
+        check(v.size() == 6 && std::fabs(xmax1 - 0.1) < 1e-6 &&
+                  std::fabs(xmin2 - 0.5) < 1e-6 && std::fabs(xmax2 - 0.6) < 1e-6,
+              "11.3 both instance copies sit at their own node offsets");
+      }
+    }
+
+    // 11.4 flat colors → paint: every triangle indexed; a single flat mesh
+    // keeps the legacy slot path (no paint keys)
+    {
+      u1c::Result<u1c::conv::ThreemfBuffer> r = u1c::conv::glb_to_3mf_buffer(build_two());
+      check(r.has_value(), "11.4 flat pair converts", r.has_value() ? "" : r.error().message);
+      if (r) {
+        u1c::Result<u1c::ThreemfDoc> doc = load_buffer(tmp + "/fp.3mf", r.value().data);
+        bool ok = doc.has_value();
+        if (ok) {
+          std::vector<std::string> pc = object_paint_colors(doc.value(), "3D/Objects/gray.model");
+          u1c::Result<u1c::Json> ps = doc.value().get_json("Metadata/project_settings.config");
+          ok = pc.size() == 2 && pc[0].empty() && pc[1] == "8" && ps &&
+               ps.value()["filament_colour"].size() == 2 &&
+               ps.value()["filament_colour"][0] == "#BCBCBC" &&
+               ps.value()["filament_colour"][1] == "#808080";
+        }
+        check(ok, "11.4 flat mesh colors ride the palette (dominant omitted, other = \"8\")",
+              doc.has_value() ? "" : doc.error().message);
+      }
+      GlbBuilder g;
+      int pa = g.pos_acc({0, 0, 0, 0.1f, 0, 0, 0, 0.1f, 0});
+      int mt = g.mat_factor(0.5, 0.5, 0.5, 1.0);
+      g.add_mesh("[{\"attributes\":{\"POSITION\":" + std::to_string(pa) +
+                 "},\"material\":" + std::to_string(mt) + "}]", "solo");
+      u1c::Result<u1c::conv::ThreemfBuffer> r2 =
+          u1c::conv::glb_to_3mf_buffer(g.build("{\"name\":\"solo\",\"mesh\":0}", "[0]"));
+      check(r2.has_value() && r2.value().report["models"].size() == 1 &&
+                !r2.value().report.contains("paint") &&
+                r2.value().report["filament_slots"].size() == 1,
+            "11.4 single flat mesh: no merge, no paint keys, one slot",
+            r2.has_value() ? "" : r2.error().message);
+    }
+
+    // 11.5 override = region repaint: the named variant's triangles switch
+    // color; the palette compacts (no dead entries)
+    {
+      u1c::Json ov = u1c::Json{{"color_overrides", u1c::Json{{"plain", "#445566"}}}};
+      u1c::Result<u1c::conv::ThreemfBuffer> r = u1c::conv::glb_to_3mf_buffer(build_two(), ov);
+      check(r.has_value(), "11.5 region override converts", r.has_value() ? "" : r.error().message);
+      if (r) {
+        const u1c::Json& slots = r.value().report["filament_slots"];
+        check(slots.size() == 2 &&
+                  slots[0].value("color", std::string()) == "#BCBCBC" &&
+                  slots[1].value("color", std::string()) == "#445566" &&
+                  r.value().report["paint"].value("palette", -1) == 2,
+              "11.5 plain region repainted #445566; #808080 compacted away");
+        u1c::Result<u1c::ThreemfDoc> doc = load_buffer(tmp + "/reg.3mf", r.value().data);
+        bool ok = doc.has_value();
+        if (ok) {
+          std::vector<std::string> pc = object_paint_colors(doc.value(), "3D/Objects/gray.model");
+          ok = pc.size() == 2 && pc[0].empty() && pc[1] == "8";
+        }
+        check(ok, "11.5 gray keeps the default slot, plain triangle = \"8\"",
+              doc.has_value() ? "" : doc.error().message);
+      }
+    }
+
+    // 11.6 suffix keys: overrides address scan-variant names (_mirrored); the
+    // two mirror halves take independent colors
+    {
+      GlbBuilder g;
+      int pa = g.pos_acc({0, 0, 0, 0.1f, 0, 0, 0, 0.1f, 0});
+      int ia = g.idx_acc({0, 1, 2});
+      g.add_mesh("[{\"attributes\":{\"POSITION\":" + std::to_string(pa) +
+                 "},\"indices\":" + std::to_string(ia) + "}]", "box");
+      float sp[3] = {1, 1, 1}, sn[3] = {-1, 1, 1}, tz[3] = {0, 0, 0}, qi[4] = {0, 0, 0, 1};
+      std::string nodes = "[" + node_trs("a", 0, tz, qi, sp) + "," +
+                          node_trs("b", 0, tz, qi, sn) + "]";
+      u1c::Json ov = u1c::Json{{"color_overrides",
+                                u1c::Json{{"box", "#AA0000"}, {"box_mirrored", "#00AA00"}}}};
+      u1c::Result<u1c::conv::ThreemfBuffer> r =
+          u1c::conv::glb_to_3mf_buffer(g.build(nodes, "[0,1]"), ov);
+      check(r.has_value(), "11.6 mirror-suffix overrides convert",
+            r.has_value() ? "" : r.error().message);
+      if (r) {
+        const u1c::Json& slots = r.value().report["filament_slots"];
+        check(r.value().report["models"].size() == 1 && slots.size() == 2 &&
+                  slots[0].value("color", std::string()) == "#AA0000" &&
+                  slots[1].value("color", std::string()) == "#00AA00",
+              "11.6 box / box_mirrored keys repaint their halves independently");
+        u1c::Result<u1c::ThreemfDoc> doc = load_buffer(tmp + "/suf.3mf", r.value().data);
+        bool ok = doc.has_value();
+        if (ok) {
+          std::vector<std::string> pc = object_paint_colors(doc.value(), "3D/Objects/box.model");
+          ok = pc.size() == 2 && pc[0].empty() && pc[1] == "8";
+        }
+        check(ok, "11.6 first half default slot, mirrored half = \"8\"",
+              doc.has_value() ? "" : doc.error().message);
+      }
+    }
+
+    // 11.7 mirror + instances interleaved: winding flips exactly on the
+    // negative-scale placements
+    {
+      GlbBuilder g;
+      std::vector<float> pos;
+      for (int k = 0; k < 2; ++k) {  // two triangles, vertices 0..5
+        float x = k * 0.2f;
+        pos.insert(pos.end(), {x, 0, 0, x + 0.1f, 0, 0, x, 0.1f, 0});
+      }
+      int pa = g.pos_acc(pos);
+      int ia = g.idx_acc({0, 1, 2, 3, 4, 5});
+      g.add_mesh("[{\"attributes\":{\"POSITION\":" + std::to_string(pa) +
+                 "},\"indices\":" + std::to_string(ia) + "}]", "mix");
+      float sp[3] = {1, 1, 1}, sn[3] = {-1, 1, 1}, tz[3] = {0, 0, 0}, qi[4] = {0, 0, 0, 1};
+      float ty[3] = {0, 0.5f, 0};
+      std::string nodes = "[" + node_trs("p", 0, tz, qi, sp) + "," +
+                          node_trs("m", 0, ty, qi, sn) + "," +
+                          node_trs("q", 0, tz, qi, sp) + "]";
+      u1c::Result<u1c::conv::ThreemfBuffer> r =
+          u1c::conv::glb_to_3mf_buffer(g.build(nodes, "[0,1,2]"));
+      check(r.has_value(), "11.7 pos/mirrored/pos converts", r.has_value() ? "" : r.error().message);
+      if (r) {
+        u1c::Result<u1c::ThreemfDoc> doc = load_buffer(tmp + "/mix.3mf", r.value().data);
+        std::vector<Tri> t = object_triangles(doc.value(), "3D/Objects/mix.model");
+        check(t.size() == 6 && t[0] == Tri{{0, 1, 2}} && t[1] == Tri{{3, 4, 5}} &&
+                  t[2] == Tri{{6, 8, 7}} && t[3] == Tri{{9, 11, 10}} &&
+                  t[4] == Tri{{12, 13, 14}} && t[5] == Tri{{15, 16, 17}},
+              "11.7 only the middle (negative-scale) placement flips winding");
+      }
+    }
+
+    // 11.8 paint_textures=false: merge still happens; flat/vertex colors still
+    // paint, texture sampling is what gets disabled
+    {
+      u1c::Json off = u1c::Json{{"paint_textures", false}};
+      u1c::Result<u1c::conv::ThreemfBuffer> r = u1c::conv::glb_to_3mf_buffer(build_two(), off);
+      check(r.has_value(), "11.8 paint-off flat pair converts",
+            r.has_value() ? "" : r.error().message);
+      if (r)
+        check(r.value().report["models"].size() == 1 &&
+                  r.value().report["paint"].value("palette", -1) == 2,
+              "11.8 paint off: still merged, flat colors still painted");
+      GlbBuilder g;
+      int pa = g.pos_acc({0, 0, 0, 0.1f, 0, 0, 0, 0.1f, 0,
+                          0.3f, 0, 0, 0.4f, 0, 0, 0.3f, 0.1f, 0});
+      int pb = g.pos_acc({1, 0, 0, 1.1f, 0, 0, 1, 0.1f, 0,
+                          1.3f, 0, 0, 1.4f, 0, 0, 1.3f, 0.1f, 0});
+      int ua = g.uv_acc({0.25f, 0.5f, 0.25f, 0.5f, 0.25f, 0.5f,
+                         0.75f, 0.5f, 0.75f, 0.5f, 0.75f, 0.5f});
+      int ub = g.uv_acc({0.25f, 0.5f, 0.25f, 0.5f, 0.25f, 0.5f,
+                         0.25f, 0.5f, 0.25f, 0.5f, 0.25f, 0.5f});
+      int tx = g.texture(g.image(make_png(2, 1, {255, 0, 0, 0, 255, 0})));
+      int mt = g.mat_texture(1, 1, 1, 1, tx);
+      g.add_mesh("[{\"attributes\":{\"POSITION\":" + std::to_string(pa) +
+                 ",\"TEXCOORD_0\":" + std::to_string(ua) +
+                 "},\"material\":" + std::to_string(mt) + "}]", "t1");
+      g.add_mesh("[{\"attributes\":{\"POSITION\":" + std::to_string(pb) +
+                 ",\"TEXCOORD_0\":" + std::to_string(ub) +
+                 "},\"material\":" + std::to_string(mt) + "}]", "t2");
+      std::string nodes = "[{\"name\":\"t1\",\"mesh\":0},{\"name\":\"t2\",\"mesh\":1}]";
+      u1c::Result<u1c::conv::ThreemfBuffer> r2 =
+          u1c::conv::glb_to_3mf_buffer(g.build(nodes, "[0,1]"), off);
+      check(r2.has_value(), "11.8 paint-off textured pair converts",
+            r2.has_value() ? "" : r2.error().message);
+      if (r2) {
+        u1c::Result<u1c::ThreemfDoc> doc = load_buffer(tmp + "/toff.3mf", r2.value().data);
+        bool ok = doc.has_value();
+        if (ok) {
+          std::vector<std::string> pc = object_paint_colors(doc.value(), "3D/Objects/t1.model");
+          u1c::Result<u1c::Json> ps = doc.value().get_json("Metadata/project_settings.config");
+          ok = pc.size() == 4 && pc == std::vector<std::string>{"", "", "", ""} && ps &&
+               ps.value()["filament_colour"].size() == 1 &&
+               ps.value()["filament_colour"][0] == "#FFFFFF";
+        }
+        check(ok && r2.value().report["paint"].value("palette", -1) == 1,
+              "11.8 paint off: textures not sampled, factor white paints every triangle",
+              doc.has_value() ? "" : doc.error().message);
+      }
+    }
+
+    // 11.9 single-mesh regression: the legacy layout survives verbatim
+    {
+      GlbBuilder g;
+      int pa = g.pos_acc({0, 0, 0, 0.1f, 0, 0, 0, 0.1f, 0});
+      int ia = g.idx_acc({0, 1, 2});
+      g.add_mesh("[{\"attributes\":{\"POSITION\":" + std::to_string(pa) +
+                 "},\"indices\":" + std::to_string(ia) + "}]", "box");
+      u1c::Result<u1c::conv::ThreemfBuffer> r =
+          u1c::conv::glb_to_3mf_buffer(g.build("{\"name\":\"box\",\"mesh\":0}", "[0]"));
+      check(r.has_value(), "11.9 single mesh converts", r.has_value() ? "" : r.error().message);
+      if (r) {
+        const u1c::Json& rep = r.value().report;
+        u1c::Result<u1c::ThreemfDoc> doc = load_buffer(tmp + "/solo.3mf", r.value().data);
+        bool ok = doc.has_value();
+        if (ok) {
+          std::vector<Tri> t = object_triangles(doc.value(), "3D/Objects/box.model");
+          ok = part_count(doc.value()) == 1 && t.size() == 1 && t[0] == Tri{{0, 1, 2}};
+        }
+        check(ok && rep["models"].size() == 1 && !rep.contains("paint") &&
+                  rep["filament_slots"].size() == 1,
+              "11.9 one placement: no merge, no paint, legacy slot table",
+              doc.has_value() ? "" : doc.error().message);
+      }
+    }
+
+    // 11.10 buffer ≡ file on the merged path (entry bytes + report equality)
+    {
+      std::vector<uint8_t> glb = build_two();
+      std::string glb_path = tmp + "/merge_case.glb";
+      u1c::fsio::write_file(
+          glb_path,
+          std::string_view(reinterpret_cast<const char*>(glb.data()), glb.size()));
+      std::string out_path = tmp + "/merge_file.3mf";
+      u1c::Result<u1c::Json> fr = u1c::conv::glb_to_3mf(glb_path, out_path);
+      u1c::Result<u1c::conv::ThreemfBuffer> br = u1c::conv::glb_to_3mf_buffer(glb);
+      check(fr.has_value() && br.has_value(), "11.10 merged file/buffer dual path converts",
+            fr.has_value() || br.has_value() ? "" : fr.error().message);
+      if (fr && br) {
+        u1c::Result<u1c::ThreemfDoc> fd = u1c::ThreemfDoc::load(out_path);
+        u1c::Result<u1c::ThreemfDoc> bd = load_buffer(tmp + "/merge_buf.3mf", br.value().data);
+        check(fd.has_value() && bd.has_value() && same_entries(fd.value(), bd.value()),
+              "11.10 merged file and in-memory outputs are byte-identical per entry");
+        u1c::Json frn = fr.value();
+        frn["output"] = "<memory>";
+        frn.erase("source");
+        check(frn == br.value().report, "11.10 merged report keys match except output/source");
+      }
+    }
+
+    // 11.11 max_colors=1: the palette collapses to one slot, every triangle
+    // rides the default (no paint_color attributes at all)
+    {
+      u1c::Json opt = u1c::Json{{"max_colors", 1}};
+      u1c::Result<u1c::conv::ThreemfBuffer> r = u1c::conv::glb_to_3mf_buffer(build_two(), opt);
+      check(r.has_value(), "11.11 cap=1 converts", r.has_value() ? "" : r.error().message);
+      if (r) {
+        const u1c::Json& rep = r.value().report;
+        check(rep["paint"].value("palette", -1) == 1 &&
+                  rep["filament_slots"].size() == 1 &&
+                  rep["filament_slots"][0].value("color", std::string()) == "#BCBCBC",
+              "11.11 cap 1: palette 1, single #BCBCBC slot");
+        u1c::Result<u1c::ThreemfDoc> doc = load_buffer(tmp + "/cap1.3mf", r.value().data);
+        bool ok = doc.has_value();
+        if (ok) {
+          std::vector<std::string> pc = object_paint_colors(doc.value(), "3D/Objects/gray.model");
+          ok = pc.size() == 2 && pc[0].empty() && pc[1].empty() &&
+               object_extruder(doc.value()) == "1";
+        }
+        check(ok, "11.11 all triangles on the default slot (no attributes), extruder 1",
+              doc.has_value() ? "" : doc.error().message);
+      }
+    }
+
+    // 11.12 naming: scene name wins; else first placement's mesh base name
+    // (unnamed → mesh_N; multi-prim strips the _N suffix)
+    {
+      GlbBuilder g;
+      int pa = g.pos_acc({0, 0, 0, 0.1f, 0, 0, 0, 0.1f, 0});
+      int pb = g.pos_acc({1, 0, 0, 1.1f, 0, 0, 1, 0.1f, 0});
+      g.add_mesh("[{\"attributes\":{\"POSITION\":" + std::to_string(pa) + "}}]");
+      g.add_mesh("[{\"attributes\":{\"POSITION\":" + std::to_string(pb) + "}}]");
+      u1c::Result<u1c::conv::ThreemfBuffer> r =
+          u1c::conv::glb_to_3mf_buffer(g.build("[{\"mesh\":0},{\"mesh\":1}]", "[0,1]"));
+      check(r.has_value() && r.value().report["models"].size() == 1 &&
+                r.value().report["models"][0].value("name", std::string()) == "mesh_1",
+            "11.12 unnamed meshes → merged name = first mesh base name (mesh_1)",
+            r.has_value() ? "" : r.error().message);
+
+      GlbBuilder g2;
+      int pc2 = g2.pos_acc({0, 0, 0, 0.1f, 0, 0, 0, 0.1f, 0});
+      int pd2 = g2.pos_acc({1, 0, 0, 1.1f, 0, 0, 1, 0.1f, 0});
+      g2.add_mesh("[{\"attributes\":{\"POSITION\":" + std::to_string(pc2) + "}}]", "alpha");
+      g2.add_mesh("[{\"attributes\":{\"POSITION\":" + std::to_string(pd2) + "}}]", "beta");
+      std::string json =
+          "{\"asset\":{\"version\":\"2.0\"},\"scene\":0,"
+          "\"scenes\":[{\"name\":\"Scene\",\"nodes\":[0,1]}],"
+          "\"nodes\":[{\"name\":\"alpha\",\"mesh\":0},{\"name\":\"beta\",\"mesh\":1}],"
+          "\"meshes\":[" + g2.meshes + "],\"accessors\":[" + g2.accessors +
+          "],\"bufferViews\":[" + g2.views +
+          "],\"buffers\":[{\"byteLength\":" + std::to_string(g2.bin.size()) + "}]}";
+      u1c::Result<u1c::conv::ThreemfBuffer> r2 =
+          u1c::conv::glb_to_3mf_buffer(pack_glb(json, g2.bin));
+      check(r2.has_value() && r2.value().report["models"].size() == 1 &&
+                r2.value().report["models"][0].value("name", std::string()) == "Scene",
+            "11.12 named scene wins over mesh names",
+            r2.has_value() ? "" : r2.error().message);
+
+      GlbBuilder g3;
+      int pe = g3.pos_acc({0, 0, 0, 0.1f, 0, 0, 0, 0.1f, 0});
+      int pf = g3.pos_acc({1, 0, 0, 1.1f, 0, 0, 1, 0.1f, 0});
+      int m1 = g3.mat_factor(1, 0, 0, 1);
+      int m2 = g3.mat_factor(0, 1, 0, 1);
+      g3.add_mesh("[{\"attributes\":{\"POSITION\":" + std::to_string(pe) +
+                  "},\"material\":" + std::to_string(m1) + "},"
+                  "{\"attributes\":{\"POSITION\":" + std::to_string(pf) +
+                  "},\"material\":" + std::to_string(m2) + "}]",
+                  "mp");
+      u1c::Result<u1c::conv::ThreemfBuffer> r3 =
+          u1c::conv::glb_to_3mf_buffer(g3.build("{\"name\":\"n\",\"mesh\":0}", "[0]"));
+      check(r3.has_value() && r3.value().report["models"].size() == 1 &&
+                r3.value().report["models"][0].value("name", std::string()) == "mp" &&
+                r3.value().report["models"][0].value("triangles", -1) == 2,
+            "11.12 multi-primitive mesh → merged name = base name (suffix stripped)",
+            r3.has_value() ? "" : r3.error().message);
     }
   }
 
