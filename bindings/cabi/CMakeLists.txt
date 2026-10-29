@@ -6,11 +6,11 @@
 # u1c_free + feature-trimmed u1c_stl_to_3mf (STL) / u1c_mesh_to_3mf (MESH)
 # / u1c_glb_to_3mf (GLB) / u1c_threemf_to_3mf (CONVERT, request-JSON
 # single-shot path) + u1c_probe_3mf (CONVERT, 0=Project / 1=GenericModel);
-# no session API - registry-surface layer, builds in single-feature configs.
+# no session API - front-end surface only, builds in single-feature configs.
 #
 # Two shapes, chosen by the root's U1C_MONOLITH switch:
-#   layered (default) - thin shim linking u1c_converters (wasm artifact keeps
-#                       its per-target .a contract);
+#   layered (default) - thin shim linking the feature-trimmed conv front ends
+#                       (wasm artifact keeps its per-target .a contract);
 #   monolith          - the whole kernel plus the vendored deps (pugixml /
 #                       miniz / yaml-cpp, same file sets as third_party)
 #                       compiled straight into this one target, so a host
@@ -35,15 +35,14 @@ target_compile_definitions(3mf_engine PRIVATE
 
 if(U1C_MONOLITH)
   # Kernel source lists shared with the layered build (src/sources.cmake);
-  # conv_mesh core + converters are always in, siblings follow their features.
+  # conv_mesh core is always in, the front ends follow their features.
   include(${PROJECT_SOURCE_DIR}/src/sources.cmake)
   set(U1C_MONO_SOURCES
     ${U1C_SRC_BASE}
     ${U1C_SRC_PRESET_READER}
     ${U1C_SRC_TEMPLATE_GEN}
     ${U1C_SRC_CONFIG_MODIFIER}
-    ${U1C_SRC_CONV_MESH_CORE}
-    ${U1C_SRC_CONVERTERS})
+    ${U1C_SRC_CONV_MESH_CORE})
   if(U1C_FEATURE_MESH)
     list(APPEND U1C_MONO_SOURCES ${U1C_SRC_CONV_MESH_INMEM})
   endif()
@@ -101,7 +100,18 @@ if(U1C_MONOLITH)
     U1C_VERSION_STRING="${PROJECT_VERSION}"
     YAML_CPP_STATIC_DEFINE)
 else()
-  target_link_libraries(3mf_engine PRIVATE u1c_converters)
+  if(U1C_FEATURE_MESH)
+    target_link_libraries(3mf_engine PRIVATE u1c_conv_mesh)
+  endif()
+  if(U1C_FEATURE_STL)
+    target_link_libraries(3mf_engine PRIVATE u1c_conv_stl)
+  endif()
+  if(U1C_FEATURE_GLB)
+    target_link_libraries(3mf_engine PRIVATE u1c_conv_glb)
+  endif()
+  if(U1C_FEATURE_CONVERT)
+    target_link_libraries(3mf_engine PRIVATE u1c_conv_threemf)
+  endif()
 endif()
 
 # Optional post-build deploy for host trees: Orca points this at resources/u1c

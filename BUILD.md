@@ -42,10 +42,9 @@ released independently (all ON by default):
 | `U1C_FEATURE_GLB` | `u1c_conv_glb` | conv_glb not built; u1c_glb_tests not built by default |
 | `U1C_FEATURE_CONVERT` | `u1c_conv_threemf` + `u1c_engine` | migration pipeline and session engine not built; u1c_tests not built by default |
 
-- The feature-#ifdef hard rule allows only three places: registry switch cases
-  (`src/converters/converters.cpp`), the bridge export surface (host repo
-  bindings), and CLI subcommand dispatch (host repo) — zero ifdefs in kernel
-  function bodies;
+- The feature-#ifdef hard rule allows only two places: the bridge export
+  surface (host repo bindings) and CLI subcommand dispatch (host repo) —
+  zero ifdefs anywhere in the kernel tree;
 - The deprecated shim `U1C_STL_ONLY=ON` is equivalent to
   `STL=ON MESH=ON CONVERT=OFF`;
 - At least one feature must be enabled; otherwise configuration fails with
@@ -93,7 +92,7 @@ library, and `third_party/nlohmann/json.hpp` (dependency of the public header
 first):
 
 ```
-u1c_engine u1c_converters u1c_conv_threemf u1c_conv_stl u1c_conv_glb
+u1c_engine u1c_conv_threemf u1c_conv_stl u1c_conv_glb
 u1c_conv_mesh u1c_config_modifier u1c_template_gen u1c_preset_reader u1c_base
 u1c_pugixml u1c_miniz yaml-cpp
 ```
@@ -119,11 +118,11 @@ by the host repo's `tests/replay.py` (this repo's exes land in the host's
 u1c-kernel/
 ├─ CMakeLists.txt        Root build (standalone detection / feature toggles / third_party mounting)
 ├─ include/u1c/          Public headers (the only outward-facing surface; 7)
-├─ src/                  Pure C++ kernel (zero binding code; 10 self-managed targets, see src/CMakeLists.txt)
+├─ src/                  Pure C++ kernel (zero binding code; 9 self-managed targets, see src/CMakeLists.txt)
 │  ├─ base/              Asset surface (init/version) + 3mf container + labels
 │  ├─ util/              et/fmt/fsio/html/scan/text
 │  ├─ components/        preset_reader / template_gen / config_modifier
-│  ├─ converters/        mesh (assembly core) / stl / glb / threemf / registry
+│  ├─ converters/        mesh (assembly core) / stl / glb / threemf
 │  │  └─ obj/            Reserved (one-directory-per-format extension convention)
 │  └─ engine/            12 session functions (api/sessions)
 ├─ rules/                u1_craft_migration.yaml + orca full key tables (authoritative assets)

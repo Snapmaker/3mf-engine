@@ -51,9 +51,6 @@ set(U1C_SRC_CONV_THREEMF
   ${CMAKE_CURRENT_LIST_DIR}/converters/threemf/pipeline.cpp
   ${CMAKE_CURRENT_LIST_DIR}/converters/threemf/single_shot.cpp)
 
-set(U1C_SRC_CONVERTERS
-  ${CMAKE_CURRENT_LIST_DIR}/converters/converters.cpp)
-
 set(U1C_SRC_ENGINE
   ${CMAKE_CURRENT_LIST_DIR}/engine/api.cpp
   ${CMAKE_CURRENT_LIST_DIR}/engine/sessions.cpp)
