@@ -23,7 +23,7 @@
 
 namespace u1c::conv {
 
-Result<Json> convert_3mf_to_3mf(const Request& req) {
+Result<Json> threemf_to_3mf(const ThreemfRequest& req) {
   return guarded([&]() -> Result<Json> {
     ConversionContext ctx;
     ctx.source_path = req.source;

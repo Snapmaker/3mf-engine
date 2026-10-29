@@ -415,7 +415,7 @@ Result<Json> convert(ConversionContext& ctx, const std::string& out_path) {
   // baseline = template + machine chain + process chain
   CraftPlan craft_plan = collect_craft_keys(ctx.source_cfg, rules);
   std::vector<FieldDiff> diffs = migrate_craft(ctx.source_cfg, base_cfg, out_cfg, craft_plan);
-  // (2¼) User pass-through overrides (Request process keys): written
+  // (2¼) User pass-through overrides (ThreemfRequest process keys): written
   // key-by-key after process migration, last writer wins (overriding the
   // migrated value; base_cfg is an independent snapshot, unpolluted — the
   // write_diff override branch compares out-after-override vs

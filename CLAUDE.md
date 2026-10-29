@@ -2,6 +2,7 @@
 
 ## Commit Messages
 
+- Write commit messages in English.
 - Commit messages must not carry attribution: do not add `Co-Authored-By`, `Generated with`, or any other attribution trailers; the message ends with the body.
 - Short subject + itemized bullets: keep the subject short; list the body point by point, with each bullet also a short subject (ideally within 15 words); no long sentences or full-paragraph prose.
 

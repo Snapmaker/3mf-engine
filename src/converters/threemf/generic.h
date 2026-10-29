@@ -14,14 +14,6 @@
 
 namespace u1c::conv::detail {
 
-// doc = the source obtained via load_raw (the caller guarantees no
-// project_settings.config; project 3MF takes the migration path and never
-// enters this function). Parses the 3MF Core scene (mesh/component tree/build
-// item transforms/multiple instances/p:path cross-file/unit conversion) →
-// directly builds the Scene scene tree → conv::detail::assemble (default
-// Settings + Request re-selection mapping). out_path already includes
-// default-value resolution (empty output → converted_u1.3mf). Report =
-// assemble in-memory-mode shape + appended mode/source keys.
-Result<Json> convert_generic(const Request& req, ThreemfDoc doc, const std::string& out_path);
+Result<Json> convert_generic(const ThreemfRequest& req, ThreemfDoc doc, const std::string& out_path);
 
-}  // namespace u1c::conv::detail
+}

@@ -4,7 +4,7 @@
 # FFI). The kernel is not touched here: only serialization and
 # error-to-message translation. Export surface = u1c_version / u1c_init /
 # u1c_free + feature-trimmed u1c_stl_to_3mf (STL) / u1c_mesh_to_3mf (MESH)
-# / u1c_glb_to_3mf (GLB) / u1c_convert_3mf_to_3mf (CONVERT, request-JSON
+# / u1c_glb_to_3mf (GLB) / u1c_threemf_to_3mf (CONVERT, request-JSON
 # single-shot path) + u1c_probe_3mf (CONVERT, 0=Project / 1=GenericModel);
 # no session API - registry-surface layer, builds in single-feature configs.
 #

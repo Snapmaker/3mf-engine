@@ -13,12 +13,12 @@
 
 namespace u1c::conv {
 
-Result<Json> convert(Kind kind, const Request& req) {
+Result<Json> convert(Kind kind, const ThreemfRequest& req) {
 #if U1C_FEATURE_CONVERT || U1C_FEATURE_STL || U1C_FEATURE_GLB
   switch (kind) {
 #if U1C_FEATURE_CONVERT
     case Kind::Threemf:
-      return convert_3mf_to_3mf(req);
+      return threemf_to_3mf(req);
 #endif
 #if U1C_FEATURE_STL
     case Kind::Stl:

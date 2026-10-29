@@ -58,7 +58,7 @@
 namespace u1c::conv::detail {
 namespace {
 
-using u1c::conv::Request;
+using u1c::conv::ThreemfRequest;
 using u1c::conv::SourceForm;
 
 // ---- XML traversal primitives (aligned with geometry.cpp) -----------------------------------------
@@ -599,9 +599,9 @@ std::string unique_name(const std::string& base, std::set<std::string>& used) {
   }
 }
 
-// ---- Request re-selection → assembly Settings mapping ------------------------------------------
+// ---- ThreemfRequest re-selection → assembly Settings mapping ------------------------------------------
 
-Result<Settings> map_settings(const Request& req) {
+Result<Settings> map_settings(const ThreemfRequest& req) {
   Settings st;  // Defaults: nozzle 0.4 / Generic PLA / 0.20mm Standard follows the machine
   if (req.machine_id) {
     const mpres::MachinePreset* p = mpres::lookup(*req.machine_id);
@@ -682,7 +682,7 @@ struct Layout {
 };
 
 Result<Layout> build_layout(const SrcScene& scene, const std::vector<FlatItem>& items,
-                            const Request& req) {
+                            const ThreemfRequest& req) {
   using Key = std::pair<std::string, std::string>;  // (file, oid)
 
   // Per-item leaf key order (determines model registration order = naming/UUID derivation order)
@@ -793,7 +793,7 @@ Result<Layout> build_layout(const SrcScene& scene, const std::vector<FlatItem>& 
 
 }  // namespace
 
-Result<Json> convert_generic(const Request& req, ThreemfDoc doc, const std::string& out_path) {
+Result<Json> convert_generic(const ThreemfRequest& req, ThreemfDoc doc, const std::string& out_path) {
   std::vector<std::string> warnings;
   SrcScene scene;
   Result<std::string> root_r = find_root_model(doc);

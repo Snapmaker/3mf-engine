@@ -5,7 +5,7 @@
 // the C ABI has a text-only channel).
 //
 // Memory contract: the report strings returned on success by u1c_stl_to_3mf
-// / u1c_glb_to_3mf / u1c_convert_3mf_to_3mf / u1c_mesh_to_3mf /
+// / u1c_glb_to_3mf / u1c_threemf_to_3mf / u1c_mesh_to_3mf /
 // u1c_mesh_to_3mf_json are allocated on this DLL's heap; the caller must
 // **not** free/delete them -- release via u1c_free (the DLL and the host CRT
 // may differ). All exports are thread-safe (idempotent init; no shared
@@ -510,9 +510,9 @@ __declspec(dllexport) char* __cdecl u1c_mesh_to_3mf_json(const char* request_jso
 #endif  // U1C_FEATURE_MESH
 
 // 3MF -> 3MF single-shot migration (protocol and semantics:
-// convert_3mf_to_3mf in include/u1c/converters.hpp; requires u1c_init
+// threemf_to_3mf in include/u1c/converters.hpp; requires u1c_init
 // first). request_json is the request object as a JSON string, fields
-// mapping one-to-one onto u1c::conv::Request (omitted = no selection /
+// mapping one-to-one onto u1c::conv::ThreemfRequest (omitted = no selection /
 // auto-suggestion):
 //   {"source": "in.3mf",                  // required: source 3mf
 //    "output": "out.3mf",                 // default "converted_u1.3mf"
@@ -523,7 +523,7 @@ __declspec(dllexport) char* __cdecl u1c_mesh_to_3mf_json(const char* request_jso
 //    "wall_loops": 3, ...}                // flat craft keys / slot keys: any key beyond
 //                                         // the fields above (key domain fully adjudicated
 //                                         // by the table, same table and same validation as
-//                                         // the settings flat keys -- see Request.overrides)
+//                                         // the settings flat keys -- see ThreemfRequest.overrides)
 // Success: heap-allocated UTF-8 report JSON (indent=2, NUL-terminated),
 // free with u1c_free; failure: returns NULL, err_message (if given,
 // truncated NUL-safe) carries the error text (missing/mistyped request
@@ -531,7 +531,7 @@ __declspec(dllexport) char* __cdecl u1c_mesh_to_3mf_json(const char* request_jso
 // Export is feature-gated (no export when U1C_FEATURE_CONVERT=OFF --
 // bridge-level #if is position-tolerant)
 #if U1C_FEATURE_CONVERT
-__declspec(dllexport) char* __cdecl u1c_convert_3mf_to_3mf(const char* request_json,
+__declspec(dllexport) char* __cdecl u1c_threemf_to_3mf(const char* request_json,
                                                            char* err_message,
                                                            size_t err_cap) {
   if (!request_json || !*request_json) {
@@ -547,7 +547,7 @@ __declspec(dllexport) char* __cdecl u1c_convert_3mf_to_3mf(const char* request_j
         throw std::invalid_argument(std::string("request field type error: ") + key);
       return j.at(key).get<std::string>();
     };
-    u1c::conv::Request req;
+    u1c::conv::ThreemfRequest req;
     req.source = str_or("source");
     if (req.source.empty()) throw std::invalid_argument("request missing required field source");
     req.output = str_or("output");
@@ -567,7 +567,7 @@ __declspec(dllexport) char* __cdecl u1c_convert_3mf_to_3mf(const char* request_j
         throw std::invalid_argument("request field type error: filament_presets");
       req.filament_presets = j.at("filament_presets");
     }
-    // flat keys: any key beyond the known Request fields -> req.overrides
+    // flat keys: any key beyond the known ThreemfRequest fields -> req.overrides
     // (key domain/slots/validation all adjudicated by the kernel table --
     // same table and same messages as the settings flat keys, validate
     // only, no normalization)
@@ -581,7 +581,7 @@ __declspec(dllexport) char* __cdecl u1c_convert_3mf_to_3mf(const char* request_j
           craft[it.key()] = it.value();
       if (!craft.empty()) req.overrides = std::move(craft);
     }
-    u1c::Result<u1c::Json> rep_r = u1c::conv::convert_3mf_to_3mf(req);
+    u1c::Result<u1c::Json> rep_r = u1c::conv::threemf_to_3mf(req);
     if (!rep_r) {
       set_err(err_message, err_cap, rep_r.error().message.c_str());
       return nullptr;
@@ -607,7 +607,7 @@ __declspec(dllexport) char* __cdecl u1c_convert_3mf_to_3mf(const char* request_j
 }
 #endif  // U1C_FEATURE_CONVERT
 
-// 3MF source-form probe (public face of convert_3mf_to_3mf's dispatch rule;
+// 3MF source-form probe (public face of threemf_to_3mf's dispatch rule;
 // see SourceForm in converters.hpp). Needs no assets, no u1c_init required.
 // Returns 0 = Project (project 3MF with project_settings.config ->
 // migration path); 1 = GenericModel (model-only 3MF -> assembly path);
