@@ -7,7 +7,8 @@
 //    and README under examples/convert-stl/) / stl_to_3mf_buffer (in-memory bytes variant)
 //  · In-memory indexed mesh → 3MF: mesh_to_3mf (writes to disk) / mesh_to_3mf_buffer (in memory)
 //  · GLB (glTF 2.0 binary) → 3MF: glb_to_3mf / glb_to_3mf_buffer + glb_scan
-//  · 3MF → 3MF: threemf_to_3mf (project migration / generic model dual mode) + probe_3mf
+//  · 3MF → 3MF: threemf_to_3mf (project migration / generic model dual mode) /
+//    threemf_to_3mf_buffer (in-memory bytes variant) + probe_3mf
 //  · Unified dispatch convert(Kind, ThreemfRequest)
 //
 // Asset prerequisite: call u1c::init(asset root) first; without init → err(Init). Errors
@@ -120,6 +121,8 @@ Result<ThreemfBuffer> glb_to_3mf_buffer(const std::vector<uint8_t>& glb_bytes,
 Result<Json> glb_scan(const std::string& glb_path);
 
 Result<Json> threemf_to_3mf(const ThreemfRequest& req);
+
+Result<ThreemfBuffer> threemf_to_3mf_buffer(const ThreemfRequest& req);
 
 Result<SourceForm> probe_3mf(const std::string& path);
 

@@ -22,8 +22,9 @@ enum_guard / fix_zero / fix_negative / collapse_then_copy / skip) are defined in
   `SceneNode` scene graph);
 - **GLB → 3MF assembly**: `glb_to_3mf` / `glb_to_3mf_buffer` (glTF 2.0 binary,
   pure in-memory in and out, naturally suited to wasm);
-- **3MF → 3MF migration**: `threemf_to_3mf` (single entry point with dual
-  modes — project 3MF process migration / model-only 3MF assembly; `probe_3mf`
+- **3MF → 3MF migration**: `threemf_to_3mf` / `threemf_to_3mf_buffer` (single
+  entry point with dual modes — project 3MF process migration / model-only 3MF
+  assembly; the buffer variant returns the artifact in memory; `probe_3mf`
   probes the source form) + session engine `u1c::engine` (12 session
   functions).
 
@@ -68,6 +69,7 @@ cmake --build build --config Release
 bin\u1c_mesh_tests.exe
 bin\u1c_glb_tests.exe
 bin\u1c_stl_tests.exe
+bin\u1c_threemf_tests.exe
 bin\u1c_tests.exe machines   # force asset loading (rules/presets/template)
 ```
 

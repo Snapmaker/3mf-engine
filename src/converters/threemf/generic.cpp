@@ -793,7 +793,8 @@ Result<Layout> build_layout(const SrcScene& scene, const std::vector<FlatItem>& 
 
 }  // namespace
 
-Result<Json> convert_generic(const ThreemfRequest& req, ThreemfDoc doc, const std::string& out_path) {
+Result<Json> convert_generic(const ThreemfRequest& req, ThreemfDoc doc, const std::string& out_path,
+                             std::vector<uint8_t>* out_buf) {
   std::vector<std::string> warnings;
   SrcScene scene;
   Result<std::string> root_r = find_root_model(doc);
@@ -836,7 +837,7 @@ Result<Json> convert_generic(const ThreemfRequest& req, ThreemfDoc doc, const st
     return p;
   };
   Result<Json> rep =
-      assemble(lay.sc, out_path, load_mesh, std::string(), nullptr,
+      assemble(lay.sc, out_path, load_mesh, std::string(), out_buf,
                req.template_path, req.rules_path);
   if (!rep) return fail(rep.error());
   // Appended at the tail: parse warnings merged in + mode marker (the host
