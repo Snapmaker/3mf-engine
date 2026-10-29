@@ -20,13 +20,15 @@ enum_guard / fix_zero / fix_negative / collapse_then_copy / skip) are defined in
 - **In-memory mesh → 3MF**: `mesh_to_3mf` / `mesh_to_3mf_buffer` (direct
   pass-through without touching disk; `MeshRequest` resource table +
   `SceneNode` scene graph);
-- **GLB → 3MF assembly**: `glb_to_3mf` / `glb_to_3mf_buffer` (glTF 2.0 binary,
-  pure in-memory in and out, naturally suited to wasm);
+- **GLB → 3MF assembly**: `glb_to_3mf` / `glb_to_3mf_buffer` (`GlbRequest`
+  bytes + options, glTF 2.0 binary, pure in-memory in and out, naturally
+  suited to wasm);
 - **3MF → 3MF migration**: `threemf_to_3mf` / `threemf_to_3mf_buffer` (single
   entry point with dual modes — project 3MF process migration / model-only 3MF
-  assembly; the buffer variant returns the artifact in memory; `probe_3mf`
-  probes the source form) + session engine `u1c::engine` (12 session
-  functions).
+  assembly; the buffer variant is bytes in and out: source via
+  `ThreemfRequest.source_bytes`, artifact in `ThreemfBuffer.data`;
+  `probe_3mf` probes the source form) + session engine `u1c::engine` (12
+  session functions).
 
 See the header comments under `include/u1c/` for detailed protocols and
 boundaries. Bridging (pyd / CLI / DLL / embind), host examples, e2e and golden

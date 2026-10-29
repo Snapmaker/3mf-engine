@@ -846,7 +846,7 @@ Result<Json> convert_generic(const ThreemfRequest& req, ThreemfDoc doc, const st
   // before the parse warnings — v1 ordering)
   for (const std::string& w : warnings) rep.value()["warnings"].push_back(w);
   rep.value()["mode"] = "generic";
-  rep.value()["source"] = req.source;
+  if (!req.source.empty()) rep.value()["source"] = req.source;
   return rep;
 }
 

@@ -11,9 +11,10 @@
 // category -> filament preset — a machine re-selection resets the process
 // suggestion and per-slot presets, and a category re-selection resets
 // per-slot presets and changes the output slot count, so preset validation
-// must come last. Two public exits share this body: threemf_to_3mf writes to
-// disk (default output converted_u1.3mf), threemf_to_3mf_buffer packs in
-// memory (output must be empty; report output = "<memory>").
+// must come last. Two public exits share this body: threemf_to_3mf reads a
+// source path and writes to disk (default output converted_u1.3mf),
+// threemf_to_3mf_buffer reads source_bytes and packs in memory (source/output
+// must be empty; report output = "<memory>", no source key).
 #include "base/threemf.h"
 #include "converters/mesh/assemble.h"  // detail::parse_settings_field (table-driven single-key parsing)
 #include "converters/threemf/apply_overrides.h"
@@ -30,11 +31,14 @@ namespace {
 Result<Json> run_threemf(const ThreemfRequest& req, const std::string& out_path,
                          std::vector<uint8_t>* out_buf) {
   ConversionContext ctx;
-  ctx.source_path = req.source;
+  ctx.source_path = req.source;  // empty in source_bytes mode → report omits the source key
   Result<Rules> rules = load_rules(req.rules_path);  // rules before source (error-order contract)
   if (!rules) return fail(rules.error());
   ctx.rules = std::move(rules.value());
-  Result<ThreemfDoc> doc = ThreemfDoc::load_raw(req.source);
+  Result<ThreemfDoc> doc = req.source_bytes.empty()
+                               ? ThreemfDoc::load_raw(req.source)
+                               : ThreemfDoc::load_raw(req.source_bytes.data(),
+                                                      req.source_bytes.size());
   if (!doc) return fail(doc.error());
   if (!doc.value().has(PROJECT_SETTINGS))  // pure-model/generic 3MF -> assembly path
     return detail::convert_generic(req, std::move(doc.value()), out_path, out_buf);
@@ -94,12 +98,20 @@ Result<Json> run_threemf(const ThreemfRequest& req, const std::string& out_path,
 
 Result<Json> threemf_to_3mf(const ThreemfRequest& req) {
   return guarded([&]() -> Result<Json> {
+    if (!req.source_bytes.empty())
+      return fail(ErrKind::InvalidArgument,
+                  "source_bytes: must be empty (the file variant reads source paths only; "
+                  "the in-memory variant is threemf_to_3mf_buffer)");
     return run_threemf(req, req.output.empty() ? "converted_u1.3mf" : req.output, nullptr);
   });
 }
 
 Result<ThreemfBuffer> threemf_to_3mf_buffer(const ThreemfRequest& req) {
   return guarded([&]() -> Result<ThreemfBuffer> {
+    if (!req.source.empty())
+      return fail(ErrKind::InvalidArgument,
+                  "source: must be empty (the in-memory variant reads source_bytes, "
+                  "not a path; the file variant is threemf_to_3mf)");
     if (!req.output.empty())
       return fail(ErrKind::InvalidArgument,
                   "output: must be empty (the in-memory output version does not write "

@@ -1,15 +1,16 @@
 // threemf_to_3mf_buffer in-memory output parity (framework-free assert
 // style, same as stl_buffer_test):
 //   1. file entry ≡ buffer entry: identical archive entries (name order +
-//      per-entry bytes) and identical reports except output ("<memory>");
+//      per-entry bytes) and identical reports except output ("<memory>") and
+//      source (the buffer face reads bytes → no source key);
 //   2. determinism: the same request across calls yields identical entry
 //      bytes (p:UUID is derived from the request content);
-//   3. non-empty output rejected (same family contract as
-//      mesh_to_3mf_buffer);
-//   4. report shape: output = "<memory>", mode = "generic", source carried;
+//   3. exit mutual exclusion: buffer rejects non-empty output and non-empty
+//      source; the file entry rejects source_bytes;
+//   4. report shape: output = "<memory>", mode = "generic", no source key;
 //      no artifact written to disk;
-//   5. negatives through the buffer entry: missing source file →
-//      Threemf("file not found"); package without a 3D model → Parse.
+//   5. negatives through the buffer entry: garbage bytes → Threemf("not a
+//      valid 3mf/zip", no path in message); package without a 3D model → Parse.
 // Generic model mode only — the project/migration mode has no in-kernel
 // fixture builder; its file path stays gated by the mounting repo's e2e /
 // golden replay (both exits share the same body up to the pack fork).
@@ -96,6 +97,13 @@ u1c::Result<u1c::ThreemfDoc> load_buffer(const std::string& path,
   return u1c::ThreemfDoc::load(path);
 }
 
+// File bytes → ThreemfRequest.source_bytes
+std::vector<uint8_t> file_bytes(const std::string& path) {
+  std::string raw;
+  if (!u1c::fsio::read_file(path, raw)) return {};
+  return std::vector<uint8_t>(raw.begin(), raw.end());
+}
+
 // ---- Minimal pure-model 3MF source (constants mirror generic3mf_e2e.py) ----
 
 const char* kCt =
@@ -164,11 +172,12 @@ int main() {
   make_3mf(src, wrap_model("<object id=\"1\" type=\"model\">" + cube_mesh() + "</object>",
                            "<item objectid=\"1\"/>"));
 
-  u1c::conv::ThreemfRequest br;  // buffer face: output must stay empty
-  br.source = src;
+  u1c::conv::ThreemfRequest br;  // buffer face: source arrives as bytes; source/output stay empty
+  br.source_bytes = file_bytes(src);
 
   // ---- 1. file entry ≡ buffer entry -------------------------------------------------
-  u1c::conv::ThreemfRequest fr = br;
+  u1c::conv::ThreemfRequest fr;  // file face: same source via path
+  fr.source = src;
   fr.output = tmp + "/out_file.3mf";
   u1c::Result<u1c::Json> f = u1c::conv::threemf_to_3mf(fr);
   check(f.has_value(), "1.1 file entry succeeds", f.has_value() ? "" : f.error().message);
@@ -182,7 +191,8 @@ int main() {
                         "1.4 buffer ≡ file (entry names + per-entry bytes)");
     u1c::Json frn = f.value();
     frn["output"] = "<memory>";
-    check(frn == b.value().report, "1.5 reports equal except output (source/mode kept)");
+    frn.erase("source");  // bytes input carries no path → the buffer report has no source key
+    check(frn == b.value().report, "1.5 reports equal except output/source");
   }
 
   // ---- 2. determinism -----------------------------------------------------------------
@@ -204,6 +214,17 @@ int main() {
     check(err_is(u1c::conv::threemf_to_3mf_buffer(bad), u1c::ErrKind::InvalidArgument,
                  "output: must be empty"),
           "3.1 non-empty output → InvalidArgument (same contract as mesh)");
+    u1c::conv::ThreemfRequest with_path = br;
+    with_path.source = src;
+    check(err_is(u1c::conv::threemf_to_3mf_buffer(with_path), u1c::ErrKind::InvalidArgument,
+                 "source: must be empty"),
+          "3.2 non-empty source → InvalidArgument (buffer reads source_bytes)");
+    u1c::conv::ThreemfRequest with_bytes;
+    with_bytes.source = src;
+    with_bytes.source_bytes = br.source_bytes;
+    check(err_is(u1c::conv::threemf_to_3mf(with_bytes), u1c::ErrKind::InvalidArgument,
+                 "source_bytes: must be empty"),
+          "3.3 file entry rejects source_bytes (path face)");
   }
 
   // ---- 4. report shape + nothing on disk ----------------------------------------------
@@ -211,22 +232,23 @@ int main() {
     check(b.value().report.value("output", std::string()) == "<memory>",
           "4.1 report output = <memory>");
     check(b.value().report.value("mode", std::string()) == "generic", "4.2 mode = generic");
-    check(b.value().report.value("source", std::string()) == src, "4.3 source carried");
+    check(!b.value().report.contains("source"), "4.3 no source key (bytes input)");
   }
   check(!fs::exists(tmp + "/x.3mf"), "4.4 buffer request wrote no artifact");
 
   // ---- 5. negatives through the buffer entry -------------------------------------------
   {
-    u1c::conv::ThreemfRequest miss;
-    miss.source = tmp + "/no_such.3mf";
-    check(err_is(u1c::conv::threemf_to_3mf_buffer(miss), u1c::ErrKind::Threemf, "file not found"),
-          "5.1 missing source → Threemf error");
+    u1c::conv::ThreemfRequest garbage;
+    garbage.source_bytes = {'P', 'K', 3, 4, 'j', 'u', 'n', 'k'};
+    check(err_is(u1c::conv::threemf_to_3mf_buffer(garbage), u1c::ErrKind::Threemf,
+                 "not a valid 3mf/zip"),
+          "5.1 garbage bytes → Threemf error (message without path)");
     // No rels either — with a rels target find_root_model defers to the later
     // "3MF entry missing" error instead of the Parse branch asserted here
     std::string nomodel = tmp + "/nomodel.3mf";
     make_3mf(nomodel, "", false, false);
     u1c::conv::ThreemfRequest nm;
-    nm.source = nomodel;
+    nm.source_bytes = file_bytes(nomodel);
     check(err_is(u1c::conv::threemf_to_3mf_buffer(nm), u1c::ErrKind::Parse, "missing 3D model"),
           "5.2 package without a model entry → Parse");
   }

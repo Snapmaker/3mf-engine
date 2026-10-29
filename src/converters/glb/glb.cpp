@@ -1533,11 +1533,10 @@ Result<Json> glb_to_3mf_impl(const std::string& glb_path, const std::string& out
                  options);
 }
 
-Result<ThreemfBuffer> glb_to_3mf_buffer_impl(const std::vector<uint8_t>& glb_bytes,
-                                             const Json& options) {
+Result<ThreemfBuffer> glb_to_3mf_buffer_impl(const GlbRequest& req) {
   std::vector<uint8_t> data;
-  Result<Json> rep = run_glb(glb_bytes.data(), glb_bytes.size(), std::string(), &data,
-                             std::string(), options);
+  Result<Json> rep = run_glb(req.glb_bytes.data(), req.glb_bytes.size(), std::string(),
+                             &data, std::string(), req.options);
   if (!rep) return fail(rep.error());
   return ThreemfBuffer{std::move(rep.value()), std::move(data)};
 }
@@ -1571,10 +1570,8 @@ Result<Json> glb_to_3mf(const std::string& glb_path, const std::string& out_path
       [&]() -> Result<Json> { return glb_to_3mf_impl(glb_path, out_path, options); });
 }
 
-Result<ThreemfBuffer> glb_to_3mf_buffer(const std::vector<uint8_t>& glb_bytes,
-                                        const Json& options) {
-  return guarded(
-      [&]() -> Result<ThreemfBuffer> { return glb_to_3mf_buffer_impl(glb_bytes, options); });
+Result<ThreemfBuffer> glb_to_3mf_buffer(const GlbRequest& req) {
+  return guarded([&]() -> Result<ThreemfBuffer> { return glb_to_3mf_buffer_impl(req); });
 }
 
 Result<Json> glb_scan(const std::string& glb_path) {

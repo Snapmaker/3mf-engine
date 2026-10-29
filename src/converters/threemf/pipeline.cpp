@@ -347,7 +347,7 @@ Result<Json> convert(ConversionContext& ctx, const std::string& out_path,
   const Rules& rules = ctx.rules;
   Json events = Json::array();
   Json report = Json::object();
-  report["source"] = ctx.source_path;
+  if (!ctx.source_path.empty()) report["source"] = ctx.source_path;
   report["template"] = ctx.template_path;
   report["output"] = out_buf ? "<memory>" : out_path;
 

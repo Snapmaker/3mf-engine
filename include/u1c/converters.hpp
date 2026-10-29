@@ -6,10 +6,11 @@
 //    {assets[] asset table, nodes[] scene tree} — authoritative definition in the schema
 //    and README under examples/convert-stl/) / stl_to_3mf_buffer (in-memory bytes variant)
 //  · In-memory indexed mesh → 3MF: mesh_to_3mf (writes to disk) / mesh_to_3mf_buffer (in memory)
-//  · GLB (glTF 2.0 binary) → 3MF: glb_to_3mf / glb_to_3mf_buffer + glb_scan
+//  · GLB (glTF 2.0 binary) → 3MF: glb_to_3mf / glb_to_3mf_buffer (GlbRequest,
+//    bytes in memory) + glb_scan
 //  · 3MF → 3MF: threemf_to_3mf (project migration / generic model dual mode) /
-//    threemf_to_3mf_buffer (in-memory bytes variant) + probe_3mf
-//  · Unified dispatch convert(Kind, ThreemfRequest)
+//    threemf_to_3mf_buffer (bytes in and out of memory: source comes via
+//    ThreemfRequest.source_bytes) + probe_3mf
 //
 // Asset prerequisite: call u1c::init(asset root) first; without init → err(Init). Errors
 // are always returned explicitly via Result: structural/semantic violations →
@@ -31,12 +32,6 @@
 
 namespace u1c::conv {
 
-enum class Kind {
-  Threemf,
-  Stl,
-  Glb,
-};
-
 enum class SourceForm {
   Project,
   GenericModel,
@@ -44,6 +39,7 @@ enum class SourceForm {
 
 struct ThreemfRequest {
   std::string source;
+  std::vector<uint8_t> source_bytes;  // in-memory source (mutually exclusive with source)
   std::string output;
   std::string template_path;
   std::string rules_path;
@@ -99,6 +95,11 @@ struct StlRequest {
   Json options = Json::object();
 };
 
+struct GlbRequest {
+  std::vector<uint8_t> glb_bytes;
+  Json options = Json::object();
+};
+
 struct ThreemfBuffer {
   Json report;
   std::vector<uint8_t> data;
@@ -115,8 +116,7 @@ Result<ThreemfBuffer> mesh_to_3mf_buffer(const MeshRequest& req);
 Result<Json> glb_to_3mf(const std::string& glb_path, const std::string& out_path = "",
                         const Json& options = Json::object());
 
-Result<ThreemfBuffer> glb_to_3mf_buffer(const std::vector<uint8_t>& glb_bytes,
-                                        const Json& options = Json::object());
+Result<ThreemfBuffer> glb_to_3mf_buffer(const GlbRequest& req);
 
 Result<Json> glb_scan(const std::string& glb_path);
 
@@ -125,7 +125,5 @@ Result<Json> threemf_to_3mf(const ThreemfRequest& req);
 Result<ThreemfBuffer> threemf_to_3mf_buffer(const ThreemfRequest& req);
 
 Result<SourceForm> probe_3mf(const std::string& path);
-
-Result<Json> convert(Kind kind, const ThreemfRequest& req);
 
 }

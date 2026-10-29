@@ -26,6 +26,8 @@ class ThreemfDoc {
   // for generic 3MF/model-only packages; failure messages come from the same
   // source as load). load = load_raw + editable-project gate.
   static Result<ThreemfDoc> load_raw(const std::string& path);
+  // In-memory variant; failure messages carry no path (no path context).
+  static Result<ThreemfDoc> load_raw(const uint8_t* data, size_t size);
   static Result<ThreemfDoc> load(const std::string& path);  // failure → err (Threemf/Io)
   // In-memory pack: the 3mf archive byte stream (the data of the public
   // delivery form conv::ThreemfBuffer is exactly this)
