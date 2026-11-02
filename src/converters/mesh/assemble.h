@@ -199,6 +199,13 @@ int parse_paint_color(const std::string& hex);
 
 Result<Settings> parse_settings(const Json& sj);
 
+/**
+ * Printable volume of the machine variant selected by a nozzle diameter.
+ * @param size out: X/Y/Z extent in mm (untouched on failure)
+ * @return false when printable_area/printable_height is missing or unparseable
+ */
+bool printable_volume_of(const std::string& nozzle, double size[3]);
+
 struct SettingsField {
   std::string role;
   Json value;

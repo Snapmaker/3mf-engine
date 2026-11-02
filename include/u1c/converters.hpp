@@ -88,6 +88,11 @@ struct StlRequest {
   Json options = Json::object();
 };
 
+/**
+ * @brief In-memory GLB conversion. options.target_size_mm sets the longest edge
+ * (uniform scale); without it, models over the printable volume fit to 100 mm.
+ * Models are always grounded at Z=0; the report carries source_size_mm/size_mm.
+ */
 struct GlbRequest {
   std::vector<uint8_t> glb_bytes;
   Json options = Json::object();

@@ -55,6 +55,10 @@
 //     factor) ride the face-paint palette, and the root assembly xf stays
 //     the sole component transform. Single-placement scenes keep the legacy
 //     layout (flat factor colors on filament slots, painting off).
+//  9. Model sizing: the root assembly also grounds the model (lowest point at
+//     Z=0) and applies a uniform factor: options.target_size_mm sets the
+//     longest edge; without it, a model exceeding the printable volume is
+//     fitted to kDefaultFitMm with a warning, others keep their meter size.
 //
 // cgltf call sequence (fixed order): magic → cgltf_parse (GLB auto-splits
 // chunks, BIN zero-copy) → version/extensions/uri buffer pre-checks →
@@ -1197,6 +1201,120 @@ bool merge_variants(GlbScene& s, const std::vector<PartPlacement>& pl, MergeOut&
   return true;
 }
 
+// ---- 5.65 Model sizing ----------------------------------------------------------
+
+constexpr double kDefaultFitMm = 100.0;  // longest edge of an auto-fitted model
+
+struct SceneBounds {
+  double mn[3] = {0, 0, 0};
+  double mx[3] = {0, 0, 0};
+  bool empty = true;
+};
+
+/**
+ * World bounds in mm (Z-up) under the current root assembly xf; only vertices
+ * referenced by triangles count, so a shared accessor cannot inflate the box.
+ */
+SceneBounds scene_bounds(const GlbScene& s, const std::vector<PartPlacement>& pl) {
+  SceneBounds b;
+  double root[12];
+  s.sc.nodes[0].xf.mat12(root);
+  for (const PartPlacement& p : pl) {
+    double m[12];
+    mul12(p.m, root, m);
+    const auto& [mi, pi] = s.geom_src[p.asset];
+    const Mesh& mesh = s.decoded[mi].prims[pi].mesh;
+    for (uint32_t ix : mesh.idx) {
+      const double x = mesh.pos[3 * ix], y = mesh.pos[3 * ix + 1], z = mesh.pos[3 * ix + 2];
+      for (int c = 0; c < 3; ++c) {
+        const double w = x * m[c] + y * m[3 + c] + z * m[6 + c] + m[9 + c];
+        if (b.empty || w < b.mn[c]) b.mn[c] = w;
+        if (b.empty || w > b.mx[c]) b.mx[c] = w;
+      }
+      b.empty = false;
+    }
+  }
+  return b;
+}
+
+/** Report form of a size: [x, y, z] in mm, rounded to 3 decimals. */
+Json size_json(const double size[3]) {
+  Json out = Json::array();
+  for (int c = 0; c < 3; ++c) out.push_back(std::round(size[c] * 1000) / 1000);
+  return out;
+}
+
+std::string size_text(const double size[3]) {
+  char buf[96];
+  std::snprintf(buf, sizeof buf, "%.1f x %.1f x %.1f", size[0], size[1], size[2]);
+  return buf;
+}
+
+bool exceeds_volume(const double size[3], const double volume[3]) {
+  return size[0] > volume[0] || size[1] > volume[1] || size[2] > volume[2];
+}
+
+struct ModelSizing {
+  double source[3] = {0, 0, 0};  // size at the glTF meter scale
+  double final_size[3] = {0, 0, 0};
+};
+
+/**
+ * Writes the fit factor and ground offset into the root assembly xf; call
+ * before merge_variants, which clears geom_src.
+ * @param target explicit longest edge in mm; empty = fit only when over the bed
+ * @param warns  receives fit/over-bed/unknown-bed warnings
+ */
+Result<ModelSizing> apply_model_sizing(GlbScene& s, const std::vector<PartPlacement>& pl,
+                               const std::optional<double>& target,
+                               std::vector<std::string>& warns) {
+  ModelSizing out;
+  const SceneBounds b = scene_bounds(s, pl);
+  if (b.empty) return out;
+  double longest = 0;
+  for (int c = 0; c < 3; ++c) {
+    out.source[c] = b.mx[c] - b.mn[c];
+    longest = std::max(longest, out.source[c]);
+  }
+  double volume[3];
+  const bool has_volume = printable_volume_of(s.sc.settings.nozzle, volume);
+  std::optional<double> goal = target;
+  if (!has_volume) {
+    warns.push_back("printable volume is missing or unparseable, skipping the bed-fit check");
+  } else if (!goal && exceeds_volume(out.source, volume)) {
+    goal = kDefaultFitMm;
+    char mm[32];
+    std::snprintf(mm, sizeof mm, "%g", kDefaultFitMm);
+    warns.push_back("model size " + size_text(out.source) + " mm exceeds the printable volume " +
+                    size_text(volume) + " mm, scaled to a " + mm + " mm longest edge");
+  }
+  const double k = goal && longest > 0 ? *goal / longest : 1.0;
+  if (!std::isfinite(k) || !(k > 0))
+    return fail(ErrKind::InvalidArgument, "options.target_size_mm: scaling exceeds the numeric range");
+  for (int c = 0; c < 3; ++c) out.final_size[c] = out.source[c] * k;
+  Xf scaled = s.sc.nodes[0].xf;
+  for (int c = 0; c < 3; ++c) {
+    scaled.s[c] *= k;
+    if (!std::isfinite(scaled.s[c]) || !std::isfinite(out.final_size[c] * 1000))
+      return fail(ErrKind::InvalidArgument, "options.target_size_mm: scaling exceeds the numeric range");
+  }
+  scaled.t[2] = -b.mn[2] * k;
+  double root_matrix[12];
+  scaled.mat12(root_matrix);
+  for (const auto& p : pl) {
+    double world[12];
+    mul12(p.m, root_matrix, world);
+    for (double v : world)
+      if (!std::isfinite(v))
+        return fail(ErrKind::InvalidArgument, "options.target_size_mm: scaling exceeds the numeric range");
+  }
+  if (target && has_volume && exceeds_volume(out.final_size, volume))
+    warns.push_back("options.target_size_mm: model size " + size_text(out.final_size) +
+                    " mm exceeds the printable volume " + size_text(volume) + " mm");
+  s.sc.nodes[0].xf = scaled;
+  return out;
+}
+
 // ---- 5.7 Override region repaint ------------------------------------------------
 
 /** Uppercase #RRGGBB (palette entries are uppercase; overrides may arrive lowercase). */
@@ -1260,13 +1378,15 @@ void compact_palette(Scene& sc) {
 // fully table-driven, slot keys + direct-write process keys in any flat
 // layout) + GLB-specific color_overrides (part name → #RRGGBB, key domain =
 // the glb_scan list — final model names), max_colors (cap on the
-// color-clustering target slot count, 1-32, default 32) and paint_textures
-// (face-paint from textures/vertex colors, default on).
+// color-clustering target slot count, 1-32, default 32), paint_textures
+// (face-paint from textures/vertex colors, default on) and target_size_mm
+// (longest edge after uniform scaling, > 0).
 struct GlbOptions {
   Settings settings;
   std::map<std::string, std::string> color_overrides;
   std::optional<int> max_colors;
   bool paint_textures = true;
+  std::optional<double> target_size_mm;
 };
 
 Result<GlbOptions> parse_glb_options(const Json& options) {
@@ -1278,7 +1398,7 @@ Result<GlbOptions> parse_glb_options(const Json& options) {
   Json skeys = Json::object();
   for (auto it = options.begin(); it != options.end(); ++it)
     if (it.key() != "color_overrides" && it.key() != "max_colors" &&
-        it.key() != "paint_textures")
+        it.key() != "paint_textures" && it.key() != "target_size_mm")
       skeys[it.key()] = it.value();
   if (!skeys.empty()) {
     Result<Settings> st = parse_settings(skeys);
@@ -1310,6 +1430,13 @@ Result<GlbOptions> parse_glb_options(const Json& options) {
     if (!v.is_boolean())
       return fail(ErrKind::InvalidArgument, "options.paint_textures: must be a boolean");
     o.paint_textures = v.get<bool>();
+  }
+  if (options.contains("target_size_mm")) {
+    const Json& v = options.at("target_size_mm");
+    if (!v.is_number() || !std::isfinite(v.get<double>()) || !(v.get<double>() > 0))
+      return fail(ErrKind::InvalidArgument,
+                  "options.target_size_mm: must be a number greater than 0");
+    o.target_size_mm = v.get<double>();
   }
   return o;
 }
@@ -1345,6 +1472,9 @@ Result<Json> run_glb(const uint8_t* bytes, size_t size, const std::string& out,
   std::vector<PartPlacement> placements;
   collect_placements(s, placements);
   const bool merge_mode = placements.size() > 1 && s.sc.nodes.size() == 1;
+  const auto sizing_result = apply_model_sizing(s, placements, opt.target_size_mm, warns);
+  if (!sizing_result) return fail(sizing_result.error());
+  const ModelSizing& sizing = sizing_result.value();
 
   // 11.7 Texture face painting (paint_textures off disables texture sampling
   // only — merged scenes still paint vertex/flat colors, else the single part
@@ -1478,6 +1608,8 @@ Result<Json> run_glb(const uint8_t* bytes, size_t size, const std::string& out,
     merged.insert(merged.end(), rep.value()["warnings"].begin(),
                   rep.value()["warnings"].end());
   rep.value()["warnings"] = std::move(merged);
+  rep.value()["source_size_mm"] = size_json(sizing.source);
+  rep.value()["size_mm"] = size_json(sizing.final_size);
   if (!source_key.empty()) rep.value()["source"] = source_key;
   return rep;
 }
@@ -1559,7 +1691,13 @@ Result<Json> glb_scan_impl(const std::string& glb_path) {
   Json models = Json::array();
   for (const AssetEntry& e : s.sc.assets)
     models.push_back(Json{{"name", e.name}, {"color", e.color}});
-  return Json{{"models", std::move(models)}, {"warnings", warns}};
+  std::vector<PartPlacement> placements;
+  collect_placements(s, placements);
+  const SceneBounds b = scene_bounds(s, placements);
+  const double source[3] = {b.mx[0] - b.mn[0], b.mx[1] - b.mn[1], b.mx[2] - b.mn[2]};
+  return Json{{"models", std::move(models)},
+              {"warnings", warns},
+              {"source_size_mm", size_json(source)}};
 }
 
 }  // namespace

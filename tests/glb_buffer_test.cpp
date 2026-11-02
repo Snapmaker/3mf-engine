@@ -38,7 +38,9 @@
 //  11. multi-mesh merge: placements > 1 collapse into a single painted model
 //      (structure, transform bake, instances, flat→paint, override region
 //      repaint, _mirrored suffix keys, mirror+instance winding, paint off,
-//      single-mesh regression, buffer ≡ file, cap 1, naming edges).
+//      single-mesh regression, buffer ≡ file, cap 1, naming edges);
+//  12. model sizing: meter size kept under the bed, auto-fit over it,
+//      target_size_mm, grounding, merged scenes, scan/report sizes, errors.
 // Usage: u1c_glb_tests; the asset root defaults to exe/../.. (= repo root).
 #include <algorithm>
 #include <array>
@@ -48,6 +50,7 @@
 #include <cstdlib>
 #include <cstring>
 #include <filesystem>
+#include <limits>
 #include <set>
 #include <string>
 #include <vector>
@@ -663,6 +666,16 @@ int main() {
       u1c::Result<u1c::ThreemfDoc> doc = load_buffer(tmp + "/euler.3mf", r.value().data);
       std::vector<std::vector<double>> tfs = component_transforms(doc.value());
       std::array<double, 12> want = expected_leaf(c.q, c.s, c.t);
+      // Grounding: the root assembly lifts the lowest of the 3 vertices to Z=0
+      {
+        const double tv[3][3] = {{0, 0, 0}, {0.1f, 0, 0}, {0, 0.1f, 0}};
+        double min_z = 0;
+        for (int v = 0; v < 3; ++v) {
+          double z = tv[v][0] * want[2] + tv[v][1] * want[5] + tv[v][2] * want[8] + want[11];
+          if (v == 0 || z < min_z) min_z = z;
+        }
+        want[11] -= min_z;
+      }
       bool ok = tfs.size() == 1 && tfs[0].size() == 12;
       double worst = 0;
       if (ok)
@@ -1996,9 +2009,11 @@ int main() {
         if (ok) {
           const std::string* xml = doc.value().get_text("3D/3dmodel.model");
           std::vector<std::vector<double>> tf = component_transforms(doc.value());
+          // The carrier spans 600 mm: auto-fit factor 1000 x 100/600
           ok = part_count(doc.value()) == 1 &&
                doc.value().get_text("3D/Objects/gray.model") != nullptr && tf.size() == 1 &&
-               xml && xml->find("1000 0 0 0 0 1000 0 -1000 0 0 0 0") != std::string::npos &&
+               xml &&
+               xml->find("166.667 0 0 0 0 166.667 0 -166.667 0 0 0 0") != std::string::npos &&
                count_substr(*xml, "<item ") == 1;
         }
         check(ok, "11.1 one part file, one component with the root anchor, one build item",
@@ -2365,6 +2380,164 @@ int main() {
                 r3.value().report["models"][0].value("triangles", -1) == 2,
             "11.12 multi-primitive mesh → merged name = base name (suffix stripped)",
             r3.has_value() ? "" : r3.error().message);
+    }
+  }
+
+  // ---- 12. Model sizing -------------------------------------------------------
+  {
+    auto size_is = [](const u1c::Json& rep, const char* key, double x, double y, double z) {
+      if (!rep.contains(key) || rep[key].size() != 3) return false;
+      return std::fabs(rep[key][0].get<double>() - x) < 1e-2 &&
+             std::fabs(rep[key][1].get<double>() - y) < 1e-2 &&
+             std::fabs(rep[key][2].get<double>() - z) < 1e-2;
+    };
+    auto has_warning = [](const u1c::Json& rep, const char* needle) {
+      for (const auto& w : rep["warnings"])
+        if (w.get<std::string>().find(needle) != std::string::npos) return true;
+      return false;
+    };
+    // Lowest world Z of an object file's vertices through its component transform
+    auto world_min_z = [&](const std::vector<uint8_t>& data, const char* entry) {
+      u1c::Result<u1c::ThreemfDoc> doc = load_buffer(tmp + "/sizing.3mf", data);
+      std::vector<std::vector<double>> tf = component_transforms(doc.value());
+      std::vector<std::array<double, 3>> vs = object_vertices(doc.value(), entry);
+      double mn = 1e30;
+      for (const auto& v : vs)
+        mn = std::min(mn, v[0] * tf[0][2] + v[1] * tf[0][5] + v[2] * tf[0][8] + tf[0][11]);
+      return vs.empty() ? 1e30 : mn;
+    };
+    // Single triangle spanning 2 m (X) x 1 m (glTF Y = output Z)
+    auto big_tri = [] {
+      GlbBuilder g;
+      int pa = g.pos_acc({0, 0, 0, 2, 0, 0, 0, 1, 0});
+      g.add_mesh("[{\"attributes\":{\"POSITION\":" + std::to_string(pa) + "}}]");
+      return g.build(node_leaf(0), "[0]");
+    };
+
+    // 12.1 Under the bed: meter size and root scale unchanged
+    {
+      u1c::Result<u1c::conv::ThreemfBuffer> r = run_glb(tri_glb(nullptr, nullptr, nullptr));
+      check(r.has_value() && size_is(r.value().report, "source_size_mm", 100, 0, 100) &&
+                size_is(r.value().report, "size_mm", 100, 0, 100) &&
+                !has_warning(r.value().report, "exceeds the printable volume"),
+            "12.1 under-bed model keeps its meter size, no fit warning",
+            r.has_value() ? "" : r.error().message);
+    }
+
+    // 12.2 Grounding: a model translated below the bed lands on Z=0
+    {
+      float q[4] = {0, 0, 0, 1}, sc[3] = {1, 1, 1}, t[3] = {0, -0.05f, 0};
+      u1c::Result<u1c::conv::ThreemfBuffer> r = run_glb(tri_glb(q, sc, t));
+      check(r.has_value() &&
+                std::fabs(world_min_z(r.value().data, "3D/Objects/mesh_1.model")) < 1e-2,
+            "12.2 lowest point is grounded at Z=0", r.has_value() ? "" : r.error().message);
+    }
+
+    // 12.3 Over the bed: uniform fit to 100 mm + warning
+    {
+      u1c::Result<u1c::conv::ThreemfBuffer> r = run_glb(big_tri());
+      check(r.has_value() && size_is(r.value().report, "source_size_mm", 2000, 0, 1000) &&
+                size_is(r.value().report, "size_mm", 100, 0, 50) &&
+                has_warning(r.value().report, "scaled to a 100 mm longest edge"),
+            "12.3 over-bed model fits to a 100 mm longest edge with a warning",
+            r.has_value() ? "" : r.error().message);
+      if (r) {
+        u1c::Result<u1c::ThreemfDoc> doc = load_buffer(tmp + "/sizing_fit.3mf", r.value().data);
+        std::vector<std::vector<double>> tf = component_transforms(doc.value());
+        check(tf.size() == 1 && std::fabs(tf[0][0] - 50) < 1e-6,
+              "12.3 root transform carries factor 1000 x 100/2000 = 50");
+      }
+    }
+
+    // 12.4 Explicit target: shrinks and enlarges, no fit warning
+    {
+      u1c::Result<u1c::conv::ThreemfBuffer> a =
+          run_glb(big_tri(), u1c::Json{{"target_size_mm", 75}});
+      check(a.has_value() && size_is(a.value().report, "size_mm", 75, 0, 37.5) &&
+                !has_warning(a.value().report, "exceeds the printable volume"),
+            "12.4 target_size_mm overrides the default fit",
+            a.has_value() ? "" : a.error().message);
+      u1c::Result<u1c::conv::ThreemfBuffer> b =
+          run_glb(tri_glb(nullptr, nullptr, nullptr), u1c::Json{{"target_size_mm", 150.5}});
+      check(b.has_value() && size_is(b.value().report, "size_mm", 150.5, 0, 150.5),
+            "12.4 target_size_mm enlarges a small model",
+            b.has_value() ? "" : b.error().message);
+    }
+
+    // 12.5 Explicit target over the bed: honored, warned
+    {
+      u1c::Result<u1c::conv::ThreemfBuffer> r =
+          run_glb(big_tri(), u1c::Json{{"target_size_mm", 500}});
+      check(r.has_value() && size_is(r.value().report, "size_mm", 500, 0, 250) &&
+                has_warning(r.value().report, "options.target_size_mm: model size"),
+            "12.5 oversized explicit target is honored with a warning",
+            r.has_value() ? "" : r.error().message);
+    }
+
+    // 12.6 Merged scene: bounds span every placement; the root xf carries the factor
+    {
+      GlbBuilder g;
+      int pa = g.pos_acc({0, 0, 0, 1, 0, 0, 0, 1, 0});
+      int pb = g.pos_acc({0, 0, 0, 1, 0, 0, 0, 1, 0});
+      g.add_mesh("[{\"attributes\":{\"POSITION\":" + std::to_string(pa) + "}}]", "a");
+      g.add_mesh("[{\"attributes\":{\"POSITION\":" + std::to_string(pb) + "}}]", "b");
+      float q[4] = {0, 0, 0, 1}, sc[3] = {1, 1, 1}, ta[3] = {0, -1, 0}, tb[3] = {3, 0, 0};
+      std::string nodes = "[" + node_trs("na", 0, ta, q, sc) + "," +
+                          node_trs("nb", 1, tb, q, sc) + "]";
+      u1c::Result<u1c::conv::ThreemfBuffer> r = run_glb(g.build(nodes, "[0,1]"));
+      check(r.has_value() && r.value().report["models"].size() == 1 &&
+                size_is(r.value().report, "source_size_mm", 4000, 0, 2000) &&
+                size_is(r.value().report, "size_mm", 100, 0, 50),
+            "12.6 merged scene sizes the union of all placements",
+            r.has_value() ? "" : r.error().message);
+      if (r) {
+        const std::string name = r.value().report["models"][0].value("name", std::string());
+        const std::string entry = "3D/Objects/" + name + ".model";
+        check(std::fabs(world_min_z(r.value().data, entry.c_str())) < 1e-2,
+              "12.6 merged scene is grounded at Z=0");
+      }
+    }
+
+    // 12.7 Unreferenced vertices do not count toward the size
+    {
+      GlbBuilder g;
+      int pa = g.pos_acc({0, 0, 0, 0.1f, 0, 0, 0, 0.1f, 0, 9, 9, 9});
+      int ia = g.idx_acc({0, 1, 2});
+      g.add_mesh("[{\"attributes\":{\"POSITION\":" + std::to_string(pa) +
+                 "},\"indices\":" + std::to_string(ia) + "}]");
+      u1c::Result<u1c::conv::ThreemfBuffer> r = run_glb(g.build(node_leaf(0), "[0]"));
+      check(r.has_value() && size_is(r.value().report, "size_mm", 100, 0, 100),
+            "12.7 size ignores vertices no triangle references",
+            r.has_value() ? "" : r.error().message);
+    }
+
+    // 12.8 glb_scan reports the unscaled size
+    {
+      std::vector<uint8_t> glb = big_tri();
+      std::string path = tmp + "/scan_size.glb";
+      u1c::fsio::write_file(
+          path, std::string_view(reinterpret_cast<const char*>(glb.data()), glb.size()));
+      u1c::Result<u1c::Json> sc = u1c::conv::glb_scan(path);
+      check(sc.has_value() && size_is(sc.value(), "source_size_mm", 2000, 0, 1000),
+            "12.8 glb_scan reports source_size_mm", sc.has_value() ? "" : sc.error().message);
+    }
+
+    // 12.9 Invalid target_size_mm values
+    {
+      const std::vector<u1c::Json> bad_values = {
+          0, -1, "100", true, nullptr, std::numeric_limits<double>::infinity(),
+          -std::numeric_limits<double>::infinity(), std::numeric_limits<double>::quiet_NaN()};
+      for (const u1c::Json& v : bad_values) {
+        u1c::Json opt = u1c::Json::object();
+        opt["target_size_mm"] = v;
+        check(err_is(run_glb(big_tri(), opt), u1c::ErrKind::InvalidArgument,
+                     "options.target_size_mm: must be a number greater than 0"),
+              ("12.9 target_size_mm=" + v.dump() + " → InvalidArgument").c_str());
+      }
+      check(err_is(run_glb(tri_glb(nullptr, nullptr, nullptr),
+                            u1c::Json{{"target_size_mm", std::numeric_limits<double>::max()}}),
+                   u1c::ErrKind::InvalidArgument, "scaling exceeds the numeric range"),
+            "12.9 finite target that overflows scaling is rejected");
     }
   }
 

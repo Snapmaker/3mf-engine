@@ -1001,6 +1001,30 @@ void plate_area_of(const Json& cfg, double bb[4], double center[2], bool& ok) {
 
 }  // namespace
 
+bool printable_volume_of(const std::string& nozzle, double size[3]) {
+  const mpres::MachinePreset machine = mpres::variant_for_nozzle(mpres::norm_nozzle(nozzle));
+  double bb[4], center[2];
+  bool ok = false;
+  plate_area_of(machine.config, bb, center, ok);
+  const Json* height = jget(machine.config, "printable_height");
+  if (!ok || !height) return false;
+  double z = 0;
+  if (height->is_number()) {
+    z = height->get<double>();
+  } else if (height->is_string()) {
+    try {
+      z = std::stod(height->get_ref<const std::string&>());
+    } catch (const std::exception&) {
+      return false;
+    }
+  }
+  if (!(z > 0)) return false;
+  size[0] = bb[2] - bb[0];
+  size[1] = bb[3] - bb[1];
+  size[2] = z;
+  return true;
+}
+
 // ---- settings parsing (shared by manifest settings and in-memory mesh/glb options) ------------
 
 namespace {
