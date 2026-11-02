@@ -35,6 +35,78 @@ boundaries. Bridging (pyd / CLI / DLL / embind), host examples, e2e and golden
 replay, and the WASM artifact pipeline live in the host repo
 snapmaker-3mf-agent.
 
+## In-Memory GLB and 3MF Interfaces
+
+Both interfaces accept binary input and a JSON options object, returning a
+report and the generated 3MF bytes:
+
+```cpp
+struct GlbRequest {
+  std::vector<uint8_t> glb_bytes;
+  Json options = Json::object();
+};
+
+struct ThreemfRequest {
+  std::vector<uint8_t> source_bytes;
+  Json options = Json::object();
+};
+
+struct ThreemfBuffer {
+  Json report;
+  std::vector<uint8_t> data;
+};
+
+Result<ThreemfBuffer> glb_to_3mf_buffer(const GlbRequest& req);
+Result<ThreemfBuffer> threemf_to_3mf_buffer(const ThreemfRequest& req);
+```
+
+The types and functions above belong to `u1c::conv`. Call `u1c::init` first.
+An empty options object uses defaults. GLB options retain their existing
+flat settings and color/painting options. 3MF options accept:
+
+- `template_path`, `rules_path`: optional asset paths;
+- `machine_id`, `process_preset`: optional machine and process selections;
+- `filament_overrides`: source slot index strings mapped to filament categories
+  (project migration only);
+- `filament_presets`: an array of output-slot preset IDs (generic models accept
+  a single preset);
+- flat process keys such as `wall_loops` and `layer_height`, validated by
+  `rules/orca_override_fields.json`. Values use their on-disk types, usually
+  strings; numeric values are not automatically converted to strings.
+
+For example:
+
+```cpp
+u1c::conv::ThreemfRequest req;
+req.source_bytes = source_bytes;
+req.options = {{"machine_id", "Snapmaker U1 (0.4 nozzle)"},
+               {"filament_presets", {"Generic PLA"}},
+               {"wall_loops", "3"}, {"layer_height", "0.16"}};
+auto result = u1c::conv::threemf_to_3mf_buffer(req);
+// On success: result.value().report and result.value().data.
+```
+
+3MF input still dispatches automatically between project migration and generic
+model assembly. Generic models also accept the flat assembly slots `nozzle`
+and `filament_preset`; project migration uses `machine_id` and
+`filament_presets` instead. Do not specify both forms for the same selection.
+Both interfaces reject non-object options and `source`/`output`/`source_bytes`
+keys inside options. The memory interface also rejects empty source bytes. It writes no artifact to
+disk; the report has `output: "<memory>"` and no `source` key.
+
+The file entry follows the GLB interface and shares the memory entry's options:
+
+```cpp
+Result<Json> threemf_to_3mf(const std::string& source_path,
+                          const std::string& out_path = "",
+                          const Json& options = Json::object());
+```
+
+An empty output path uses `converted_u1.3mf`. C++ callers of the former
+request-based file interface pass paths as arguments, move selections into
+`options`, and flatten `overrides` into it. There is no separate public file
+request type. The DLL file-conversion JSON contract is unchanged.
+
 ## Asset Contract and init
 
 `u1c::init(asset_root, presets_dir = "")` ([include/u1c/u1c.hpp](include/u1c/u1c.hpp)):

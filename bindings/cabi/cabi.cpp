@@ -512,18 +512,18 @@ __declspec(dllexport) char* __cdecl u1c_mesh_to_3mf_json(const char* request_jso
 // 3MF -> 3MF single-shot migration (protocol and semantics:
 // threemf_to_3mf in include/u1c/converters.hpp; requires u1c_init
 // first). request_json is the request object as a JSON string, fields
-// mapping one-to-one onto u1c::conv::ThreemfRequest (omitted = no selection /
-// auto-suggestion):
+// containing source/output paths and flat conversion options (omitted selections
+// use automatic suggestions):
 //   {"source": "in.3mf",                  // required: source 3mf
 //    "output": "out.3mf",                 // default "converted_u1.3mf"
 //    "template_path": "", "rules_path": "",
 //    "machine_id": "", "process_preset": "",
 //    "filament_overrides": {"0": "PLA"},  // source slot -> filament class
 //    "filament_presets": ["Generic PLA"], // per-output-slot preset ids
-//    "wall_loops": 3, ...}                // flat craft keys / slot keys: any key beyond
+//    "wall_loops": "3", ...}              // flat craft keys / slot keys: any key beyond
 //                                         // the fields above (key domain fully adjudicated
 //                                         // by the table, same table and same validation as
-//                                         // the settings flat keys -- see ThreemfRequest.overrides)
+//                                         // the settings flat keys -- see ThreemfRequest.options)
 // Success: heap-allocated UTF-8 report JSON (indent=2, NUL-terminated),
 // free with u1c_free; failure: returns NULL, err_message (if given,
 // truncated NUL-safe) carries the error text (missing/mistyped request
@@ -547,41 +547,23 @@ __declspec(dllexport) char* __cdecl u1c_threemf_to_3mf(const char* request_json,
         throw std::invalid_argument(std::string("request field type error: ") + key);
       return j.at(key).get<std::string>();
     };
-    u1c::conv::ThreemfRequest req;
-    req.source = str_or("source");
-    if (req.source.empty()) throw std::invalid_argument("request missing required field source");
-    req.output = str_or("output");
-    req.template_path = str_or("template_path");
-    req.rules_path = str_or("rules_path");
-    if (j.contains("machine_id") && !j.at("machine_id").is_null())
-      req.machine_id = str_or("machine_id");
-    if (j.contains("process_preset") && !j.at("process_preset").is_null())
-      req.process_preset = str_or("process_preset");
+    const std::string source = str_or("source");
+    if (source.empty()) throw std::invalid_argument("request missing required field source");
+    const std::string output = str_or("output");
+    for (const char* key : {"template_path", "rules_path", "machine_id", "process_preset"})
+      (void)str_or(key);
     if (j.contains("filament_overrides") && !j.at("filament_overrides").is_null()) {
       if (!j.at("filament_overrides").is_object())
         throw std::invalid_argument("request field type error: filament_overrides");
-      req.filament_overrides = j.at("filament_overrides");
     }
     if (j.contains("filament_presets") && !j.at("filament_presets").is_null()) {
       if (!j.at("filament_presets").is_array())
         throw std::invalid_argument("request field type error: filament_presets");
-      req.filament_presets = j.at("filament_presets");
     }
-    // flat keys: any key beyond the known ThreemfRequest fields -> req.overrides
-    // (key domain/slots/validation all adjudicated by the kernel table --
-    // same table and same messages as the settings flat keys, validate
-    // only, no normalization)
-    {
-      u1c::Json craft = u1c::Json::object();
-      for (auto it = j.begin(); it != j.end(); ++it)
-        if (it.key() != "source" && it.key() != "output" &&
-            it.key() != "template_path" && it.key() != "rules_path" &&
-            it.key() != "machine_id" && it.key() != "process_preset" &&
-            it.key() != "filament_overrides" && it.key() != "filament_presets")
-          craft[it.key()] = it.value();
-      if (!craft.empty()) req.overrides = std::move(craft);
-    }
-    u1c::Result<u1c::Json> rep_r = u1c::conv::threemf_to_3mf(req);
+    u1c::Json options = j;
+    options.erase("source");
+    options.erase("output");
+    u1c::Result<u1c::Json> rep_r = u1c::conv::threemf_to_3mf(source, output, options);
     if (!rep_r) {
       set_err(err_message, err_cap, rep_r.error().message.c_str());
       return nullptr;

@@ -5,15 +5,12 @@
 //      source (the buffer face reads bytes → no source key);
 //   2. determinism: the same request across calls yields identical entry
 //      bytes (p:UUID is derived from the request content);
-//   3. exit mutual exclusion: buffer rejects non-empty output and non-empty
-//      source; the file entry rejects source_bytes;
+//   3. options validation and file-path rejection on the buffer interface;
 //   4. report shape: output = "<memory>", mode = "generic", no source key;
 //      no artifact written to disk;
 //   5. negatives through the buffer entry: garbage bytes → Threemf("not a
 //      valid 3mf/zip", no path in message); package without a 3D model → Parse.
-// Generic model mode only — the project/migration mode has no in-kernel
-// fixture builder; its file path stays gated by the mounting repo's e2e /
-// golden replay (both exits share the same body up to the pack fork).
+// Both generic assembly and migration of its generated project are covered.
 // Usage: u1c_threemf_tests; the asset root defaults to exe/../.. (= repo root).
 #include <cstdio>
 #include <cstring>
@@ -172,14 +169,12 @@ int main() {
   make_3mf(src, wrap_model("<object id=\"1\" type=\"model\">" + cube_mesh() + "</object>",
                            "<item objectid=\"1\"/>"));
 
-  u1c::conv::ThreemfRequest br;  // buffer face: source arrives as bytes; source/output stay empty
+  u1c::conv::ThreemfRequest br;
   br.source_bytes = file_bytes(src);
 
   // ---- 1. file entry ≡ buffer entry -------------------------------------------------
-  u1c::conv::ThreemfRequest fr;  // file face: same source via path
-  fr.source = src;
-  fr.output = tmp + "/out_file.3mf";
-  u1c::Result<u1c::Json> f = u1c::conv::threemf_to_3mf(fr);
+  const std::string file_output = tmp + "/out_file.3mf";
+  u1c::Result<u1c::Json> f = u1c::conv::threemf_to_3mf(src, file_output);
   check(f.has_value(), "1.1 file entry succeeds", f.has_value() ? "" : f.error().message);
   u1c::Result<u1c::conv::ThreemfBuffer> b = u1c::conv::threemf_to_3mf_buffer(br);
   check(b.has_value(), "1.2 buffer entry succeeds", b.has_value() ? "" : b.error().message);
@@ -207,24 +202,40 @@ int main() {
     }
   }
 
-  // ---- 3. exit mutual exclusion --------------------------------------------------------
+  // ---- 3. options validation -----------------------------------------------------------
   {
-    u1c::conv::ThreemfRequest bad = br;
-    bad.output = tmp + "/x.3mf";
-    check(err_is(u1c::conv::threemf_to_3mf_buffer(bad), u1c::ErrKind::InvalidArgument,
-                 "output: must be empty"),
-          "3.1 non-empty output → InvalidArgument (same contract as mesh)");
-    u1c::conv::ThreemfRequest with_path = br;
-    with_path.source = src;
-    check(err_is(u1c::conv::threemf_to_3mf_buffer(with_path), u1c::ErrKind::InvalidArgument,
-                 "source: must be empty"),
-          "3.2 non-empty source → InvalidArgument (buffer reads source_bytes)");
-    u1c::conv::ThreemfRequest with_bytes;
-    with_bytes.source = src;
-    with_bytes.source_bytes = br.source_bytes;
-    check(err_is(u1c::conv::threemf_to_3mf(with_bytes), u1c::ErrKind::InvalidArgument,
-                 "source_bytes: must be empty"),
-          "3.3 file entry rejects source_bytes (path face)");
+    auto rejects = [&](const u1c::Json& options, const char* needle, const char* label) {
+      u1c::conv::ThreemfRequest bad = br;
+      bad.options = options;
+      auto buffer_error = u1c::conv::threemf_to_3mf_buffer(bad);
+      auto file_error = u1c::conv::threemf_to_3mf(src, tmp + "/x.3mf", options);
+      check(err_is(buffer_error, u1c::ErrKind::InvalidArgument, needle) &&
+                !file_error && file_error.error().kind == buffer_error.error().kind &&
+                file_error.error().message == buffer_error.error().message, label);
+    };
+    rejects(u1c::Json{{"output", tmp + "/x.3mf"}}, "options.output",
+            "3.1 buffer rejects output paths in options");
+    rejects(u1c::Json{{"source", src}}, "options.source",
+            "3.2 buffer rejects source paths in options");
+    for (const auto& options : {u1c::Json(nullptr), u1c::Json::array(),
+                                u1c::Json("invalid"), u1c::Json(1)})
+      rejects(options, "options: must be an object", "3.3 options must be an object");
+    for (const char* key : {"machine_id", "process_preset", "template_path", "rules_path"})
+      rejects(u1c::Json{{key, 1}}, "must be a string", "3.4 selection/path type validated");
+    rejects(u1c::Json{{"filament_overrides", u1c::Json::array()}}, "must be an object",
+            "3.5 filament overrides type validated");
+    rejects(u1c::Json{{"filament_presets", "Generic PLA"}}, "must be an array",
+            "3.6 filament presets type validated");
+    rejects(u1c::Json{{"unknown_option", 1}}, "unknown_option",
+            "3.7 unknown options rejected by settings whitelist");
+    rejects(u1c::Json{{"wall_loops", 7}}, "must be a string",
+            "3.7 numeric process value rejected without normalization");
+    rejects(u1c::Json{{"filament_overrides", {{"0", "PLA"}}}}, "no source-project filament slots",
+            "3.8 generic input rejects source filament overrides");
+    u1c::conv::ThreemfRequest empty;
+    check(err_is(u1c::conv::threemf_to_3mf_buffer(empty),
+                 u1c::ErrKind::InvalidArgument, "source_bytes must not be empty"),
+          "3.9 empty bytes rejected without file input fallback");
   }
 
   // ---- 4. report shape + nothing on disk ----------------------------------------------
@@ -235,6 +246,15 @@ int main() {
     check(!b.value().report.contains("source"), "4.3 no source key (bytes input)");
   }
   check(!fs::exists(tmp + "/x.3mf"), "4.4 buffer request wrote no artifact");
+  {
+    const fs::path previous_dir = fs::current_path();
+    fs::current_path(tmp);
+    auto default_output = u1c::conv::threemf_to_3mf(src);
+    fs::current_path(previous_dir);
+    check(default_output && fs::exists(tmp + "/converted_u1.3mf") &&
+              default_output.value().value("output", std::string()) == "converted_u1.3mf",
+          "4.5 omitted file output retains converted_u1.3mf default");
+  }
 
   // ---- 5. negatives through the buffer entry -------------------------------------------
   {
@@ -251,6 +271,71 @@ int main() {
     nm.source_bytes = file_bytes(nomodel);
     check(err_is(u1c::conv::threemf_to_3mf_buffer(nm), u1c::ErrKind::Parse, "missing 3D model"),
           "5.2 package without a model entry → Parse");
+  }
+
+  // ---- 6. JSON settings reach generic output ------------------------------------------
+  {
+    u1c::conv::ThreemfRequest configured = br;
+    configured.options = {{"machine_id", "Snapmaker U1 (0.4 nozzle)"},
+                          {"process_preset", "sm_0.16_optimal"},
+                          {"filament_presets", {"Generic PLA"}},
+                          {"wall_loops", "7"}, {"layer_height", "0.16"}};
+    auto converted = u1c::conv::threemf_to_3mf_buffer(configured);
+    check(converted.has_value(), "6.1 JSON selections and process overrides succeed",
+          converted ? "" : converted.error().message);
+    if (converted) {
+      auto doc = u1c::ThreemfDoc::load_raw(converted.value().data.data(), converted.value().data.size());
+      auto cfg = doc ? doc.value().get_json("Metadata/project_settings.config")
+                     : u1c::Result<u1c::Json>(u1c::fail(doc.error()));
+      check(cfg && cfg.value().value("wall_loops", std::string()) == "7" &&
+                cfg.value().value("layer_height", std::string()) == "0.16",
+            "6.2 generated project contains requested process values");
+
+      const std::string configured_output = tmp + "/configured_file.3mf";
+      auto file_report = u1c::conv::threemf_to_3mf(src, configured_output, configured.options);
+      auto file_doc = u1c::ThreemfDoc::load(configured_output);
+      check(file_report && doc && file_doc && same_entries(doc.value(), file_doc.value()),
+            "6.3 file and buffer share JSON options and produce identical entries");
+    }
+    configured.options = {{"nozzle", "0.4"}, {"filament_preset", "Generic PLA"}};
+    auto slots = u1c::conv::threemf_to_3mf_buffer(configured);
+    check(slots.has_value(), "6.4 flat assembly slot options accepted",
+          slots ? "" : slots.error().message);
+  }
+
+  // ---- 7. JSON options also reach project migration -----------------------------------
+  if (f) {
+    u1c::conv::ThreemfRequest project;
+    project.source_bytes = file_bytes(file_output);
+    project.options = {{"machine_id", "Snapmaker U1 (0.4 nozzle)"},
+                       {"process_preset", "sm_0.16_optimal"},
+                       {"filament_overrides", {{"0", "PLA"}}},
+                       {"filament_presets", {"Generic PLA"}}, {"wall_loops", "9"}};
+    auto migrated = u1c::conv::threemf_to_3mf_buffer(project);
+    check(migrated.has_value(), "7.1 project migration accepts JSON options",
+          migrated ? "" : migrated.error().message);
+    if (migrated) {
+      auto doc = u1c::ThreemfDoc::load_raw(migrated.value().data.data(), migrated.value().data.size());
+      auto cfg = doc ? doc.value().get_json("Metadata/project_settings.config")
+                     : u1c::Result<u1c::Json>(u1c::fail(doc.error()));
+      check(cfg && cfg.value().value("wall_loops", std::string()) == "9",
+            "7.2 project migration applies JSON process overrides");
+      check(!migrated.value().report.contains("source") &&
+                migrated.value().report.value("output", std::string()) == "<memory>",
+            "7.3 project migration returns memory report");
+      const std::string migrated_output = tmp + "/migrated_file.3mf";
+      auto file_report = u1c::conv::threemf_to_3mf(file_output, migrated_output, project.options);
+      auto file_doc = u1c::ThreemfDoc::load(migrated_output);
+      check(file_report && doc && file_doc && same_entries(doc.value(), file_doc.value()),
+            "7.4 project file and buffer conversions share JSON options");
+      if (file_report) {
+        auto normalized = file_report.value();
+        normalized["output"] = "<memory>";
+        normalized.erase("source");
+        check(normalized == migrated.value().report,
+              "7.5 project reports equal except output/source");
+      }
+    }
   }
 
   if (g_failed) {

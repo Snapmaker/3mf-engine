@@ -37,17 +37,10 @@ enum class SourceForm {
   GenericModel,
 };
 
+/** @brief In-memory 3MF conversion with JSON selections and flat process overrides. */
 struct ThreemfRequest {
-  std::string source;
-  std::vector<uint8_t> source_bytes;  // in-memory source (mutually exclusive with source)
-  std::string output;
-  std::string template_path;
-  std::string rules_path;
-  std::optional<std::string> machine_id;
-  std::optional<std::string> process_preset;
-  std::optional<Json> filament_overrides;
-  std::optional<Json> filament_presets;
-  std::optional<Json> overrides;
+  std::vector<uint8_t> source_bytes;
+  Json options = Json::object();
 };
 
 struct MeshTransform {
@@ -120,8 +113,11 @@ Result<ThreemfBuffer> glb_to_3mf_buffer(const GlbRequest& req);
 
 Result<Json> glb_scan(const std::string& glb_path);
 
-Result<Json> threemf_to_3mf(const ThreemfRequest& req);
+/** @param options Same configuration object as ThreemfRequest.options; default output is converted_u1.3mf. */
+Result<Json> threemf_to_3mf(const std::string& source_path, const std::string& out_path = "",
+                          const Json& options = Json::object());
 
+/** @return Report and generated 3MF bytes; no source or output paths are accepted in options. */
 Result<ThreemfBuffer> threemf_to_3mf_buffer(const ThreemfRequest& req);
 
 Result<SourceForm> probe_3mf(const std::string& path);

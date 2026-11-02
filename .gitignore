@@ -5,3 +5,5 @@ __pycache__/
 presets/
 rules/orca_field_labels.json
 template/
+/web-ui/
+.vscode
