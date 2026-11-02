@@ -27,6 +27,17 @@ struct CraftPlan {
 // Collect the key set for this migration (whitelist table ∩ source definitions) and the report categories for off-table keys
 CraftPlan collect_craft_keys(const Json& source_cfg, const Rules& rules);
 
+// Process migration scope: System = none, Modified = whitelisted keys listed in
+// the source's different_settings_to_system, Full = every whitelisted key.
+enum class CraftMode { System, Modified, Full };
+
+/**
+ * Narrows plan.keys to the mode's scope; dropped keys join a skipped report group.
+ * @param warnings receives a warning when Modified finds no source diff list
+ */
+void scope_craft_plan(CraftPlan& plan, const Json& source_cfg, CraftMode mode,
+                      std::vector<std::string>& warnings);
+
 struct FieldDiff {
   std::string field;
   std::string group;

@@ -338,6 +338,98 @@ int main() {
     }
   }
 
+  // ---- 8. conversion_mode scopes project process migration -----------------------------
+  if (f) {
+    // Source: wall_loops listed as modified, sparse_infill_density only defined
+    auto make_source = [&](bool with_list) {
+      const std::vector<uint8_t> base = file_bytes(file_output);
+      auto doc = u1c::ThreemfDoc::load_raw(base.data(), base.size());
+      auto cfg = doc.value().get_json("Metadata/project_settings.config");
+      u1c::Json j = cfg.value();
+      j["wall_loops"] = "17";
+      j["sparse_infill_density"] = "33%";
+      if (with_list)
+        j["different_settings_to_system"] = u1c::Json::array({"wall_loops;not_a_whitelist_key", "", ""});
+      else
+        j.erase("different_settings_to_system");
+      doc.value().set_json("Metadata/project_settings.config", j);
+      return doc.value().pack().value();
+    };
+    struct Out {
+      bool ok = false;
+      u1c::Json report;
+      std::string walls, density;
+    };
+    auto run_mode = [&](std::vector<uint8_t> bytes, u1c::Json options) {
+      Out out;
+      u1c::conv::ThreemfRequest req;
+      req.source_bytes = std::move(bytes);
+      req.options = std::move(options);
+      auto r = u1c::conv::threemf_to_3mf_buffer(req);
+      if (!r) return out;
+      auto doc = u1c::ThreemfDoc::load_raw(r.value().data.data(), r.value().data.size());
+      auto cfg = doc.value().get_json("Metadata/project_settings.config");
+      out.ok = cfg.has_value();
+      out.report = r.value().report;
+      out.walls = cfg.value().value("wall_loops", std::string());
+      out.density = cfg.value().value("sparse_infill_density", std::string());
+      return out;
+    };
+    auto has_warning = [](const u1c::Json& rep, const char* needle) {
+      for (const auto& w : rep["warnings"])
+        if (w.get<std::string>().find(needle) != std::string::npos) return true;
+      return false;
+    };
+    const std::vector<uint8_t> listed = make_source(true);
+
+    Out def = run_mode(listed, u1c::Json::object());
+    check(def.ok && def.walls != "17" && def.density != "33%" &&
+              def.report["craft"].value("total", -1) == 0 &&
+              def.report.value("conversion_mode", std::string()) == "system",
+          "8.1 default is system: no source process values migrated");
+    Out sys = run_mode(listed, u1c::Json{{"conversion_mode", "system"}});
+    check(sys.ok && sys.report == def.report, "8.2 explicit system equals the default");
+
+    Out mod = run_mode(listed, u1c::Json{{"conversion_mode", "modified"}});
+    check(mod.ok && mod.walls == "17" && mod.density != "33%" &&
+              mod.report["craft"].value("total", -1) == 1 &&
+              mod.report.value("conversion_mode", std::string()) == "modified",
+          "8.3 modified migrates only whitelisted listed keys");
+
+    Out full = run_mode(listed, u1c::Json{{"conversion_mode", "full"}});
+    check(full.ok && full.walls == "17" && full.density == "33%" &&
+              full.report["craft"].value("total", -1) > 1 &&
+              full.report.value("conversion_mode", std::string()) == "full",
+          "8.4 full migrates every whitelisted key");
+
+    Out none = run_mode(make_source(false), u1c::Json{{"conversion_mode", "modified"}});
+    check(none.ok && none.walls != "17" && none.report["craft"].value("total", -1) == 0 &&
+              has_warning(none.report, "no different_settings_to_system"),
+          "8.5 modified without a source diff list warns and migrates nothing");
+
+    Out over = run_mode(listed, u1c::Json{{"wall_loops", "9"}});
+    check(over.ok && over.walls == "9", "8.6 flat overrides still apply in system mode");
+
+    Out null_mode = run_mode(listed, u1c::Json{{"conversion_mode", nullptr}});
+    check(null_mode.ok && null_mode.report == def.report, "8.7 null conversion_mode = default");
+
+    for (const u1c::Json& v : std::vector<u1c::Json>{"bad", 1, true}) {
+      u1c::conv::ThreemfRequest req;
+      req.source_bytes = listed;
+      req.options = u1c::Json::object();
+      req.options["conversion_mode"] = v;
+      check(err_is(u1c::conv::threemf_to_3mf_buffer(req), u1c::ErrKind::InvalidArgument,
+                   "options.conversion_mode: must be one of"),
+            ("8.7 conversion_mode=" + v.dump() + " → InvalidArgument").c_str());
+    }
+
+    u1c::conv::ThreemfRequest generic = br;
+    generic.options = {{"conversion_mode", "full"}};
+    auto g = u1c::conv::threemf_to_3mf_buffer(generic);
+    check(g && has_warning(g.value().report, "conversion_mode has no effect"),
+          "8.8 generic 3MF accepts the mode with a warning", g ? "" : g.error().message);
+  }
+
   if (g_failed) {
     std::printf("\n%d FAILED\n", g_failed);
     return 2;

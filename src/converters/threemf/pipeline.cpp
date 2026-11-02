@@ -415,6 +415,7 @@ Result<Json> convert(ConversionContext& ctx, const std::string& out_path,
   // (2) Process migration (14.3 / 14.7): whitelist table ∩ source definitions;
   // baseline = template + machine chain + process chain
   CraftPlan craft_plan = collect_craft_keys(ctx.source_cfg, rules);
+  scope_craft_plan(craft_plan, ctx.source_cfg, ctx.craft_mode, ctx.warnings);
   std::vector<FieldDiff> diffs = migrate_craft(ctx.source_cfg, base_cfg, out_cfg, craft_plan);
   // (2¼) User pass-through overrides (ThreemfRequest process keys): written
   // key-by-key after process migration, last writer wins (overriding the

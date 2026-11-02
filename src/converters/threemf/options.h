@@ -3,6 +3,7 @@
 #include <optional>
 #include <string>
 
+#include "components/config_modifier/migrate.h"
 #include "u1c/json.hpp"
 
 namespace u1c::conv::detail {
@@ -15,6 +16,7 @@ struct ThreemfOptions {
   std::optional<Json> filament_overrides;
   std::optional<Json> filament_presets;
   std::optional<Json> overrides;
+  CraftMode conversion_mode = CraftMode::System;
 };
 
 }  // namespace u1c::conv::detail

@@ -62,6 +62,15 @@ Result<ThreemfOptions> parse_options(const Json& options) {
       if (!value.is_array())
         return fail(ErrKind::InvalidArgument, "options.filament_presets: must be an array");
       req.filament_presets = value;
+    } else if (key == "conversion_mode") {
+      if (value.is_null()) continue;
+      const std::string text = value.is_string() ? value.get<std::string>() : std::string();
+      if (text == "system") req.conversion_mode = CraftMode::System;
+      else if (text == "modified") req.conversion_mode = CraftMode::Modified;
+      else if (text == "full") req.conversion_mode = CraftMode::Full;
+      else
+        return fail(ErrKind::InvalidArgument,
+                    "options.conversion_mode: must be one of system, modified, full");
     } else {
       overrides[key] = value;
     }
@@ -77,6 +86,7 @@ Result<Json> run_threemf(const ThreemfOptions& req, const std::string& source_pa
                          const std::vector<uint8_t>* source_bytes = nullptr) {
   ConversionContext ctx;
   ctx.source_path = source_path;
+  ctx.craft_mode = req.conversion_mode;
   Result<Rules> rules = load_rules(req.rules_path);  // rules before source (error-order contract)
   if (!rules) return fail(rules.error());
   ctx.rules = std::move(rules.value());
@@ -138,7 +148,12 @@ Result<Json> run_threemf(const ThreemfOptions& req, const std::string& source_pa
                         "filament_presets); override keys are not supported");
     }
   }
-  return pipe::convert(ctx, out_path, out_buf);
+  Result<Json> report = pipe::convert(ctx, out_path, out_buf);
+  if (report)
+    report.value()["conversion_mode"] = req.conversion_mode == CraftMode::Full       ? "full"
+                                        : req.conversion_mode == CraftMode::Modified ? "modified"
+                                                                                     : "system";
+  return report;
 }
 
 }  // namespace

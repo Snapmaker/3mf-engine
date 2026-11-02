@@ -795,6 +795,8 @@ Result<Layout> build_layout(const SrcScene& scene, const std::vector<FlatItem>& 
 Result<Json> convert_generic(const ThreemfOptions& req, ThreemfDoc doc, const std::string& out_path,
                              std::vector<uint8_t>* out_buf) {
   std::vector<std::string> warnings;
+  if (req.conversion_mode != CraftMode::System)
+    warnings.push_back("conversion_mode has no effect on a generic 3MF (source has no process settings)");
   SrcScene scene;
   Result<std::string> root_r = find_root_model(doc);
   if (!root_r) return fail(root_r.error());

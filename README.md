@@ -70,6 +70,13 @@ flat settings and color/painting options. 3MF options accept:
   (project migration only);
 - `filament_presets`: an array of output-slot preset IDs (generic models accept
   a single preset);
+- `conversion_mode`: process migration scope for project 3MFs; filaments always
+  map to system presets, and the report echoes the mode. No effect on generic
+  models:
+  - `system` (default): use the system process preset, migrate no source values;
+  - `modified`: migrate whitelisted keys listed in the source's
+    `different_settings_to_system`;
+  - `full`: migrate every whitelisted key the source defines;
 - flat process keys such as `wall_loops` and `layer_height`, validated by
   `rules/orca_override_fields.json`. Values use their on-disk types, usually
   strings; numeric values are not automatically converted to strings.
