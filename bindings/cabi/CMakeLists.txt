@@ -5,7 +5,9 @@
 # error-to-message translation. Export surface = u1c_version / u1c_init /
 # u1c_free + feature-trimmed u1c_stl_to_3mf (STL) / u1c_mesh_to_3mf (MESH)
 # / u1c_glb_to_3mf (GLB) / u1c_threemf_to_3mf (CONVERT, request-JSON
-# single-shot path) + u1c_probe_3mf (CONVERT, 0=Project / 1=GenericModel);
+# single-shot path) + u1c_probe_3mf (CONVERT, 0=Project / 1=GenericModel)
+# + u1c_make_threemf_engine (CONVERT, C++ ThreemfEngine vtable face,
+# include/u1c/threemf_engine.hpp);
 # no session API - front-end surface only, builds in single-feature configs.
 #
 # Two shapes, chosen by the root's U1C_MONOLITH switch:

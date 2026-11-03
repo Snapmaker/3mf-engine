@@ -20,6 +20,7 @@
 
 #include "u1c/converters.hpp"
 #include "u1c/error.hpp"
+#include "u1c/threemf_engine.hpp"
 #include "u1c/u1c.hpp"
 
 namespace {
@@ -114,7 +115,47 @@ u1c::conv::SceneNode fill_scene_node(const u1c::Json& j, const std::string& wher
 }
 #endif  // U1C_FEATURE_MESH
 
+#if U1C_FEATURE_CONVERT
+// ThreemfEngine vtable backing (include/u1c/threemf_engine.hpp): forwards to
+// the kernel free functions; options/report stay serialized strings so no
+// vendored-Json layout crosses the DLL boundary.
+namespace {
+class ThreemfEngineImpl final : public u1c::ThreemfEngine {
+ public:
+  std::string version() const override { return u1c::version(); }
+
+  u1c::Result<void> init(const std::string& asset_root, const std::string& presets_dir) override {
+    if (asset_root.empty())
+      return u1c::fail(u1c::ErrKind::InvalidArgument, "asset root must not be empty");
+    u1c::init(asset_root, presets_dir);  // static setup only, no IO, never throws
+    return {};
+  }
+
+  u1c::Result<u1c::conv::SourceForm> probe_3mf(const std::string& path) override {
+    return u1c::guarded([&] { return u1c::conv::probe_3mf(path); });
+  }
+
+  u1c::Result<std::string> threemf_to_3mf(const std::string& source_path, const std::string& out_path,
+                                          const std::string& options_json) override {
+    u1c::Json options = u1c::Json::object();
+    if (!options_json.empty()) {
+      try {
+        options = u1c::Json::parse(options_json);
+      } catch (const std::exception& e) {  // malformed user data -> Parse (guarded would say Internal)
+        return u1c::fail(u1c::ErrKind::Parse, std::string("options_json: ") + e.what());
+      }
+    }
+    return u1c::guarded([&]() -> u1c::Result<std::string> {
+      u1c::Result<u1c::Json> rep = u1c::conv::threemf_to_3mf(source_path, out_path, options);
+      if (!rep) return u1c::fail(rep.error());
+      // replace handler: source file names may be non-UTF-8; strict dump would
+      // throw on the success path (same reason as u1c_threemf_to_3mf)
+      return rep.value().dump(2, ' ', false, u1c::Json::error_handler_t::replace);
+    });
+  }
+};
 }  // namespace
+#endif  // U1C_FEATURE_CONVERT
 
 extern "C" {
 
@@ -624,4 +665,16 @@ __declspec(dllexport) int __cdecl u1c_probe_3mf(const char* path,
 
 // Release a string allocated by this DLL (pairs with malloc; NULL-safe)
 __declspec(dllexport) void __cdecl u1c_free(void* p) { std::free(p); }
+
+#if U1C_FEATURE_CONVERT
+// C++ delivery face (include/u1c/threemf_engine.hpp): the one symbol C++
+// hosts resolve by name; all further calls go through the vtable. The
+// instance has static storage in this DLL and is never freed. Export is
+// feature-gated (no export when U1C_FEATURE_CONVERT=OFF -- bridge-level #if
+// is position-tolerant)
+__declspec(dllexport) u1c::ThreemfEngine* __cdecl u1c_make_threemf_engine() {
+  static ThreemfEngineImpl engine;
+  return &engine;
+}
+#endif  // U1C_FEATURE_CONVERT
 }
