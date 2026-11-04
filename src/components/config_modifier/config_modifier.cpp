@@ -28,6 +28,12 @@ namespace {
 
 using fmt::jget;  // formerly a local copy, converged into util
 
+/** @return True for per-object options that hold a filament number besides extruder. */
+bool is_feature_filament_key(const std::string& key) {
+  return key == "wall_filament" || key == "sparse_infill_filament" || key == "solid_infill_filament" ||
+         key == "support_filament" || key == "support_interface_filament" || key == "wipe_tower_filament";
+}
+
 // int(s) semantics (lenient domain: surrounding whitespace + optional sign +
 // digits; single underscores allowed between digits; overflow saturates upward
 // — downstream only does min() clamping and != comparison, matching arbitrary
@@ -284,11 +290,20 @@ void remap_model_settings(ThreemfDoc& out_doc, const fil::FilamentPlan& plan,
   et::iter(root, "object", [&](et::Node& obj) {
     et::iter(obj, "metadata", [&](et::Node& meta) {
       const std::string* key = meta.get("key");
-      if (!key || *key != "extruder") return;
+      if (!key) return;
+      const bool is_extruder = *key == "extruder";
+      if (!is_extruder && !is_feature_filament_key(*key)) return;
       const std::string* val_attr = meta.get("value");
       auto e = py_int(val_attr ? *val_attr : std::string("0"));
       if (!e) return;  // ValueError → continue
       if (*e < 1) return;  // 0/negative = default extruder (unspecified); semantics kept unchanged
+      if (*e < static_cast<long long>(plan.source_numbers.size())) {
+        const int number = plan.source_numbers[static_cast<size_t>(*e)];
+        if (number != *e) ++remapped;
+        meta.set("value", std::to_string(number));
+        return;
+      }
+      if (!is_extruder) return;
       int out0 = [&] {
         auto it = src_to_out.find(static_cast<int>(*e) - 1);
         return it != src_to_out.end()

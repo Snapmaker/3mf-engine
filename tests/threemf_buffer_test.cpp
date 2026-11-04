@@ -596,6 +596,204 @@ int main() {
     }
   }
 
+  // ---- 10. legacy layout and colour mixing -----------------------------------------------
+  if (f) {
+    auto convert_project = [&](const std::string& model, const std::string& settings, const u1c::Json& patch,
+                               const std::vector<std::pair<std::string, std::string>>& extra = {}) {
+      const std::vector<uint8_t> base = file_bytes(file_output);
+      auto doc = u1c::ThreemfDoc::load_raw(base.data(), base.size());
+      std::vector<std::string> stale;
+      for (const auto& entry : doc.value().entries)
+        if (entry.first.rfind("3D/", 0) == 0) stale.push_back(entry.first);
+      for (const auto& name : stale) doc.value().remove(name);
+      doc.value().set_text("3D/3dmodel.model", model);
+      doc.value().set_text("Metadata/model_settings.config", settings);
+      u1c::Json cfg = doc.value().get_json("Metadata/project_settings.config").value();
+      cfg.update(patch);
+      doc.value().set_json("Metadata/project_settings.config", cfg);
+      for (const auto& [name, data] : extra) doc.value().set_text(name, data);
+      u1c::conv::ThreemfRequest req;
+      req.source_bytes = doc.value().pack().value();
+      return u1c::conv::threemf_to_3mf_buffer(req);
+    };
+    auto output_doc = [](const u1c::conv::ThreemfBuffer& out) {
+      return u1c::ThreemfDoc::load_raw(out.data.data(), out.data.size()).value();
+    };
+    auto output_cfg = [&](const u1c::conv::ThreemfBuffer& out) {
+      return output_doc(out).get_json("Metadata/project_settings.config").value();
+    };
+    auto contains = [](const std::string* text, const std::string& needle) {
+      return text && text->find(needle) != std::string::npos;
+    };
+    auto warned = [](const u1c::Json& rep, const char* needle) {
+      for (const auto& w : rep["warnings"])
+        if (w.get<std::string>().find(needle) != std::string::npos) return true;
+      return false;
+    };
+    const std::string kSettings =
+        "<config><object id=\"1\"><metadata key=\"extruder\" value=\"2\"/><part id=\"1\" subtype=\"normal_part\">"
+        "<metadata key=\"extruder\" value=\"3\"/></part></object><plate><metadata key=\"plater_id\" value=\"1\"/>"
+        "<model_instance><metadata key=\"object_id\" value=\"1\"/><metadata key=\"instance_id\" value=\"0\"/>"
+        "</model_instance></plate></config>";
+
+    // Older layouts: empty root resources, item points straight at the sub-model
+    {
+      const std::string root =
+          "<model unit=\"millimeter\" xml:lang=\"en-US\" "
+          "xmlns=\"http://schemas.microsoft.com/3dmanufacturing/core/2015/02\" "
+          "xmlns:p=\"http://schemas.microsoft.com/3dmanufacturing/production/2015/06\"><resources/><build>"
+          "<item objectid=\"1\" p:path=\"/3D/Objects/a.model\" transform=\"1 0 0 0 1 0 0 0 1 300 280 0\"/>"
+          "</build></model>";
+      const std::string sub = wrap_model("<object id=\"1\" type=\"model\">" + cube_mesh() + "</object>", "");
+      auto out = convert_project(root, kSettings,
+                                 u1c::Json{{"printable_area", {"0x0", "350x0", "350x320", "0x320"}}},
+                                 {{"3D/Objects/a.model", sub}});
+      check(out.has_value(), "10.1 legacy item layout converts", out ? "" : out.error().message);
+      if (out) {
+        const u1c::Json geo = out.value().report["geometry"];
+        check(geo.value("max_z", 0.0) == 10.0, "10.2 legacy item geometry is measured", geo.dump());
+        u1c::ThreemfDoc doc = output_doc(out.value());
+        check(contains(doc.get_text("3D/3dmodel.model"), "130.5 131 0"),
+              "10.3 legacy item relocates onto the U1 bed", *doc.get_text("3D/3dmodel.model"));
+      }
+    }
+
+    // Bambu slot 2 of 4 is virtual, mixing source filaments 1 and 3
+    auto painted_model = [&](const char* code) {
+      std::string mesh = cube_mesh();
+      const std::string first = "<triangle v1=\"0\" v2=\"2\" v3=\"1\"";
+      mesh.replace(mesh.find(first), first.size(), first + " paint_color=\"" + code + "\"");
+      return wrap_model("<object id=\"1\" type=\"model\">" + mesh + "</object>",
+                        "<item objectid=\"1\" transform=\"1 0 0 0 1 0 0 0 1 100 100 0\"/>");
+    };
+    const std::string kLayers =
+        "<custom_gcodes_per_layer><plate><plate_info id=\"1\"/><layer top_z=\"5\" type=\"2\" extruder=\"2\" "
+        "color=\"#FF0000\" extra=\"\" gcode=\"tool_change\"/><layer top_z=\"6\" type=\"2\" extruder=\"3\" "
+        "color=\"#00FF00\" extra=\"\" gcode=\"tool_change\"/><mode value=\"MultiAsSingle\"/></plate>"
+        "</custom_gcodes_per_layer>";
+    const u1c::Json kFourSlots = {
+        {"filament_type", {"PLA", "PLA", "PLA", "PLA"}},
+        {"filament_colour", {"#111111", "#222222", "#333333", "#444444"}},
+        {"filament_settings_id", {"Generic PLA", "Generic PLA", "Generic PLA", "Generic PLA"}},
+        {"filament_is_mixed", {"0", "1", "0", "0"}},
+        {"filament_mixed_components", {"", "1,3", "", ""}},
+        {"filament_mixed_sublayer_ratios", {"", "0.7,0.3", "", ""}},
+        {"filament_mixed_gradient", {"0", "0", "0", "0"}},
+        {"flush_volumes_matrix", {"0", "1", "2", "3", "4", "0", "6", "7", "8", "9", "0", "11", "12", "13", "14", "0"}},
+    };
+    {
+      // Split node with leaves: source 1 stays, source 2 becomes virtual number 4
+      auto out = convert_project(painted_model("841"), kSettings, kFourSlots,
+                                 {{"Metadata/custom_gcode_per_layer.xml", kLayers}});
+      check(out.has_value(), "10.4 Bambu mixed slot converts", out ? "" : out.error().message);
+      if (out) {
+        const u1c::Json cfg = output_cfg(out.value());
+        check(cfg["filament_colour"] == u1c::Json({"#111111", "#333333", "#444444"}),
+              "10.5 virtual slot leaves the physical list", cfg["filament_colour"].dump());
+        check(cfg["mixed_filament_definitions"] == "1,2,1,1,30,0,g,w,m2,z0,xa0,xb0,d0,o0,u1",
+              "10.6 slot becomes a canonical row", cfg["mixed_filament_definitions"].dump());
+        check(warned(out.value().report, "sublayers"), "10.7 sublayer difference warns");
+        check(!warned(out.value().report, "face painting references"), "10.8 virtual number is in range");
+        check(cfg["flush_volumes_matrix"] == u1c::Json({"0", "2", "3", "8", "0", "11", "12", "14", "0"}),
+              "10.9 flush matrix keeps physical rows and columns", cfg["flush_volumes_matrix"].dump());
+        u1c::ThreemfDoc doc = output_doc(out.value());
+        check(contains(doc.get_text("3D/3dmodel.model"), "paint_color=\"1C41\""),
+              "10.10 split tree kept, virtual leaf renumbered", *doc.get_text("3D/3dmodel.model"));
+        const std::string* settings = doc.get_text("Metadata/model_settings.config");
+        check(contains(settings, "key=\"extruder\" value=\"4\""), "10.11 object on the virtual slot follows",
+              settings ? *settings : "");
+        check(contains(settings, "key=\"extruder\" value=\"2\""), "10.12 part on source 3 follows");
+        const std::string* layers = doc.get_text("Metadata/custom_gcode_per_layer.xml");
+        check(contains(layers, "top_z=\"5\" type=\"2\" extruder=\"4\"") &&
+                  contains(layers, "top_z=\"6\" type=\"2\" extruder=\"2\""),
+              "10.13 layer G-code extruders follow", layers ? *layers : "");
+      }
+      auto moved = convert_project(painted_model("0C"), kSettings, kFourSlots);
+      check(moved && contains(output_doc(moved.value()).get_text("3D/3dmodel.model"), "paint_color=\"8\""),
+            "10.14 physical paint after a removed slot moves down");
+
+      u1c::Json broken = kFourSlots;
+      broken["filament_mixed_components"] = {"", "1,9", "", ""};
+      auto fallback = convert_project(painted_model("8"), kSettings, broken);
+      check(fallback && warned(fallback.value().report, "are not usable"), "10.15 unusable components warn");
+      if (fallback) {
+        u1c::ThreemfDoc doc = output_doc(fallback.value());
+        check(contains(doc.get_text("3D/3dmodel.model"), "paint_color=\"4\"") &&
+                  output_cfg(fallback.value())["mixed_filament_definitions"] == "",
+              "10.16 unusable slot falls back to its surviving component");
+      }
+
+      // Feature filament options follow the numbers; 0 and unknown numbers stay
+      const std::string kFeatureSettings =
+          "<config><object id=\"1\"><metadata key=\"extruder\" value=\"1\"/>"
+          "<metadata key=\"support_filament\" value=\"3\"/><metadata key=\"wall_filament\" value=\"2\"/>"
+          "<metadata key=\"sparse_infill_filament\" value=\"0\"/><metadata key=\"solid_infill_filament\" value=\"9\"/>"
+          "<metadata key=\"wall_loops\" value=\"3\"/>"
+          "<part id=\"1\" subtype=\"normal_part\"><metadata key=\"support_interface_filament\" value=\"4\"/></part>"
+          "</object><plate><metadata key=\"plater_id\" value=\"1\"/><model_instance>"
+          "<metadata key=\"object_id\" value=\"1\"/><metadata key=\"instance_id\" value=\"0\"/></model_instance>"
+          "</plate></config>";
+      auto features = convert_project(painted_model("4"), kFeatureSettings, kFourSlots);
+      check(features.has_value(), "10.17 feature filament options convert", features ? "" : features.error().message);
+      if (features) {
+        u1c::ThreemfDoc doc = output_doc(features.value());
+        const std::string* settings = doc.get_text("Metadata/model_settings.config");
+        check(contains(settings, "key=\"support_filament\" value=\"2\""), "10.18 physical number moves down");
+        check(contains(settings, "key=\"wall_filament\" value=\"4\""), "10.19 virtual number moves after physical");
+        check(contains(settings, "key=\"support_interface_filament\" value=\"3\""), "10.20 part-level option follows");
+        check(contains(settings, "key=\"sparse_infill_filament\" value=\"0\""), "10.21 default stays 0");
+        check(contains(settings, "key=\"solid_infill_filament\" value=\"9\""), "10.22 number past the table is kept");
+        check(contains(settings, "key=\"wall_loops\" value=\"3\""), "10.23 non-filament option untouched");
+      }
+      auto plain = convert_project(painted_model("4"), kFeatureSettings, u1c::Json::object());
+      check(plain && contains(output_doc(plain.value()).get_text("Metadata/model_settings.config"),
+                              "key=\"support_filament\" value=\"3\""),
+            "10.24 without mixing feature options are untouched");
+    }
+
+    // Creality rows: an incomplete row keeps a number, so the next row moves up
+    {
+      const u1c::Json slots2 = {{"filament_type", {"PLA", "PLA"}},
+                                {"filament_colour", {"#111111", "#222222"}},
+                                {"filament_settings_id", {"Generic PLA", "Generic PLA"}}};
+      u1c::Json creality = slots2;
+      creality["mixed_filament_definitions"] =
+          "0,2,1,1,50,0,g,w,m2,d0,o0,u1,c,p0,e0,i0;1,2,1,1,30,0,g,w,m2,d0,o0,u2,c,p0,e0,i0";
+      auto out = convert_project(painted_model("0C"),
+                                 "<config><object id=\"1\"><metadata key=\"extruder\" value=\"4\"/></object></config>",
+                                 creality);
+      check(out.has_value(), "10.25 Creality rows convert", out ? "" : out.error().message);
+      if (out) {
+        const u1c::Json cfg = output_cfg(out.value());
+        check(cfg["mixed_filament_definitions"] == "1,2,1,1,30,0,g,w,m2,z0,xa0,xb0,d0,o0,u1",
+              "10.26 Creality tokens are not copied", cfg["mixed_filament_definitions"].dump());
+        check(warned(out.value().report, "not available"), "10.27 incomplete row warns");
+        check(!warned(out.value().report, "face painting references"), "10.28 no false range warning");
+        u1c::ThreemfDoc doc = output_doc(out.value());
+        check(contains(doc.get_text("Metadata/model_settings.config"), "key=\"extruder\" value=\"3\""),
+              "10.29 number after the incomplete row moves up");
+        check(contains(doc.get_text("3D/3dmodel.model"), "paint_color=\"8\""),
+              "10.30 paint on the incomplete row uses its remaining component", *doc.get_text("3D/3dmodel.model"));
+      }
+
+      u1c::Json snapmaker = slots2;
+      const std::string row = "1,2,1,1,30,0,g,w,m0,z2,xa0.5,xb-0.25,d0,o0,u1,cm3,r1/0.9/0.1";
+      snapmaker["mixed_filament_definitions"] = row;
+      snapmaker["mixed_filament_height_upper_bound"] = "0.12";
+      auto same = convert_project(painted_model("4"), kSettings, snapmaker);
+      check(same.has_value(), "10.31 Snapmaker rows convert", same ? "" : same.error().message);
+      if (same) {
+        const u1c::Json cfg = output_cfg(same.value());
+        check(cfg["mixed_filament_definitions"] == row, "10.32 canonical rows round-trip",
+              cfg["mixed_filament_definitions"].dump());
+        check(cfg["mixed_filament_height_upper_bound"] == "0.12", "10.33 tuning options are carried");
+        u1c::ThreemfDoc doc = output_doc(same.value());
+        check(contains(doc.get_text("Metadata/model_settings.config"), "key=\"extruder\" value=\"3\""),
+              "10.34 virtual extruder number is not clamped");
+      }
+    }
+  }
+
   if (g_failed) {
     std::printf("\n%d FAILED\n", g_failed);
     return 2;

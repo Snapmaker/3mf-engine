@@ -106,6 +106,12 @@ warning on template and custom G-code entries. It warns when `paint_color`
 references a filament beyond the output slots, and rejects NaN or infinite
 vertices and transforms with a `Parse` error.
 
+Colour mixing becomes Snapmaker virtual filaments: Bambu mixed slots leave the
+physical list, Creality rows are rebuilt, and object, part, paint and layer
+G-code numbers follow, as do per-object feature filament options.
+`filament_overrides` keep source slot indices, while `filament_presets` lists
+physical slots only.
+
 The file entry follows the GLB interface and shares the memory entry's options:
 
 ```cpp

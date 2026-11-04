@@ -12,6 +12,7 @@
 #include "components/config_modifier/migrate.h"
 #include "components/preset_reader/rules.h"
 #include "base/threemf.h"
+#include "converters/threemf/mixed_filament.h"
 #include "u1c/json.hpp"
 
 namespace u1c {
@@ -24,7 +25,8 @@ struct ConversionContext {
   Json template_cfg = Json::object();
   std::optional<ThreemfDoc> source_doc;
   std::optional<ThreemfDoc> template_doc;
-  std::vector<fil::SourceSlot> slots;
+  std::vector<fil::SourceSlot> slots;  // physical slots only
+  mixed::Plan mix_plan;
   int template_m = 0;
   std::string machine_id;
   std::string detected_nozzle;

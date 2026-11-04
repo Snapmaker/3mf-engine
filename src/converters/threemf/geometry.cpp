@@ -323,8 +323,11 @@ std::vector<ItemInfo> item_bboxes(const pugi::xml_node& root, const Loader& load
       info.oid = attr_str(item, "objectid").value_or("");
       Xform xf = parse_xform(attr_str(item, "transform")).value_or(Xform{});
       Acc acc;
-      std::set<std::pair<std::string, std::string>> on_path{{"", info.oid}};
-      walk(info.oid, xf, std::nullopt, on_path, 0, acc);
+      // Older Orca layouts keep the object in a sub-model named by the item's p:path.
+      const std::optional<std::string> item_path = path_attr(item);
+      std::set<std::pair<std::string, std::string>> on_path{
+          {lstrip_slash(item_path.value_or("")), info.oid}};
+      walk(info.oid, xf, item_path, on_path, 0, acc);
       if (acc.lo)
         info.bbox = {{(*acc.lo)[0], (*acc.lo)[1], (*acc.hi)[0], (*acc.hi)[1], *acc.zmax}};
       out.push_back(std::move(info));

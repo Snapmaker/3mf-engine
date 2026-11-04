@@ -87,9 +87,11 @@ Result<void> apply_filament_overrides(ConversionContext& ctx, const Json& type_o
     // pre-first-override snapshot; presets restored to automatic suggestion
     if (ctx.type_overrides) {
       for (const auto& [ix, base] : ctx.slot_base) {
-        if (ix >= 0 && static_cast<size_t>(ix) < ctx.slots.size()) {
-          ctx.slots[static_cast<size_t>(ix)].subtype = base.first;
-          ctx.slots[static_cast<size_t>(ix)].category = base.second;
+        // Keyed by source slot; virtual slots are absent, so positions may differ.
+        for (auto& slot : ctx.slots) {
+          if (slot.index != ix) continue;
+          slot.subtype = base.first;
+          slot.category = base.second;
         }
       }
       ctx.slot_base.clear();

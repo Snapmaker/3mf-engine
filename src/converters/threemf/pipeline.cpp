@@ -16,6 +16,7 @@
 #include "components/config_modifier/filament.h"
 #include "converters/threemf/geometry.h"
 #include "converters/threemf/layer_gcode.h"
+#include "converters/threemf/mixed_filament.h"
 #include "converters/threemf/source_validation.h"
 #include "base/labels.h"
 #include "components/preset_reader/machine_presets.h"
@@ -309,6 +310,15 @@ Json action_counts(const std::vector<FieldDiff>& diffs) {
   return counts;
 }
 
+/** @return The root model's Application metadata; empty when absent. */
+std::string source_application(const ThreemfDoc& doc) {
+  const std::string* model = doc.get_text(MODEL);
+  if (!model) return "";
+  for (const auto& [name, value] : find_metadata_nodes(*model))
+    if (name == "Application") return text::py_strip(value);
+  return "";
+}
+
 }  // namespace
 
 Result<void> open_source(ConversionContext& ctx) {
@@ -323,6 +333,11 @@ Result<void> open_source_doc(ConversionContext& ctx, ThreemfDoc doc) {
   if (!cfg) return fail(cfg.error());
   ctx.source_cfg = std::move(cfg.value());
   ctx.slots = fil::analyze_source(ctx.source_cfg, ctx.rules);
+  ctx.mix_plan = mixed::make_plan(ctx.source_cfg, source_application(*ctx.source_doc),
+                                  static_cast<int>(ctx.slots.size()));
+  ctx.warnings.insert(ctx.warnings.end(), ctx.mix_plan.warnings.begin(), ctx.mix_plan.warnings.end());
+  for (auto it = ctx.mix_plan.removed_slots.rbegin(); it != ctx.mix_plan.removed_slots.rend(); ++it)
+    ctx.slots.erase(ctx.slots.begin() + *it);
   if (ctx.slots.empty())
     return fail(ErrKind::InvalidArgument, "source file has no recognizable filament slots");
   ctx.source_printer = str_or(ctx.source_cfg, "printer_settings_id", "");
@@ -347,6 +362,7 @@ fil::FilamentPlan build_plan(ConversionContext& ctx) {
   plan.groups.reserve(ctx.slots.size());
   for (const auto& s : ctx.slots) plan.groups.push_back({s.index});
   plan.status = "source_direct";
+  plan.source_numbers = ctx.mix_plan.numbers;
   return plan;
 }
 
@@ -503,6 +519,7 @@ Result<Json> convert(ConversionContext& ctx, const std::string& out_path,
   report["diff_to_system"] = cmod::write_diff_to_system(
       out_cfg, ctx.process_preset_id, ctx.machine_id, eff_preset_ids, base_cfg, craft_plan,
       events, override_keys);
+  mixed::apply_config(out_cfg, ctx.source_cfg, ctx.mix_plan);
   if (!ctx.overrides.empty()) {  // Echoed as-is after validation (empty ≡ default: key not emitted)
     Json ov = Json::object();
     for (const auto& kv : ctx.overrides) ov[kv.first] = kv.second;
@@ -539,7 +556,9 @@ Result<Json> convert(ConversionContext& ctx, const std::string& out_path,
   report["project_info"] = collect_project_info(*ctx.source_doc);
   cmod::remap_model_settings(out_doc, plan, ctx.machine_id, ctx.template_cfg, ctx.warnings);
   layer_gcode::carry(*ctx.source_doc, out_doc, ctx.warnings);
-  validation::warn_paint_out_of_range(out_doc, plan.out_count, ctx.warnings);
+  mixed::remap_documents(out_doc, ctx.mix_plan);
+  validation::warn_paint_out_of_range(out_doc, plan.out_count + static_cast<int>(ctx.mix_plan.rows.size()),
+                                      ctx.warnings);
   if (Result<void> finite = validation::reject_nonfinite_geometry(out_doc); !finite)
     return fail(finite.error());
   if (!out_doc.has(MODEL)) {

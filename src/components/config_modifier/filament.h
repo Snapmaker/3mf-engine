@@ -42,6 +42,7 @@ struct FilamentPlan {
   Json merges = Json::array();         // merge details (for the report)
   bool forced = false;                 // whether forced merge beyond the threshold occurred
   std::string status = "direct";       // direct / trim / cluster / forced_merge
+  std::vector<int> source_numbers;     // source filament number -> output number; empty = no mixing
 };
 
 std::vector<SourceSlot> analyze_source(const Json& cfg, const Rules& rules);
