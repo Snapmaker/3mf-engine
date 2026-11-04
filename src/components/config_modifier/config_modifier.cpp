@@ -164,7 +164,9 @@ std::vector<std::string> filament_diff_keys(const Json& out_cfg, const std::stri
     std::optional<std::string> pv = scalarize(val);
     if (!pv) continue;
     if (out->is_array()) {
-      if (static_cast<size_t>(slot) < out->size() && values_differ((*out)[slot], *pv))
+      const size_t index = fil::is_flow_segmented_key(key) ? fil::flow_segment_start(out_cfg, slot)
+                                                           : static_cast<size_t>(slot);
+      if (index < out->size() && values_differ((*out)[index], *pv))
         keys.insert(key);
     } else if (values_differ(*out, *pv)) {
       keys.insert(key);

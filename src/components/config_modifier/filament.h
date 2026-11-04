@@ -71,6 +71,12 @@ Result<const presets::FilamentPreset*> preset_for(const std::string& category,
 std::optional<std::string> template_filament_default(const Json& template_cfg,
                                                      const std::string& key, int slot);
 
+/** @return True for options stored as concatenated per-filament flow variant segments. */
+bool is_flow_segmented_key(const std::string& key);
+
+/** @return Index of a slot's first flow variant, from filament_flow_step_size in out_cfg. */
+size_t flow_segment_start(const Json& out_cfg, int slot);
+
 // Write the filament section into the output config (modifies out_cfg in place;
 // events collects report details). preset_ids null → auto-match by category
 // (machine-aware fall-back). Failure → err (preset missing; out_cfg may already

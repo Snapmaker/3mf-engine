@@ -23,6 +23,7 @@
 #include <windows.h>
 
 #include "base/threemf.h"
+#include "components/preset_reader/presets.h"
 #include "u1c/converters.hpp"  // u1c::conv::threemf_to_3mf(_buffer)
 #include "u1c/error.hpp"
 #include "u1c/u1c.hpp"  // u1c::init
@@ -793,6 +794,87 @@ int main() {
         check(contains(doc.get_text("Metadata/model_settings.config"), "key=\"extruder\" value=\"3\""),
               "10.34 virtual extruder number is not clamped");
       }
+    }
+
+    // ---- 14. filament flow variants ---------------------------------------------------
+    {
+      // Slots listed by preset; each output option must rebuild the preset's own values
+      auto slots_project = [&](size_t count) {
+        u1c::Json types = u1c::Json::array(), colours = u1c::Json::array(), names = u1c::Json::array();
+        for (size_t i = 0; i < count; ++i) {
+          types.push_back("PLA");
+          colours.push_back("#112233");
+          names.push_back("Generic PLA");
+        }
+        return u1c::Json{{"filament_type", types}, {"filament_colour", colours}, {"filament_settings_id", names}};
+      };
+      auto verify = [&](const char* label, const std::vector<std::string>& preset_ids) {
+        auto out = convert_project(painted_model("4"), kSettings, slots_project(preset_ids.size()), {},
+                                   u1c::Json{{"filament_presets", preset_ids}});
+        const std::string prefix = label;
+        check(out.has_value(), (prefix + ": converts").c_str(), out ? "" : out.error().message);
+        if (!out) return;
+        const u1c::Json cfg = output_cfg(out.value());
+        std::vector<int> expected_steps;
+        size_t total = 0;
+        for (const std::string& id : preset_ids) {
+          const auto* preset = u1c::presets::find_fil_preset(id);
+          auto support = preset->config.find("filament_flow_support");
+          const int steps = support != preset->config.end() && support->is_array() && !support->empty()
+                                ? static_cast<int>(support->size())
+                                : 1;
+          expected_steps.push_back(steps);
+          total += static_cast<size_t>(steps);
+        }
+        bool steps_ok = cfg["filament_flow_step_size"].size() == preset_ids.size();
+        for (size_t i = 0; steps_ok && i < preset_ids.size(); ++i)
+          steps_ok = cfg["filament_flow_step_size"][i] == std::to_string(expected_steps[i]);
+        check(steps_ok, (prefix + ": step table matches the presets").c_str(), cfg["filament_flow_step_size"].dump());
+        check(cfg["filament_flow_support"].size() == total, (prefix + ": flow support is segmented").c_str(),
+              cfg["filament_flow_support"].dump());
+
+        bool values_ok = true;
+        std::string mismatch;
+        for (const char* key : {"nozzle_temperature", "filament_max_volumetric_speed", "filament_flow_ratio"}) {
+          const u1c::Json& values = cfg[key];
+          values_ok = values_ok && values.size() == total;
+          size_t start = 0;
+          for (size_t i = 0; values_ok && i < preset_ids.size(); ++i) {
+            const u1c::Json& own = u1c::presets::find_fil_preset(preset_ids[i])->config[key];
+            for (int step = 0; step < expected_steps[i]; ++step) {
+              const size_t index = own.is_array() && static_cast<size_t>(step) < own.size() ? static_cast<size_t>(step) : 0;
+              if (values[start + static_cast<size_t>(step)] != own[index]) {
+                values_ok = false;
+                mismatch = std::string(key) + " slot " + std::to_string(i);
+              }
+            }
+            start += static_cast<size_t>(expected_steps[i]);
+          }
+        }
+        check(values_ok, (prefix + ": segments rebuild preset values").c_str(), mismatch);
+
+        bool colour_ok = cfg["filament_colour"].size() == preset_ids.size() &&
+                         cfg["filament_settings_id"].size() == preset_ids.size();
+        check(colour_ok, (prefix + ": non-variant options stay per filament").c_str());
+
+        bool clean = true;
+        if (cfg.contains("different_settings_to_system"))
+          for (const auto& entry : cfg["different_settings_to_system"])
+            clean = clean && entry.get<std::string>().find("nozzle_temperature") == std::string::npos;
+        check(clean, (prefix + ": segmented values are not reported as differences").c_str(),
+              cfg.value("different_settings_to_system", u1c::Json()).dump());
+      };
+
+      const std::string kDual = "Snapmaker PLA Matte @U1";
+      const std::string kSingle = "Generic PLA";
+      check(u1c::presets::find_fil_preset(kDual)->config["filament_flow_support"].size() == 2,
+            "14.1 fixture preset declares two flow variants");
+      verify("14.2 single dual-variant slot", {kDual});
+      verify("14.3 dual then single", {kDual, kSingle});
+      verify("14.4 single then dual", {kSingle, kDual, kSingle, kDual});
+      verify("14.5 eight slots match the template's table length",
+             {kSingle, kSingle, kSingle, kSingle, kSingle, kSingle, kSingle, kSingle});
+      verify("14.6 eight slots with dual variants", {kDual, kSingle, kDual, kSingle, kDual, kSingle, kDual, kSingle});
     }
 
     // ---- 13. filament material fidelity -----------------------------------------------

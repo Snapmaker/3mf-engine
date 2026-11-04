@@ -113,6 +113,8 @@ warning.
 
 `filament_type` comes from the selected preset. Automatic mappings that change
 the base material, reinforcement or support role warn; user selections do not.
+Flow-variant filament options are written as per-filament segments described by
+`filament_flow_step_size`, so these arrays can be longer than the slot count.
 
 An `Application` value Snapmaker Orca does not treat as a project (for example
 Creality Print) is replaced with the template's, and the report events record

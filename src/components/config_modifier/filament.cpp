@@ -3,6 +3,7 @@
 #include <algorithm>
 #include <cmath>
 #include <cstdio>
+#include <cstdlib>
 #include <set>
 
 #include "base/assets.h"
@@ -62,6 +63,17 @@ Lab rgb_to_lab(const std::string& c) {
   return Lab{116 * fy - 16, 500 * (fx - fy), 200 * (fy - fz)};
 }
 
+constexpr const char* kFlowSupportKey = "filament_flow_support";
+constexpr const char* kFlowStepKey = "filament_flow_step_size";
+constexpr const char* kFlowStandard = "standard";
+
+/** @return Declared flow variant count of a preset; at least one. */
+int flow_step_count(const presets::FilamentPreset& preset) {
+  auto support = preset.config.find(kFlowSupportKey);
+  if (support == preset.config.end() || !support->is_array() || support->empty()) return 1;
+  return static_cast<int>(support->size());
+}
+
 // dict-style string value fetch (None / missing / empty string → "")
 std::string map_get_str(const Json& m, const std::string& key) {
   auto it = m.find(key);
@@ -70,6 +82,45 @@ std::string map_get_str(const Json& m, const std::string& key) {
 }
 
 }  // namespace
+
+bool is_flow_segmented_key(const std::string& key) {
+  static const std::set<std::string> kKeys = {
+      "additional_cooling_fan_speed",
+      "enable_pressure_advance",
+      "fan_max_speed",
+      "fan_min_speed",
+      "filament_deretraction_speed",
+      "filament_flow_ratio",
+      kFlowSupportKey,
+      "filament_max_volumetric_speed",
+      "filament_minimal_purge_on_wipe_tower",
+      "filament_multitool_ramming",
+      "filament_multitool_ramming_flow",
+      "filament_multitool_ramming_volume",
+      "filament_retract_length_toolchange",
+      "filament_retraction_length",
+      "filament_retraction_speed",
+      "filament_wipe_distance",
+      "filament_z_hop_types",
+      "nozzle_temperature",
+      "nozzle_temperature_initial_layer",
+      "pressure_advance",
+  };
+  return kKeys.count(key) != 0;
+}
+
+size_t flow_segment_start(const Json& out_cfg, int slot) {
+  auto steps = out_cfg.find(kFlowStepKey);
+  if (steps == out_cfg.end() || !steps->is_array() || static_cast<size_t>(slot) > steps->size())
+    return static_cast<size_t>(slot);
+  size_t start = 0;
+  for (int i = 0; i < slot; ++i) {
+    const std::string step = fmt::py_str((*steps)[static_cast<size_t>(i)]);
+    const int count = std::atoi(step.c_str());
+    start += static_cast<size_t>(std::max(count, 1));
+  }
+  return start;
+}
 
 std::string normalize_color(const std::string& value) {
   std::string v = text::py_strip(value);
@@ -363,7 +414,20 @@ Result<void> apply_filaments(Json& out_cfg, const FilamentPlan& plan,
         selected_keys.insert(it.key());
   }
   std::vector<std::string> omitted;
+  // Flow-variant options are stored as concatenated per-filament segments.
+  std::vector<int> flow_steps;
+  Json flow_step_values = Json::array();
+  size_t flow_total = 0;
+  for (const auto& pid : ids) {
+    const int steps = flow_step_count(*presets::find_fil_preset(pid));
+    flow_steps.push_back(steps);
+    flow_step_values.push_back(std::to_string(steps));
+    flow_total += static_cast<size_t>(steps);
+  }
+  out_cfg[kFlowStepKey] = std::move(flow_step_values);
+
   for (const auto& key : selected_keys) {  // std::set iteration = sorted
+    const bool segmented = is_flow_segmented_key(key);
     Json values = Json::array();
     std::vector<int> fallback_slots;
     bool broke = false;
@@ -371,19 +435,30 @@ Result<void> apply_filaments(Json& out_cfg, const FilamentPlan& plan,
       const presets::FilamentPreset* preset = presets::find_fil_preset(ids[i]);
       auto in_cfg = preset->config.find(key);
       if (in_cfg != preset->config.end()) {
-        values.push_back(preset->get(key));
+        if (!segmented) {
+          values.push_back(preset->get(key));
+          continue;
+        }
+        // Variants without their own value reuse the first one, as the slicer's composer does.
+        for (int step = 0; step < flow_steps[i]; ++step) {
+          const bool has_own = in_cfg->is_array() && static_cast<size_t>(step) < in_cfg->size();
+          values.push_back(has_own ? fmt::py_str((*in_cfg)[static_cast<size_t>(step)]) : preset->get(key));
+        }
         continue;
       }
-      auto fallback = template_filament_default(template_cfg, key, static_cast<int>(i));
+      // A preset without a declaration has one standard variant; template slots may be high_flow.
+      std::optional<std::string> fallback = key == kFlowSupportKey
+                                                ? std::optional<std::string>(kFlowStandard)
+                                                : template_filament_default(template_cfg, key, static_cast<int>(i));
       if (!fallback) {
         omitted.push_back(key);
         broke = true;
         break;
       }
-      values.push_back(*fallback);
+      for (int step = 0; step < (segmented ? flow_steps[i] : 1); ++step) values.push_back(*fallback);
       fallback_slots.push_back(static_cast<int>(i));
     }
-    if (broke || static_cast<int>(values.size()) != k) continue;
+    if (broke || values.size() != (segmented ? flow_total : static_cast<size_t>(k))) continue;
     out_cfg[key] = values;
     Json event = Json{{"stage", "preset"}, {"key", key}, {"to", values}};
     if (!fallback_slots.empty()) event["template_default_slots"] = fallback_slots;
