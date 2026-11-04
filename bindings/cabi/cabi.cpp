@@ -18,6 +18,8 @@
 #include <stdexcept>
 #include <string>
 
+#define U1C_THREEMF_ENGINE_API __declspec(dllexport)
+
 #include "u1c/converters.hpp"
 #include "u1c/error.hpp"
 #include "u1c/threemf_engine.hpp"
@@ -114,6 +116,7 @@ u1c::conv::SceneNode fill_scene_node(const u1c::Json& j, const std::string& wher
   return n;
 }
 #endif  // U1C_FEATURE_MESH
+}  // namespace
 
 }  // namespace
 

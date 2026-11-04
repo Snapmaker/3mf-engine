@@ -28,7 +28,6 @@ python tools\check_provenance.py
 - Add 3MF regression cases to `tests/threemf_buffer_test.cpp`, synthesizing fixtures in memory; no sample files are committed.
 - `check_provenance.py` reads tracked files, so stage deleted or new files before running it.
 - Static analysis: `clang-tidy -p <build dir> <files>` from a developer environment, using `.clang-tidy`. Visual Studio ships it under `VC\Tools\Llvm\x64\bin`, and the build dir needs `compile_commands.json` (`-G Ninja -DCMAKE_EXPORT_COMPILE_COMMANDS=ON`). It is not wired into the build; existing findings remain.
-- Known issue: `3mf_engine` fails to compile at `bindings/cabi/cabi.cpp:675`. Use `cmake --build <dir> -- -k 0` with Ninja, or build test targets directly, and check that test exes were actually rebuilt.
 
 ## 3MF Project Migration
 
