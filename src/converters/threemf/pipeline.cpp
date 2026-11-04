@@ -18,6 +18,7 @@
 #include "converters/threemf/layer_gcode.h"
 #include "converters/threemf/mixed_filament.h"
 #include "converters/threemf/object_metadata.h"
+#include "converters/threemf/project_identity.h"
 #include "converters/threemf/source_validation.h"
 #include "base/labels.h"
 #include "components/preset_reader/machine_presets.h"
@@ -566,6 +567,8 @@ Result<Json> convert(ConversionContext& ctx, const std::string& out_path,
                                       ctx.warnings);
   if (Result<void> finite = validation::reject_nonfinite_geometry(out_doc); !finite)
     return fail(finite.error());
+  if (auto change = identity::normalize_application(out_doc, *ctx.template_doc))
+    events.push_back(Json{{"stage", "application"}, {"key", "Application"}, {"from", change->from}, {"to", change->to}});
   if (!out_doc.has(MODEL)) {
     ctx.warnings.push_back("source is missing 3D/3dmodel.model; geometry carry-over incomplete");
   } else {

@@ -793,6 +793,101 @@ int main() {
       }
     }
 
+    // ---- 12. Application identity -----------------------------------------------------
+    {
+      const std::string kItem = "<item objectid=\"1\" transform=\"1 0 0 0 1 0 0 0 1 100 100 0\"/>";
+      const std::string kResources = "<resources><object id=\"1\" type=\"model\">" + cube_mesh() + "</object></resources>";
+      const std::string kHead =
+          "<model unit=\"millimeter\" xml:lang=\"en-US\" "
+          "xmlns=\"http://schemas.microsoft.com/3dmanufacturing/core/2015/02\">";
+      auto model_with = [&](const std::string& metadata) {
+        return kHead + metadata + kResources + "<build>" + kItem + "</build></model>";
+      };
+      auto metadata_of = [](const std::string& value) {
+        return "<metadata name=\"Application\">" + value + "</metadata>";
+      };
+      auto application_event = [](const u1c::Json& report) -> const u1c::Json* {
+        for (const auto& event : report["events"])
+          if (event.value("stage", std::string()) == "application") return &event;
+        return nullptr;
+      };
+      const std::string kTitle = "<metadata name=\"Title\">Keep me</metadata>";
+      const std::string kTarget = metadata_of("Snapmaker_Orca-2.4.0");
+
+      auto creality = convert_project(model_with(metadata_of("CrealityPrint-6.0.0") + kTitle), kSettings, u1c::Json::object());
+      check(creality.has_value(), "12.1 Creality project converts", creality ? "" : creality.error().message);
+      if (creality) {
+        u1c::ThreemfDoc doc = output_doc(creality.value());
+        const std::string* model = doc.get_text("3D/3dmodel.model");
+        check(contains(model, kTarget) && !contains(model, "CrealityPrint"),
+              "12.2 unrecognised Application takes the template's", *model);
+        check(contains(model, kTitle), "12.3 other metadata is kept");
+        check(contains(model, "1 0 0 0 1 0 0 0 1 130.5 131 0"), "12.4 geometry still relocates", *model);
+        const u1c::Json* event = application_event(creality.value().report);
+        check(event && event->value("from", std::string()) == "CrealityPrint-6.0.0" &&
+                  event->value("to", std::string()) == "Snapmaker_Orca-2.4.0",
+              "12.5 report events record the change");
+      }
+
+      for (const char* kept : {"BambuStudio-01.04.00.00", "BambuStudio-02.07.01.62", "Snapmaker_Orca-2.3.0"}) {
+        auto out = convert_project(model_with(metadata_of(kept)), kSettings, u1c::Json::object());
+        check(out && contains(output_doc(out.value()).get_text("3D/3dmodel.model"), metadata_of(kept)) &&
+                  !application_event(out.value().report),
+              (std::string("12.6 recognised value kept: ") + kept).c_str());
+      }
+
+      const std::vector<std::pair<const char*, std::string>> replaced = {
+          {"12.7 missing Application is added", ""},
+          {"12.8 self-closing Application is replaced", "<metadata name=\"Application\"/>"},
+          {"12.9 empty Application is replaced", metadata_of("")},
+          {"12.10 leading whitespace is not recognised", metadata_of(" BambuStudio-02.07.01.62")},
+          {"12.11 single-quoted name is found", "<metadata name='Application'>Other</metadata>"},
+          {"12.12 commented Application is ignored",
+           "<!-- <metadata name=\"Application\">BambuStudio-1</metadata> -->"},
+      };
+      for (const auto& [label, metadata] : replaced) {
+        auto out = convert_project(model_with(metadata), kSettings, u1c::Json::object());
+        bool once = false;
+        if (out) {
+          u1c::ThreemfDoc doc = output_doc(out.value());
+          const std::string* model = doc.get_text("3D/3dmodel.model");
+          size_t first = model->find(kTarget);
+          once = first != std::string::npos && first < model->find("<resources>") &&
+                 model->find("name=\"Application\"", first + kTarget.size()) == std::string::npos &&
+                 model->find("name='Application'") == std::string::npos;
+          if (std::string(label).find("commented") != std::string::npos) {
+            first = model->find("<!-- <metadata");
+            once = model->find(kTarget) != std::string::npos && first != std::string::npos;
+          }
+        }
+        check(once, label);
+      }
+
+      const std::string kResourceOnly = kHead + kResources + "<build>" + kItem + "</build></model>";
+      auto repeat = convert_project(kResourceOnly, kSettings, u1c::Json::object());
+      if (repeat) {
+        const std::vector<uint8_t>& bytes = repeat.value().data;
+        u1c::conv::ThreemfRequest again;
+        again.source_bytes = bytes;
+        auto second = u1c::conv::threemf_to_3mf_buffer(again);
+        check(second && !application_event(second.value().report), "12.13 own output is not rewritten again");
+      } else {
+        check(false, "12.13 own output is not rewritten again", repeat.error().message);
+      }
+
+      // Numbering still follows the source application, read before the rewrite
+      u1c::Json rows = {{"filament_type", {"PLA", "PLA"}},
+                        {"filament_colour", {"#111111", "#222222"}},
+                        {"filament_settings_id", {"Generic PLA", "Generic PLA"}},
+                        {"mixed_filament_definitions", "0,2,1,1,50;1,2,1,1,30"}};
+      const std::string kFourthExtruder =
+          "<config><object id=\"1\"><metadata key=\"extruder\" value=\"4\"/></object></config>";
+      auto numbered = convert_project(model_with(metadata_of("Creality_Print V7")), kFourthExtruder, rows);
+      check(numbered && contains(output_doc(numbered.value()).get_text("Metadata/model_settings.config"),
+                                 "key=\"extruder\" value=\"3\""),
+            "12.14 Creality numbering uses the source Application");
+    }
+
     // ---- 11. per-object layer and brim files ------------------------------------------
     {
       const std::string kProfileEntry = "Metadata/layer_heights_profile.txt";

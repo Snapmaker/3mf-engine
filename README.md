@@ -111,6 +111,10 @@ well formed; heights outside the printer's limits warn. Height range modifiers
 keep only options the target supports. Malformed files are dropped with a
 warning.
 
+An `Application` value Snapmaker Orca does not treat as a project (for example
+Creality Print) is replaced with the template's, and the report events record
+the change. `BambuStudio-` and `Snapmaker_Orca-` values are kept.
+
 Colour mixing becomes Snapmaker virtual filaments: Bambu mixed slots leave the
 physical list, Creality rows are rebuilt, and object, part, paint and layer
 G-code numbers follow, as do per-object feature filament options.

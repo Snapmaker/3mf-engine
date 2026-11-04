@@ -52,6 +52,7 @@ set(U1C_SRC_CONV_THREEMF
   ${CMAKE_CURRENT_LIST_DIR}/converters/threemf/mixed_filament.cpp
   ${CMAKE_CURRENT_LIST_DIR}/converters/threemf/object_metadata.cpp
   ${CMAKE_CURRENT_LIST_DIR}/converters/threemf/pipeline.cpp
+  ${CMAKE_CURRENT_LIST_DIR}/converters/threemf/project_identity.cpp
   ${CMAKE_CURRENT_LIST_DIR}/converters/threemf/source_validation.cpp
   ${CMAKE_CURRENT_LIST_DIR}/converters/threemf/single_shot.cpp)
 
