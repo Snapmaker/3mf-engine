@@ -106,6 +106,11 @@ warning on template and custom G-code entries. It warns when `paint_color`
 references a filament beyond the output slots, and rejects NaN or infinite
 vertices and transforms with a `Parse` error.
 
+Variable layer height profiles, brim ears and cut information are carried when
+well formed; heights outside the printer's limits warn. Height range modifiers
+keep only options the target supports. Malformed files are dropped with a
+warning.
+
 Colour mixing becomes Snapmaker virtual filaments: Bambu mixed slots leave the
 physical list, Creality rows are rebuilt, and object, part, paint and layer
 G-code numbers follow, as do per-object feature filament options.

@@ -17,6 +17,7 @@
 #include "converters/threemf/geometry.h"
 #include "converters/threemf/layer_gcode.h"
 #include "converters/threemf/mixed_filament.h"
+#include "converters/threemf/object_metadata.h"
 #include "converters/threemf/source_validation.h"
 #include "base/labels.h"
 #include "components/preset_reader/machine_presets.h"
@@ -556,6 +557,10 @@ Result<Json> convert(ConversionContext& ctx, const std::string& out_path,
   report["project_info"] = collect_project_info(*ctx.source_doc);
   cmod::remap_model_settings(out_doc, plan, ctx.machine_id, ctx.template_cfg, ctx.warnings);
   layer_gcode::carry(*ctx.source_doc, out_doc, ctx.warnings);
+  if (Result<void> carried =
+          object_metadata::carry(*ctx.source_doc, out_doc, {base_cfg, rules, ctx.mix_plan.numbers}, ctx.warnings);
+      !carried)
+    return fail(carried.error());
   mixed::remap_documents(out_doc, ctx.mix_plan);
   validation::warn_paint_out_of_range(out_doc, plan.out_count + static_cast<int>(ctx.mix_plan.rows.size()),
                                       ctx.warnings);

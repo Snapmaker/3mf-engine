@@ -792,6 +792,117 @@ int main() {
               "10.34 virtual extruder number is not clamped");
       }
     }
+
+    // ---- 11. per-object layer and brim files ------------------------------------------
+    {
+      const std::string kProfileEntry = "Metadata/layer_heights_profile.txt";
+      const std::string kRangesEntry = "Metadata/layer_config_ranges.xml";
+      const std::string kBrimEntry = "Metadata/brim_ear_points.txt";
+      const std::string kCutEntry = "Metadata/cut_information.xml";
+      const std::string kProfile =
+          "layer_heights_profile_format_version=2\nobject_id=1|0;0.2;5;0.16;8;0.16;10;0.2\n";
+      const std::string kBrim = "brim_points_format_version=0\nobject_id=1|1 2 0 3 4 5 0 3\n";
+      auto ranges_with = [](const std::string& options) {
+        return "<?xml version=\"1.0\" encoding=\"utf-8\"?>\n<objects><object id=\"1\">"
+               "<range min_z=\"0\" max_z=\"5\">" + options + "</range></object></objects>\n";
+      };
+      auto option = [](const std::string& key, const std::string& value) {
+        return "<option opt_key=\"" + key + "\">" + value + "</option>";
+      };
+      auto entry_of = [&](const u1c::conv::ThreemfBuffer& out, const std::string& name) {
+        u1c::ThreemfDoc doc = output_doc(out);
+        const std::string* text = doc.get_text(name);
+        return text ? std::optional<std::string>(*text) : std::nullopt;
+      };
+      const std::string kModel = painted_model("4");
+
+      auto absent = convert_project(kModel, kSettings, u1c::Json::object());
+      check(absent && !entry_of(absent.value(), kProfileEntry) && !entry_of(absent.value(), kRangesEntry) &&
+                !entry_of(absent.value(), kBrimEntry),
+            "11.1 absent files stay absent");
+
+      auto valid = convert_project(kModel, kSettings, u1c::Json::object(),
+                                   {{kProfileEntry, kProfile},
+                                    {kBrimEntry, kBrim},
+                                    {kRangesEntry, ranges_with(option("layer_height", "0.1") + option("wall_loops", "5"))}});
+      check(valid.has_value(), "11.2 valid files convert", valid ? "" : valid.error().message);
+      if (valid) {
+        check(entry_of(valid.value(), kProfileEntry) == kProfile, "11.3 layer height profile carried verbatim");
+        check(entry_of(valid.value(), kBrimEntry) == kBrim, "11.4 brim ears carried verbatim");
+        check(entry_of(valid.value(), kRangesEntry) ==
+                  ranges_with(option("layer_height", "0.1") + option("wall_loops", "5")),
+              "11.5 clean height ranges carried verbatim");
+        check(!warned(valid.value().report, "layer heights") && !warned(valid.value().report, "dropped"),
+              "11.6 valid files do not warn");
+      }
+
+      const std::string kCut =
+          "<?xml version=\"1.0\" encoding=\"utf-8\"?>\n<objects><object id=\"1\">"
+          "<cut_id id=\"7\" check_sum=\"1\" connectors_cnt=\"1\"/><connectors>"
+          "<connector volume_id=\"0\" type=\"1\" r_tolerance=\"0.1\" h_tolerance=\"0.2\"/></connectors>"
+          "</object></objects>\n";
+      auto cut = convert_project(kModel, kSettings, u1c::Json::object(), {{kCutEntry, kCut}});
+      check(cut && entry_of(cut.value(), kCutEntry) == kCut && !warned(cut.value().report, "malformed"),
+            "11.31 cut information carried verbatim");
+
+      const std::string tall = "object_id=1|0;0.5;5;0.5;10;0.2";
+      auto limits = convert_project(kModel, kSettings, u1c::Json::object(),
+                                    {{kProfileEntry, tall},
+                                     {kRangesEntry, ranges_with(option("layer_height", "0.01"))}});
+      check(limits && warned(limits.value().report, "2 layer heights in the variable layer height profile"),
+            "11.7 profile heights outside the printer's limits warn");
+      check(limits && warned(limits.value().report, "1 layer heights in height range modifiers"),
+            "11.8 range height outside the printer's limits warns");
+      check(limits && entry_of(limits.value(), kProfileEntry) == tall, "11.9 out-of-limit profile is still carried");
+
+      auto dropped = convert_project(
+          kModel, kSettings, kFourSlots,
+          {{kRangesEntry,
+            ranges_with(option("extruder", "2") + option("bbl_only_key", "1") + option("nozzle", "0.4") +
+                        option("sparse_infill_anchor", "400%") + option("wall_generator", "bogus") +
+                        option("ensure_vertical_shell_thickness", "enabled") + option("wall_loops", "5"))}});
+      check(dropped.has_value(), "11.10 filtered ranges convert", dropped ? "" : dropped.error().message);
+      if (dropped) {
+        const std::string text = entry_of(dropped.value(), kRangesEntry).value_or("");
+        check(text.find(option("extruder", "4")) != std::string::npos, "11.11 range extruder follows mixing", text);
+        check(text.find("bbl_only_key") == std::string::npos && text.find("\"nozzle\"") == std::string::npos,
+              "11.12 unknown and slot keys are removed", text);
+        check(text.find(option("infill_anchor", "400%")) != std::string::npos, "11.13 aliased key is renamed", text);
+        check(text.find("wall_generator") == std::string::npos, "11.14 illegal enum value is removed", text);
+        check(text.find(option("ensure_vertical_shell_thickness", "ensure_all")) != std::string::npos,
+              "11.15 enum value is translated", text);
+        check(text.find(option("wall_loops", "5")) != std::string::npos, "11.16 supported option is kept", text);
+        check(warned(dropped.value().report, "bbl_only_key, nozzle, wall_generator"),
+              "11.17 dropped keys are named in a warning");
+      }
+
+      const std::vector<std::pair<const char*, std::vector<std::pair<std::string, std::string>>>> malformed = {
+          {"11.18 odd profile value count is dropped", {{kProfileEntry, "object_id=1|0;0.2;5;0.2;10"}}},
+          {"11.19 short profile is dropped", {{kProfileEntry, "object_id=1|0;0.2;5;0.2"}}},
+          {"11.20 zero object id is dropped", {{kProfileEntry, "object_id=0|0;0.2;5;0.2;10;0.2"}}},
+          {"11.21 repeated object id is dropped",
+           {{kProfileEntry, "object_id=1|0;0.2;5;0.2;10;0.2\nobject_id=1|0;0.2;5;0.2;10;0.2"}}},
+          {"11.22 non-finite profile value is dropped", {{kProfileEntry, "object_id=1|0;nan;5;0.2;10;0.2"}}},
+          {"11.23 partial brim point is dropped", {{kBrimEntry, "object_id=1|1 2 0"}}},
+          {"11.24 broken range XML is dropped", {{kRangesEntry, "<objects><object"}}},
+          {"11.25 range without max_z is dropped", {{kRangesEntry, "<objects><object id=\"1\"><range min_z=\"0\"/></object></objects>"}}},
+          {"11.26 broken cut XML is dropped", {{kCutEntry, "<objects><object"}}},
+          {"11.27 cut_id without check_sum is dropped",
+           {{kCutEntry, "<objects><object id=\"1\"><cut_id id=\"0\" connectors_cnt=\"0\"/></object></objects>"}}},
+          {"11.28 negative cut_id is dropped",
+           {{kCutEntry, "<objects><object id=\"1\"><cut_id id=\"-1\" check_sum=\"1\" connectors_cnt=\"0\"/></object></objects>"}}},
+          {"11.29 repeated cut object is dropped",
+           {{kCutEntry, "<objects><object id=\"1\"/><object id=\"1\"/></objects>"}}},
+          {"11.30 connector without tolerance is dropped",
+           {{kCutEntry,
+             "<objects><object id=\"1\"><connectors><connector volume_id=\"0\" type=\"0\" r_tolerance=\"0.1\"/>"
+             "</connectors></object></objects>"}}},
+      };
+      for (const auto& [label, files] : malformed) {
+        auto out = convert_project(kModel, kSettings, u1c::Json::object(), files);
+        check(out && !entry_of(out.value(), files[0].first) && warned(out.value().report, "malformed"), label);
+      }
+    }
   }
 
   if (g_failed) {
