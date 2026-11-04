@@ -510,7 +510,8 @@ Result<std::optional<Memberships>> plate_memberships(const std::optional<std::st
 Result<std::pair<std::string, Json>> relocate_plates(const std::string& model_xml,
                                                      const std::optional<Bed>& src_bed,
                                                      const Bed& dst_bed, const Loader& loader,
-                                                     const std::optional<Memberships>& memberships) {
+                                                     const std::optional<Memberships>& memberships,
+                                                     std::vector<std::array<double, 2>>* plate_grid_shifts) {
   Json info = Json::object();
   info["bed"] = Json::array({fmt::round3(dst_bed[0]), fmt::round3(dst_bed[1]),
                              fmt::round3(dst_bed[2]), fmt::round3(dst_bed[3])});
@@ -698,6 +699,19 @@ Result<std::pair<std::string, Json>> relocate_plates(const std::string& model_xm
       bbox = Json::array({fmt::round3(u[0]), fmt::round3(u[1]), fmt::round3(u[2]), fmt::round3(u[3])});
     }
     deltas[gi] = {dx, dy};
+    if (plate_grid_shifts) {
+      // Source grid origin minus target grid origin; zero when unknown or the plate is empty.
+      std::array<double, 2> shift{0.0, 0.0};
+      if (src_bed && u[0] != kInf) {
+        const double src_pitch_x = ((*src_bed)[2] - (*src_bed)[0]) * (1 + kPlateGapRatio);
+        const double src_pitch_y = ((*src_bed)[3] - (*src_bed)[1]) * (1 + kPlateGapRatio);
+        const long long src_col = plate_ids ? gi % cols : col[gi];
+        const long long src_row = plate_ids ? gi / cols : row[gi];
+        shift[0] = src_col * src_pitch_x - tc * pitch_d[0];
+        shift[1] = tr * pitch_d[1] - src_row * src_pitch_y;
+      }
+      plate_grid_shifts->push_back(shift);
+    }
     // Source plate ordinal (for wipe-tower-style per-plate array migration):
     // the authoritative path takes the plate id directly; the clustering path
     // derives it from the source grid

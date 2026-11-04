@@ -1,0 +1,161 @@
+#include "converters/threemf/source_validation.h"
+
+#include <algorithm>
+#include <cmath>
+#include <cstdlib>
+#include <optional>
+#include <string_view>
+
+#include "u1c/error.hpp"
+
+namespace u1c::validation {
+
+namespace {
+
+constexpr std::string_view kPaintColorAttr = "paint_color=\"";
+
+bool is_space(char c) { return c == ' ' || c == '\t' || c == '\n' || c == '\r'; }
+
+bool is_model_entry(std::string_view name) {
+  constexpr std::string_view kExt = ".model";
+  return name.substr(0, 3) == "3D/" && name.size() > kExt.size() &&
+         name.substr(name.size() - kExt.size()) == kExt;
+}
+
+/** @brief Calls visit(local_name, attrs_begin) per start tag; skips comments, no full XML parse. */
+template <typename Visit>
+void for_each_tag(std::string_view xml, Visit visit) {
+  size_t pos = 0;
+  while ((pos = xml.find('<', pos)) != std::string_view::npos) {
+    if (xml.compare(pos, 4, "<!--") == 0) {
+      pos = xml.find("-->", pos + 4);
+      if (pos == std::string_view::npos) return;
+      continue;
+    }
+    size_t begin = pos + 1;
+    size_t end = begin;
+    while (end < xml.size() && !is_space(xml[end]) && xml[end] != '/' && xml[end] != '>') ++end;
+    std::string_view name = xml.substr(begin, end - begin);
+    if (size_t colon = name.rfind(':'); colon != std::string_view::npos) name.remove_prefix(colon + 1);
+    visit(name, end);
+    pos = end;
+  }
+}
+
+/** @brief Calls visit(name, value) per attribute from pos until the tag ends; stops at malformed input. */
+template <typename Visit>
+void for_each_attr(std::string_view xml, size_t pos, Visit visit) {
+  for (;;) {
+    while (pos < xml.size() && is_space(xml[pos])) ++pos;
+    if (pos >= xml.size() || xml[pos] == '>' || xml[pos] == '/') return;
+    size_t name_begin = pos;
+    while (pos < xml.size() && !is_space(xml[pos]) && xml[pos] != '=') ++pos;
+    std::string_view name = xml.substr(name_begin, pos - name_begin);
+    while (pos < xml.size() && is_space(xml[pos])) ++pos;
+    if (pos >= xml.size() || xml[pos] != '=') return;
+    ++pos;
+    while (pos < xml.size() && is_space(xml[pos])) ++pos;
+    if (pos >= xml.size() || (xml[pos] != '"' && xml[pos] != '\'')) return;
+    size_t close = xml.find(xml[pos], pos + 1);
+    if (close == std::string_view::npos) return;
+    visit(name, xml.substr(pos + 1, close - pos - 1));
+    pos = close + 1;
+  }
+}
+
+/** @brief Letter pre-filter keeps plain decimals off strtod; exponents can still overflow to infinity. */
+bool is_nonfinite_number(std::string_view text) {
+  if (text.find_first_of("nNiIeE") == std::string_view::npos) return false;
+  std::string copy(text);
+  char* end = nullptr;
+  double value = std::strtod(copy.c_str(), &end);
+  return end != copy.c_str() && !std::isfinite(value);
+}
+
+bool has_nonfinite_field(std::string_view list) {
+  size_t pos = 0;
+  while (pos < list.size()) {
+    while (pos < list.size() && is_space(list[pos])) ++pos;
+    size_t begin = pos;
+    while (pos < list.size() && !is_space(list[pos])) ++pos;
+    if (pos > begin && is_nonfinite_number(list.substr(begin, pos - begin))) return true;
+  }
+  return false;
+}
+
+int hex_nibble(char c) {
+  if (c >= '0' && c <= '9') return c - '0';
+  if (c >= 'A' && c <= 'F') return c - 'A' + 10;
+  if (c >= 'a' && c <= 'f') return c - 'a' + 10;
+  return -1;
+}
+
+/**
+ * @brief Highest leaf state in a triangle paint code, read back to front as nibbles.
+ * Low two bits != 0 mark a split node; high bits 3 on a leaf extend the state in later nibbles.
+ */
+int max_paint_state(std::string_view code) {
+  size_t remaining = code.size();
+  auto next = [&]() { return remaining == 0 ? -1 : hex_nibble(code[--remaining]); };
+  int max_state = 0;
+  for (int nibble = next(); nibble >= 0; nibble = next()) {
+    if ((nibble & 0b11) != 0) continue;
+    int state = nibble >> 2;
+    if (state == 3) {
+      int extension = next();
+      while (extension == 0xF) {
+        state += 0xF;
+        extension = next();
+      }
+      if (extension < 0) break;
+      state += extension;
+    }
+    max_state = std::max(max_state, state);
+  }
+  return max_state;
+}
+
+}  // namespace
+
+void warn_paint_out_of_range(const ThreemfDoc& doc, int slot_count, std::vector<std::string>& warnings) {
+  int max_state = 0;
+  for (const auto& [name, data] : doc.entries) {
+    if (!is_model_entry(name)) continue;
+    std::string_view xml = data;
+    size_t pos = 0;
+    while ((pos = xml.find(kPaintColorAttr, pos)) != std::string_view::npos) {
+      size_t begin = pos + kPaintColorAttr.size();
+      size_t close = xml.find('"', begin);
+      if (close == std::string_view::npos) break;
+      max_state = std::max(max_state, max_paint_state(xml.substr(begin, close - begin)));
+      pos = close + 1;
+    }
+  }
+  if (max_state > slot_count)
+    warnings.push_back("face painting references filament " + std::to_string(max_state) +
+                       " but the output has only " + std::to_string(slot_count) +
+                       " filament slots; those faces may print with the wrong filament");
+}
+
+Result<void> reject_nonfinite_geometry(const ThreemfDoc& doc) {
+  for (const auto& [entry_name, data] : doc.entries) {
+    if (!is_model_entry(entry_name)) continue;
+    std::string_view xml = data;
+    std::optional<std::string> found;
+    for_each_tag(xml, [&](std::string_view tag, size_t attrs) {
+      if (found) return;
+      const bool vertex = tag == "vertex";
+      if (!vertex && tag != "component" && tag != "item") return;
+      for_each_attr(xml, attrs, [&](std::string_view name, std::string_view value) {
+        if (found) return;
+        const bool bad = vertex ? (name == "x" || name == "y" || name == "z") && is_nonfinite_number(value)
+                                : name == "transform" && has_nonfinite_field(value);
+        if (bad) found = std::string(tag) + " " + std::string(name) + "=\"" + std::string(value) + "\"";
+      });
+    });
+    if (found) return fail(ErrKind::Parse, "non-finite geometry in " + entry_name + ": " + *found);
+  }
+  return {};
+}
+
+}  // namespace u1c::validation

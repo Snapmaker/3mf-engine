@@ -15,6 +15,8 @@
 #include "components/config_modifier/config_modifier.h"
 #include "components/config_modifier/filament.h"
 #include "converters/threemf/geometry.h"
+#include "converters/threemf/layer_gcode.h"
+#include "converters/threemf/source_validation.h"
 #include "base/labels.h"
 #include "components/preset_reader/machine_presets.h"
 #include "components/config_modifier/migrate.h"
@@ -245,6 +247,7 @@ Json collect_project_info(const ThreemfDoc& source_doc) {
 constexpr double kTowerWidthMargin = 10.0;  // Tower width unknown; conservative width reserved when clamping
 
 Result<void> relocate_wipe_tower(Json& out_cfg, const Json& source_cfg, const Json& geo_info,
+                                 const std::vector<std::array<double, 2>>& grid_shifts,
                                  const geo::Bed& bed, std::vector<std::string>& warnings) {
   const Json* src_x = jget(source_cfg, "wipe_tower_x");
   const Json* src_y = jget(source_cfg, "wipe_tower_y");
@@ -267,14 +270,19 @@ Result<void> relocate_wipe_tower(Json& out_cfg, const Json& source_cfg, const Js
   Json out_ys = Json::array();
   bool clamped = false;
   if (const Json* plates = jget(geo_info, "plates"); plates && plates->is_array()) {
+    size_t plate_index = 0;
     for (const auto& p : *plates) {
+      const std::array<double, 2> shift =
+          plate_index < grid_shifts.size() ? grid_shifts[plate_index] : std::array<double, 2>{0.0, 0.0};
+      ++plate_index;
       int sp = p.value("src_plate", p.value("plate", 0)) - 1;
       std::optional<double> sx = src_at(*src_x, sp), sy = src_at(*src_y, sp);
       // Missing-plate source tower coordinates use Orca defaults (left-rear: x=13, y=bed top-54, PartPlate.cpp:65)
       double tx = sx ? *sx : 13.0;
       double ty = sy ? *sy : bed[3] - 54.0;
       const Json& delta = p.at("delta");
-      double dx = delta.at(0).get<double>(), dy = delta.at(1).get<double>();
+      // Tower coordinates are plate-local, so the grid offset inside the world delta is removed.
+      double dx = delta.at(0).get<double>() + shift[0], dy = delta.at(1).get<double>() + shift[1];
       double x = std::min(std::max(tx + dx, bed[0] + 2.0), bed[2] - kTowerWidthMargin - 2.0);
       double y = std::min(std::max(ty + dy, bed[1] + 2.0), bed[3] - kTowerWidthMargin - 2.0);
       if (x != tx + dx || y != ty + dy) clamped = true;
@@ -530,6 +538,10 @@ Result<Json> convert(ConversionContext& ctx, const std::string& out_path,
   }
   report["project_info"] = collect_project_info(*ctx.source_doc);
   cmod::remap_model_settings(out_doc, plan, ctx.machine_id, ctx.template_cfg, ctx.warnings);
+  layer_gcode::carry(*ctx.source_doc, out_doc, ctx.warnings);
+  validation::warn_paint_out_of_range(out_doc, plan.out_count, ctx.warnings);
+  if (Result<void> finite = validation::reject_nonfinite_geometry(out_doc); !finite)
+    return fail(finite.error());
   if (!out_doc.has(MODEL)) {
     ctx.warnings.push_back("source is missing 3D/3dmodel.model; geometry carry-over incomplete");
   } else {
@@ -551,9 +563,10 @@ Result<Json> convert(ConversionContext& ctx, const std::string& out_path,
       if (const std::string* t = out_doc.get_text(MODEL_SETTINGS)) ms_text = *t;
       Result<std::optional<geo::Memberships>> mem = geo::plate_memberships(ms_text);
       if (!mem) return fail(mem.error());
+      std::vector<std::array<double, 2>> grid_shifts;
       Result<std::pair<std::string, Json>> geo_r =
           geo::relocate_plates(*out_doc.get_text(MODEL), src_bed, *bed, loader,
-                               std::move(mem.value()));
+                               std::move(mem.value()), &grid_shifts);
       if (!geo_r) return fail(geo_r.error());
       auto [xml, info] = std::move(geo_r.value());
       out_doc.set_text(MODEL, std::move(xml));
@@ -582,7 +595,8 @@ Result<Json> convert(ConversionContext& ctx, const std::string& out_path,
             (b != 0 ? " (" + std::to_string(b) + " crossing plate boundaries)" : "") +
             "; consolidated outside the target's last plate (10mm gap), not sliced");
       }
-      Result<void> wt = relocate_wipe_tower(out_cfg, ctx.source_cfg, info, *bed, ctx.warnings);
+      Result<void> wt =
+          relocate_wipe_tower(out_cfg, ctx.source_cfg, info, grid_shifts, *bed, ctx.warnings);
       if (!wt) return fail(wt.error());
     }
   }

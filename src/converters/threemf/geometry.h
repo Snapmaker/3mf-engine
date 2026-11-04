@@ -43,11 +43,14 @@ using Loader = std::function<std::optional<std::string>(const std::string&)>;
 // Main per-plate translation-clamping flow. Returns (rewritten model_xml,
 // report info dict) on success; returns the XML unchanged on illegal XML / no
 // item and explains in info.note (not an error); bad vertices in the root
-// file -> err (Parse)
+// file -> err (Parse). plate_grid_shifts (optional), parallel to info.plates:
+// add to a plate's world delta to get its plate-local delta.
 Result<std::pair<std::string, Json>> relocate_plates(const std::string& model_xml,
                                              const std::optional<Bed>& src_bed, const Bed& dst_bed,
                                              const Loader& loader = nullptr,
                                              const std::optional<Memberships>& memberships =
-                                                 std::nullopt);
+                                                 std::nullopt,
+                                             std::vector<std::array<double, 2>>* plate_grid_shifts =
+                                                 nullptr);
 
 }  // namespace u1c::geo

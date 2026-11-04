@@ -301,47 +301,6 @@ void remap_model_settings(ThreemfDoc& out_doc, const fil::FilamentPlan& plan,
     });
   });
 
-  // Face-level painting slot indices are encoded in the color id suffix; not
-  // remapped (demo limitation) — warn when out of range
-  std::string raw = et::tostring(root);
-  {
-    size_t pos = 0;
-    for (;;) {
-      size_t pc = raw.find("paint_color=\"", pos);
-      if (pc == std::string::npos) break;
-      size_t vs = pc + 13, qe = raw.find('"', vs);
-      if (qe == std::string::npos) break;  // tostring output always has the closing quote
-      long long max_id = -1;
-      size_t i = vs;
-      while (i < qe) {
-        if (raw[i] == '#' && i + 1 < qe && raw[i + 1] >= '0' && raw[i + 1] <= '9') {
-          // Saturate to LLONG_MAX: the value is only used for out-of-range
-          // checks; a bare multiply-accumulate would wrap on very long digit strings
-          constexpr long long kMax = std::numeric_limits<long long>::max();
-          long long v = 0;
-          size_t j = i + 1;
-          while (j < qe && raw[j] >= '0' && raw[j] <= '9') {
-            int d = raw[j] - '0';
-            if (v > (kMax - d) / 10) v = kMax;
-            else v = v * 10 + d;
-            ++j;
-          }
-          max_id = std::max(max_id, v);
-          i = j;
-        } else {
-          ++i;
-        }
-      }
-      if (max_id >= plan.out_count) {
-        warnings.push_back("detected face-level painting referencing an out-of-range slot index (>" +
-                           std::to_string(plan.out_count - 1) +
-                           "), paint colors may be misaligned — demo limitation, see research doc 14.6 rejection strategy");
-        break;
-      }
-      pos = qe + 1;
-    }
-  }
-
   // filament_maps rebuild: output slot -> toolhead (1-based), round-robin assignment
   et::iter(root, "plate", [&](et::Node& plate) {
     et::iter(plate, "metadata", [&](et::Node& meta) {

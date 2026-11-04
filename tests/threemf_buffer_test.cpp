@@ -430,6 +430,172 @@ int main() {
           "8.8 generic 3MF accepts the mode with a warning", g ? "" : g.error().message);
   }
 
+  // ---- 9. project migration: layer G-code, wipe towers, paint range, finite geometry ---
+  if (f) {
+    const std::string kOneItem = "<item objectid=\"1\" transform=\"1 0 0 0 1 0 0 0 1 100 100 0\"/>";
+    const std::string kCubeObject = "<object id=\"1\" type=\"model\">" + cube_mesh() + "</object>";
+    struct Fixture {
+      std::string model;
+      std::string settings;
+      u1c::Json cfg_patch = u1c::Json::object();
+      std::vector<std::pair<std::string, std::string>> extra;
+    };
+    auto convert_fixture = [&](const Fixture& fx) {
+      const std::vector<uint8_t> base = file_bytes(file_output);
+      auto doc = u1c::ThreemfDoc::load_raw(base.data(), base.size());
+      std::vector<std::string> stale;
+      for (const auto& entry : doc.value().entries)
+        if (entry.first.rfind("3D/", 0) == 0) stale.push_back(entry.first);
+      for (const auto& name : stale) doc.value().remove(name);
+      doc.value().set_text("3D/3dmodel.model", fx.model);
+      doc.value().set_text("Metadata/model_settings.config", fx.settings);
+      u1c::Json cfg = doc.value().get_json("Metadata/project_settings.config").value();
+      cfg.update(fx.cfg_patch);
+      doc.value().set_json("Metadata/project_settings.config", cfg);
+      for (const auto& [name, data] : fx.extra) doc.value().set_text(name, data);
+      u1c::conv::ThreemfRequest req;
+      req.source_bytes = doc.value().pack().value();
+      return u1c::conv::threemf_to_3mf_buffer(req);
+    };
+    auto load_output = [](const u1c::conv::ThreemfBuffer& out) {
+      return u1c::ThreemfDoc::load_raw(out.data.data(), out.data.size()).value();
+    };
+    auto has_warning = [](const u1c::Json& rep, const char* needle) {
+      for (const auto& w : rep["warnings"])
+        if (w.get<std::string>().find(needle) != std::string::npos) return true;
+      return false;
+    };
+    auto plate_block = [](int plate, int instance) {
+      return "<plate><metadata key=\"plater_id\" value=\"" + std::to_string(plate) +
+             "\"/><model_instance><metadata key=\"object_id\" value=\"1\"/><metadata key=\"instance_id\" value=\"" +
+             std::to_string(instance) + "\"/></model_instance></plate>";
+    };
+    const std::string kObjectSettings = "<object id=\"1\"><metadata key=\"extruder\" value=\"1\"/></object>";
+    const std::string kOnePlate = "<config>" + kObjectSettings + plate_block(1, 0) + "</config>";
+    const std::string kCubeModel = wrap_model(kCubeObject, kOneItem);
+
+    // Layer G-code travels verbatim; only source-printer G-code warns
+    const std::string kLayers =
+        "<custom_gcodes_per_layer><plate><plate_info id=\"1\"/>"
+        "<layer top_z=\"5\" type=\"2\" extruder=\"1\" color=\"#FF0000\" extra=\"\" gcode=\"tool_change\"/>"
+        "<mode value=\"MultiAsSingle\"/></plate></custom_gcodes_per_layer>";
+    {
+      auto plain = convert_fixture({kCubeModel, kOnePlate});
+      check(plain && !load_output(plain.value()).has("Metadata/custom_gcode_per_layer.xml"),
+            "9.1 no layer G-code in source -> no entry in output", plain ? "" : plain.error().message);
+      auto carried = convert_fixture({kCubeModel, kOnePlate, u1c::Json::object(),
+                                      {{"Metadata/custom_gcode_per_layer.xml", kLayers}}});
+      if (carried) {
+        u1c::ThreemfDoc doc = load_output(carried.value());
+        const std::string* text = doc.get_text("Metadata/custom_gcode_per_layer.xml");
+        check(text && *text == kLayers, "9.2 layer G-code carried verbatim");
+      } else {
+        check(false, "9.2 layer G-code carried verbatim", carried.error().message);
+      }
+      check(carried && !has_warning(carried.value().report, "per-layer"),
+            "9.3 tool changes do not warn");
+      std::string custom = kLayers;
+      custom.replace(custom.find("type=\"2\""), 8, "type=\"4\"");
+      auto warned = convert_fixture({kCubeModel, kOnePlate, u1c::Json::object(),
+                                     {{"Metadata/custom_gcode_per_layer.xml", custom}}});
+      check(warned && has_warning(warned.value().report, "per-layer custom G-code"),
+            "9.4 custom G-code entries warn");
+    }
+
+    // Identical plate-local towers stay identical on every plate of a 2x2 grid
+    {
+      auto towers = [&](bool with_plates) {
+        const double kPitchX = 350 * 1.2, kPitchY = 320 * 1.2;
+        std::string items;
+        std::string plates;
+        for (int i = 0; i < 4; ++i) {
+          char item[160];
+          std::snprintf(item, sizeof item, "<item objectid=\"1\" transform=\"1 0 0 0 1 0 0 0 1 %g %g 0\"/>",
+                        150 + (i % 2) * kPitchX, 140 - (i / 2) * kPitchY);
+          items += item;
+          plates += plate_block(i + 1, i);
+        }
+        Fixture fx{wrap_model(kCubeObject, items),
+                   "<config>" + kObjectSettings + (with_plates ? plates : std::string()) + "</config>"};
+        fx.cfg_patch = {{"printable_area", {"0x0", "350x0", "350x320", "0x320"}},
+                        {"wipe_tower_x", {"120", "120", "120", "120"}},
+                        {"wipe_tower_y", {"110", "110", "110", "110"}}};
+        return convert_fixture(fx);
+      };
+      for (bool with_plates : {true, false}) {
+        auto out = towers(with_plates);
+        const std::string label =
+            std::string("9.5 towers match across plates, ") + (with_plates ? "plate table" : "clustering");
+        check(out.has_value(), (label + ": converted").c_str(), out ? "" : out.error().message);
+        if (!out) continue;
+        u1c::Json cfg = load_output(out.value()).get_json("Metadata/project_settings.config").value();
+        const u1c::Json xs = cfg["wipe_tower_x"], ys = cfg["wipe_tower_y"];
+        bool same = xs.size() == 4 && ys.size() == 4;
+        for (size_t i = 1; same && i < 4; ++i) same = xs[i] == xs[0] && ys[i] == ys[0];
+        check(same, label.c_str(), xs.dump() + " " + ys.dump());
+        check(same && !has_warning(out.value().report, "wipe towers"),
+              (label + ": no clamping").c_str());
+      }
+    }
+
+    // Paint state decoding: the output has one filament slot
+    {
+      auto paint_warns = [&](const char* code) {
+        std::string mesh = cube_mesh();
+        const std::string first = "<triangle v1=\"0\" v2=\"2\" v3=\"1\"";
+        mesh.replace(mesh.find(first), first.size(), first + " paint_color=\"" + code + "\"");
+        auto out = convert_fixture({wrap_model("<object id=\"1\" type=\"model\">" + mesh + "</object>", kOneItem),
+                                    kOnePlate});
+        return out && has_warning(out.value().report, "face painting references");
+      };
+      const u1c::Json slots = load_output(u1c::conv::threemf_to_3mf_buffer(br).value())
+                                  .get_json("Metadata/project_settings.config")
+                                  .value()["filament_colour"];
+      check(slots.size() == 1, "9.6 fixture has one filament slot", slots.dump());
+      check(!paint_warns("4"), "9.7 state 1 in range");
+      check(paint_warns("8"), "9.8 state 2 out of range");
+      check(paint_warns("CFC"), "9.9 extended state 30 out of range");
+      check(paint_warns("841"), "9.10 out-of-range leaf inside a split node");
+      check(!paint_warns("44D"), "9.11 split node special-side bits are not a state");
+    }
+
+    // Non-finite geometry is rejected wherever it sits
+    {
+      auto rejected = [&](const u1c::Result<u1c::conv::ThreemfBuffer>& out) {
+        return err_is(out, u1c::ErrKind::Parse, "non-finite geometry");
+      };
+      std::string nan_vertex = kCubeModel;
+      nan_vertex.replace(nan_vertex.find("x=\"10\""), 6, "x=\"nan\"");
+      check(rejected(convert_fixture({nan_vertex, kOnePlate})), "9.12 NaN vertex rejected");
+
+      std::string nan_item = kCubeModel;
+      nan_item.replace(nan_item.find(" 100 100 0"), 10, " nan 100 0");
+      check(rejected(convert_fixture({nan_item, kOnePlate})), "9.13 NaN item transform rejected");
+
+      std::string huge = kCubeModel;
+      huge.replace(huge.find("x=\"10\""), 6, "x=\"1e999\"");
+      check(rejected(convert_fixture({huge, kOnePlate})), "9.14 overflowing exponent rejected");
+
+      std::string sub_model = wrap_model(kCubeObject, "");
+      sub_model.replace(sub_model.find("x=\"10\""), 6, "x=\"-inf\"");
+      const std::string root = wrap_model(
+          "<object id=\"2\" type=\"model\"><components><component path=\"/3D/Objects/a.model\" objectid=\"1\" "
+          "transform=\"1 0 0 0 1 0 0 0 1 0 0 0\"/></components></object>",
+          "<item objectid=\"2\" transform=\"1 0 0 0 1 0 0 0 1 100 100 0\"/>");
+      const std::string settings2 =
+          "<config><object id=\"2\"><metadata key=\"extruder\" value=\"1\"/></object><plate>"
+          "<metadata key=\"plater_id\" value=\"1\"/><model_instance><metadata key=\"object_id\" value=\"2\"/>"
+          "<metadata key=\"instance_id\" value=\"0\"/></model_instance></plate></config>";
+      check(rejected(convert_fixture({root, settings2, u1c::Json::object(), {{"3D/Objects/a.model", sub_model}}})),
+            "9.15 infinite vertex in a referenced model rejected");
+
+      std::string exponent = kCubeModel;
+      exponent.replace(exponent.find("x=\"10\""), 6, "x=\"1e1\"");
+      auto finite = convert_fixture({exponent, kOnePlate});
+      check(finite.has_value(), "9.16 finite exponent accepted", finite ? "" : finite.error().message);
+    }
+  }
+
   if (g_failed) {
     std::printf("\n%d FAILED\n", g_failed);
     return 2;

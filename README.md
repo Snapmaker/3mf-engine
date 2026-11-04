@@ -101,6 +101,11 @@ Both interfaces reject non-object options and `source`/`output`/`source_bytes`
 keys inside options. The memory interface also rejects empty source bytes. It writes no artifact to
 disk; the report has `output: "<memory>"` and no `source` key.
 
+Project migration carries `Metadata/custom_gcode_per_layer.xml` verbatim,
+warning on template and custom G-code entries. It warns when `paint_color`
+references a filament beyond the output slots, and rejects NaN or infinite
+vertices and transforms with a `Parse` error.
+
 The file entry follows the GLB interface and shares the memory entry's options:
 
 ```cpp
