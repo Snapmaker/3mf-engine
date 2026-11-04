@@ -111,6 +111,9 @@ well formed; heights outside the printer's limits warn. Height range modifiers
 keep only options the target supports. Malformed files are dropped with a
 warning.
 
+`filament_type` comes from the selected preset. Automatic mappings that change
+the base material, reinforcement or support role warn; user selections do not.
+
 An `Application` value Snapmaker Orca does not treat as a project (for example
 Creality Print) is replaced with the template's, and the report events record
 the change. `BambuStudio-` and `Snapmaker_Orca-` values are kept.

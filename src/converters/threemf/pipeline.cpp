@@ -16,6 +16,7 @@
 #include "components/config_modifier/filament.h"
 #include "converters/threemf/geometry.h"
 #include "converters/threemf/layer_gcode.h"
+#include "converters/threemf/material_check.h"
 #include "converters/threemf/mixed_filament.h"
 #include "converters/threemf/object_metadata.h"
 #include "converters/threemf/project_identity.h"
@@ -405,6 +406,15 @@ Result<Json> convert(ConversionContext& ctx, const std::string& out_path,
       if (!p) return fail(p.error());
       eff_preset_ids.push_back(p.value()->id);
     }
+    // Slots whose category the user chose are deliberate, so only automatic ones are checked.
+    std::vector<fil::SourceSlot> automatic_slots;
+    std::vector<std::string> automatic_presets;
+    for (size_t i = 0; i < plan.slots.size(); ++i) {
+      if (ctx.type_overrides && ctx.type_overrides->count(plan.slots[i].index)) continue;
+      automatic_slots.push_back(plan.slots[i]);
+      automatic_presets.push_back(eff_preset_ids[i]);
+    }
+    material::warn_substitutions(automatic_slots, automatic_presets, ctx.source_cfg, ctx.warnings);
   }
   if (Result<void> applied =
           fil::apply_filaments(out_cfg, plan, &eff_preset_ids, rules, ctx.template_cfg,

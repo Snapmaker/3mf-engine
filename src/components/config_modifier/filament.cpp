@@ -317,10 +317,12 @@ Result<void> apply_filaments(Json& out_cfg, const FilamentPlan& plan,
     }
   }
 
+  // The preset's own type wins: the category groups composites such as PETG-CF under PETG.
   Json filament_type = Json::array(), filament_colour = Json::array();
-  for (const auto& s : plan.slots) {
-    filament_type.push_back(s.category);
-    filament_colour.push_back(s.color);
+  for (size_t i = 0; i < plan.slots.size(); ++i) {
+    const presets::FilamentPreset* selected = i < ids.size() ? presets::find_fil_preset(ids[i]) : nullptr;
+    filament_type.push_back(selected && !selected->category.empty() ? selected->category : plan.slots[i].category);
+    filament_colour.push_back(plan.slots[i].color);
   }
   out_cfg["filament_type"] = filament_type;
   out_cfg["filament_colour"] = filament_colour;

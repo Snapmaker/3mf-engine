@@ -599,7 +599,8 @@ int main() {
   // ---- 10. legacy layout and colour mixing -----------------------------------------------
   if (f) {
     auto convert_project = [&](const std::string& model, const std::string& settings, const u1c::Json& patch,
-                               const std::vector<std::pair<std::string, std::string>>& extra = {}) {
+                               const std::vector<std::pair<std::string, std::string>>& extra = {},
+                               const u1c::Json& options = u1c::Json::object()) {
       const std::vector<uint8_t> base = file_bytes(file_output);
       auto doc = u1c::ThreemfDoc::load_raw(base.data(), base.size());
       std::vector<std::string> stale;
@@ -613,6 +614,7 @@ int main() {
       doc.value().set_json("Metadata/project_settings.config", cfg);
       for (const auto& [name, data] : extra) doc.value().set_text(name, data);
       u1c::conv::ThreemfRequest req;
+      req.options = options;
       req.source_bytes = doc.value().pack().value();
       return u1c::conv::threemf_to_3mf_buffer(req);
     };
@@ -791,6 +793,43 @@ int main() {
         check(contains(doc.get_text("Metadata/model_settings.config"), "key=\"extruder\" value=\"3\""),
               "10.34 virtual extruder number is not clamped");
       }
+    }
+
+    // ---- 13. filament material fidelity -----------------------------------------------
+    {
+      const u1c::Json kMaterials = {
+          {"filament_type", {"PETG-CF", "PPS", "PLA-Silk", "PLA+", "PC-CF", "PA", "PLA"}},
+          {"filament_colour", {"#111111", "#222222", "#333333", "#444444", "#555555", "#666666", "#777777"}},
+          {"filament_settings_id",
+           {"Bambu PETG-CF @BBL", "Generic PPS @BBL", "Bambu PLA Silk @BBL", "Generic PLA+", "Bambu PC-CF @BBL",
+            "Bambu Support For PA/PET @BBL", "Bambu Support For PLA @BBL"}}};
+      const std::string kModel = painted_model("4");
+      auto out = convert_project(kModel, kSettings, kMaterials);
+      check(out.has_value(), "13.1 mixed materials convert", out ? "" : out.error().message);
+      if (out) {
+        const u1c::Json cfg = output_cfg(out.value());
+        check(cfg["filament_type"][0] == "PETG-CF", "13.2 filament_type follows the preset", cfg["filament_type"].dump());
+        bool listed = false;
+        if (cfg.contains("different_settings_to_system"))
+          for (const auto& entry : cfg["different_settings_to_system"])
+            listed = listed || entry.get<std::string>().find("filament_type") != std::string::npos;
+        check(!listed, "13.3 filament_type is no longer a difference from the preset");
+        const u1c::Json& report = out.value().report;
+        check(!warned(report, "filament 1 "), "13.4 same composite does not warn");
+        check(warned(report, "filament 2 (PPS) has no matching preset"), "13.5 different base warns");
+        check(!warned(report, "filament 3 "), "13.6 finish variant does not warn");
+        check(!warned(report, "filament 4 "), "13.7 plus grade does not warn");
+        check(warned(report, "filament 5 (PC-CF) has no matching preset"), "13.8 lost reinforcement warns");
+        check(warned(report, "filament 6 (Bambu Support For PA/PET @BBL) has no matching support preset"),
+              "13.9 lost support role warns");
+        check(!warned(report, "filament 7 "), "13.10 kept support role does not warn");
+      }
+      auto chosen = convert_project(kModel, kSettings, kMaterials, {}, u1c::Json{{"filament_overrides", {{"1", "PLA"}}}});
+      check(chosen && !warned(chosen.value().report, "filament 2 ") && warned(chosen.value().report, "filament 5 "),
+            "13.11 user-selected category does not warn, other slots still do");
+      const std::vector<std::string> presets(7, "Generic PLA");
+      auto picked = convert_project(kModel, kSettings, kMaterials, {}, u1c::Json{{"filament_presets", presets}});
+      check(picked && !warned(picked.value().report, "has no matching"), "13.12 user-selected presets do not warn");
     }
 
     // ---- 12. Application identity -----------------------------------------------------

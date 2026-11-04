@@ -49,6 +49,7 @@ set(U1C_SRC_CONV_THREEMF
   ${CMAKE_CURRENT_LIST_DIR}/converters/threemf/generic.cpp
   ${CMAKE_CURRENT_LIST_DIR}/converters/threemf/geometry.cpp
   ${CMAKE_CURRENT_LIST_DIR}/converters/threemf/layer_gcode.cpp
+  ${CMAKE_CURRENT_LIST_DIR}/converters/threemf/material_check.cpp
   ${CMAKE_CURRENT_LIST_DIR}/converters/threemf/mixed_filament.cpp
   ${CMAKE_CURRENT_LIST_DIR}/converters/threemf/object_metadata.cpp
   ${CMAKE_CURRENT_LIST_DIR}/converters/threemf/pipeline.cpp
