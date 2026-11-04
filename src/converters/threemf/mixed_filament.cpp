@@ -138,7 +138,7 @@ std::vector<bool> flag_list(const Json& cfg, const char* key) {
 }
 
 template <typename T>
-T value_at(const std::vector<T>& values, size_t index, T fallback = T()) {
+T value_at(const std::vector<T>& values, size_t index, const T& fallback = T()) {
   return index < values.size() ? values[index] : fallback;
 }
 

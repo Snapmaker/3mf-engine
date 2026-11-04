@@ -1,0 +1,26 @@
+# Static analysis for this repo's own code; third_party is left out by HeaderFilterRegex.
+# Run: clang-tidy -p <build dir with compile_commands.json> <files>
+Checks: >
+  -*,
+  bugprone-*,
+  -bugprone-assignment-in-if-condition,
+  -bugprone-easily-swappable-parameters,
+  -bugprone-exception-escape,
+  -bugprone-narrowing-conversions,
+  clang-analyzer-*,
+  -clang-analyzer-security.insecureAPI.*,
+  performance-*,
+  -performance-enum-size,
+  -performance-inefficient-string-concatenation,
+  misc-redundant-expression,
+  misc-unused-using-decls,
+  modernize-use-nullptr,
+  modernize-use-override,
+  readability-container-size-empty,
+  readability-duplicate-include,
+  readability-misleading-indentation,
+  readability-redundant-control-flow,
+  readability-redundant-smartptr-get,
+  readability-redundant-string-cstr
+HeaderFilterRegex: '(include[/\]u1c|src)[/\]'
+FormatStyle: none

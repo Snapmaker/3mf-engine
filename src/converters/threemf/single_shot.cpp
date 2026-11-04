@@ -95,7 +95,7 @@ Result<Json> run_threemf(const ThreemfOptions& req, const std::string& source_pa
                                : ThreemfDoc::load_raw(source_path);
   if (!doc) return fail(doc.error());
   if (!doc.value().has(PROJECT_SETTINGS)) {
-    auto report = detail::convert_generic(req, std::move(doc.value()), out_path, out_buf);
+    auto report = detail::convert_generic(req, doc.value(), out_path, out_buf);
     if (report && !source_path.empty()) report.value()["source"] = source_path;
     return report;
   }

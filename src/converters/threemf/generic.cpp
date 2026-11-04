@@ -792,7 +792,7 @@ Result<Layout> build_layout(const SrcScene& scene, const std::vector<FlatItem>& 
 
 }  // namespace
 
-Result<Json> convert_generic(const ThreemfOptions& req, ThreemfDoc doc, const std::string& out_path,
+Result<Json> convert_generic(const ThreemfOptions& req, const ThreemfDoc& doc, const std::string& out_path,
                              std::vector<uint8_t>* out_buf) {
   std::vector<std::string> warnings;
   if (req.conversion_mode != CraftMode::System)

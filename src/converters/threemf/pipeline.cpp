@@ -610,7 +610,7 @@ Result<Json> convert(ConversionContext& ctx, const std::string& out_path,
       std::vector<std::array<double, 2>> grid_shifts;
       Result<std::pair<std::string, Json>> geo_r =
           geo::relocate_plates(*out_doc.get_text(MODEL), src_bed, *bed, loader,
-                               std::move(mem.value()), &grid_shifts);
+                               mem.value(), &grid_shifts);
       if (!geo_r) return fail(geo_r.error());
       auto [xml, info] = std::move(geo_r.value());
       out_doc.set_text(MODEL, std::move(xml));

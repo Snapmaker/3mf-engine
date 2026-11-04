@@ -16,7 +16,7 @@
 
 namespace u1c::conv::detail {
 
-Result<Json> convert_generic(const ThreemfOptions& req, ThreemfDoc doc, const std::string& out_path,
+Result<Json> convert_generic(const ThreemfOptions& req, const ThreemfDoc& doc, const std::string& out_path,
                              std::vector<uint8_t>* out_buf = nullptr);
 
 }

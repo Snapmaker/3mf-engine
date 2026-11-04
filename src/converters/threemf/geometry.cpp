@@ -261,7 +261,7 @@ std::vector<ItemInfo> item_bboxes(const pugi::xml_node& root, const Loader& load
     auto it = cache.find(key);
     if (it != cache.end()) return it->second;
     std::optional<std::string> text;
-    if (path && *path != "" && loader) text = loader(key);
+    if (path && !path->empty() && loader) text = loader(key);
     ObjMap objs;
     if (text && !text->empty()) {
       pugi::xml_document sub;
@@ -450,7 +450,7 @@ std::optional<double> parse_printable_height(const Json& cfg) {
   if (v.is_boolean()) return v.get<bool>() ? 1.0 : 0.0;
   if (v.is_string()) {
     // float(str) allows whitespace at both ends
-    std::string s = v.get_ref<const std::string&>();
+    const std::string& s = v.get_ref<const std::string&>();
     size_t b = 0, e = s.size();
     while (b < e && is_py_ws(s[b])) ++b;
     while (e > b && is_py_ws(s[e - 1])) --e;
@@ -651,6 +651,7 @@ Result<std::pair<std::string, Json>> relocate_plates(const std::string& model_xm
 
     // Source relative positions -> grid order: row-major (ascending y is row 0; within a row, ascending x)
     std::vector<std::array<double, 2>> anchors;
+    anchors.reserve(groups.size());
     for (const auto& g : groups) anchors.push_back({(g[0] + g[2]) / 2, (g[1] + g[3]) / 2});
     if (src_bed) {
       std::array<double, 2> pitch{((*src_bed)[2] - (*src_bed)[0]) * (1 + kPlateGapRatio),

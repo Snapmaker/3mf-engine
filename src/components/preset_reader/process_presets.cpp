@@ -134,7 +134,7 @@ void align_flow_variants(Json& cfg, const Json& resolved,
   for (auto it = cfg.begin(); it != cfg.end(); ++it) {
     const std::string& k = it.key();
     if (!is_process_flow_variant(k)) continue;
-    Json before = it.value();
+    const Json& before = it.value();
     auto rit = resolved.find(k);
     Json v = rit != resolved.end() ? *rit : before;  // undefined in the chain: the template value fills the positions itself
     if (v.is_array() && v.size() == 1) v = v[0];

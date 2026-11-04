@@ -1344,7 +1344,7 @@ Result<Json> assemble(const Scene& sc, const std::string& out,
     slots.push_back(fil::SourceSlot{static_cast<int>(k), "PLA", "PLA", "PLA", distinct_colors[k]});
   const int target_m = sc.max_colors > 0 ? sc.max_colors : template_m;
   fil::FilamentPlan plan = fil::align_count(slots, target_m, rules.cluster_max_delta_e);
-  std::vector<int> src_to_out(plan.slots.size() > 0 ? slots.size() : 0, 0);
+  std::vector<int> src_to_out(plan.slots.empty() ? 0 : slots.size(), 0);
   for (size_t o = 0; o < plan.groups.size(); ++o)
     for (int s : plan.groups[o]) src_to_out[static_cast<size_t>(s)] = static_cast<int>(o);
   // Palette index -> 1-based output slot; painted part default = its dominant

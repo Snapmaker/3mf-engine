@@ -213,6 +213,7 @@ Json write_diff_to_system(Json& out_cfg, const std::string& process_preset_id,
   std::vector<std::string> proc =
       process_diff_keys(out_cfg, base_cfg, process_preset_id, plan, user_override_keys);
   std::vector<std::vector<std::string>> fils;
+  fils.reserve(eff_preset_ids.size());
   for (size_t i = 0; i < eff_preset_ids.size(); ++i)
     fils.push_back(filament_diff_keys(out_cfg, eff_preset_ids[i], static_cast<int>(i)));
   std::vector<std::string> printer = printer_diff_keys(out_cfg, machine_id);
