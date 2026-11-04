@@ -247,6 +247,15 @@ Json collect_project_info(const ThreemfDoc& source_doc) {
 
 constexpr double kTowerWidthMargin = 10.0;  // Tower width unknown; conservative width reserved when clamping
 
+/** @return False only when enable_prime_tower is explicitly off. */
+bool prime_tower_enabled(const Json& cfg) {
+  const Json* value = jget(cfg, "enable_prime_tower");
+  if (!value) return true;
+  const Json& flag = value->is_array() && !value->empty() ? (*value)[0] : *value;
+  const std::string text = text::py_strip(fmt::py_str(flag));
+  return text != "0" && text != "false" && text != "False";
+}
+
 Result<void> relocate_wipe_tower(Json& out_cfg, const Json& source_cfg, const Json& geo_info,
                                  const std::vector<std::array<double, 2>>& grid_shifts,
                                  const geo::Bed& bed, std::vector<std::string>& warnings) {
@@ -294,7 +303,8 @@ Result<void> relocate_wipe_tower(Json& out_cfg, const Json& source_cfg, const Js
   if (bad) return std::move(*bad);
   out_cfg["wipe_tower_x"] = std::move(out_xs);
   out_cfg["wipe_tower_y"] = std::move(out_ys);
-  if (clamped)
+  // With the source tower off its coordinates are leftovers, so clamping them means nothing.
+  if (clamped && prime_tower_enabled(source_cfg) && prime_tower_enabled(out_cfg))
     warnings.push_back("wipe towers on some plates went out of bounds after translation and were clamped back into the bed (may sit close to models)");
   return {};
 }

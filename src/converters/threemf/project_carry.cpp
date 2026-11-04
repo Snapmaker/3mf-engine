@@ -275,6 +275,55 @@ constexpr std::string_view kLayerGcode = "Metadata/custom_gcode_per_layer.xml";
 constexpr const char* kTypeTemplate = "3";
 constexpr const char* kTypeCustom = "4";
 
+/** @return plater_id values from model_settings; empty when the project has no plate table. */
+std::set<std::string> project_plate_ids(const ThreemfDoc& source) {
+  std::set<std::string> ids;
+  const std::string* settings = find_entry(source, MODEL_SETTINGS);
+  pugi::xml_document doc;
+  if (!settings || !doc.load_buffer(settings->data(), settings->size())) return ids;
+  for (pugi::xml_node plate : doc.document_element().children("plate"))
+    for (pugi::xml_node metadata : plate.children("metadata"))
+      if (std::strcmp(metadata.attribute("key").value(), "plater_id") == 0)
+        ids.insert(std::string(trim(metadata.attribute("value").value())));
+  return ids;
+}
+
+/** @brief Cuts plate blocks by text span, so kept entries stay byte-identical. */
+std::string drop_stale_plates(const std::string& xml, const std::set<std::string>& plate_ids, int& stale_items) {
+  constexpr std::string_view kOpen = "<plate", kClose = "</plate>", kInfo = "<plate_info", kId = "id=\"";
+  if (plate_ids.empty()) return xml;
+  std::string kept;
+  size_t copied = 0;
+  size_t pos = 0;
+  while ((pos = xml.find(kOpen, pos)) != std::string::npos) {
+    const size_t after = pos + kOpen.size();
+    if (after < xml.size() && xml[after] == '_') {
+      pos = after;
+      continue;
+    }
+    const size_t close = xml.find(kClose, after);
+    if (close == std::string::npos) break;
+    const size_t end = close + kClose.size();
+    const std::string_view block = std::string_view(xml).substr(pos, end - pos);
+    pos = end;
+
+    const size_t info = block.find(kInfo);
+    const size_t id = info == std::string_view::npos ? info : block.find(kId, info);
+    const size_t quote = id == std::string_view::npos ? id : block.find('"', id + kId.size());
+    if (quote == std::string_view::npos) continue;
+    const std::string_view value = block.substr(id + kId.size(), quote - id - kId.size());
+    if (plate_ids.count(std::string(trim(value)))) continue;
+
+    for (size_t at = block.find("<layer"); at != std::string_view::npos; at = block.find("<layer", at + 1)) ++stale_items;
+    kept.append(xml, copied, end - block.size() - copied);
+    copied = end;
+    while (copied < xml.size() && (xml[copied] == '\n' || xml[copied] == '\r')) ++copied;
+    pos = copied;
+  }
+  kept.append(xml, copied, std::string::npos);
+  return kept;
+}
+
 /** @return Number of layer items with the given type; 0 on unparsable XML. */
 int count_items(const pugi::xml_document& doc, const char* type) {
   int count = 0;
@@ -391,12 +440,18 @@ std::string target_application(const ThreemfDoc& template_doc) {
 }  // namespace
 
 void carry_layer_gcode(const ThreemfDoc& source, ThreemfDoc& out, std::vector<std::string>& warnings) {
-  const std::string* text = find_entry(source, kLayerGcode);
-  if (!text) return;
-  out.set_text(std::string(kLayerGcode), *text);
+  const std::string* source_text = find_entry(source, kLayerGcode);
+  if (!source_text) return;
+  int stale_items = 0;
+  const std::string carried = drop_stale_plates(*source_text, project_plate_ids(source), stale_items);
+  if (stale_items > 0)
+    warnings.push_back(std::to_string(stale_items) +
+                       " per-layer entries on plates the project no longer has were dropped");
+  if (carried.find("<layer") == std::string::npos) return;
+  out.set_text(std::string(kLayerGcode), carried);
 
   pugi::xml_document doc;
-  if (!doc.load_buffer(text->data(), text->size())) return;
+  if (!doc.load_buffer(carried.data(), carried.size())) return;
   if (int items = count_items(doc, kTypeTemplate); items > 0)
     warnings.push_back(std::to_string(items) +
                        " per-layer template G-code entries now run the U1 template G-code; please review");

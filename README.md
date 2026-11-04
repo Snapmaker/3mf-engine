@@ -102,9 +102,10 @@ keys inside options. The memory interface also rejects empty source bytes. It wr
 disk; the report has `output: "<memory>"` and no `source` key.
 
 Project migration carries `Metadata/custom_gcode_per_layer.xml` verbatim,
-warning on template and custom G-code entries. It warns when `paint_color`
-references a filament beyond the output slots, and rejects NaN or infinite
-vertices and transforms with a `Parse` error.
+warning on template and custom G-code entries. Entries on plates the project no
+longer has are dropped with a warning, and files with no entries are not
+carried. It warns when `paint_color` references a filament beyond the output
+slots, and rejects NaN or infinite vertices and transforms with a `Parse` error.
 
 Variable layer height profiles, brim ears and cut information are carried when
 well formed; heights outside the printer's limits warn. Height range modifiers

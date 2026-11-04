@@ -796,6 +796,73 @@ int main() {
       }
     }
 
+    // ---- 15. noise and leftovers from real projects ------------------------------------
+    {
+      const std::string kLayerEntry = "Metadata/custom_gcode_per_layer.xml";
+      auto plate_block = [](int id, int top_z) {
+        return "<plate>\n<plate_info id=\"" + std::to_string(id) + "\"/>\n<layer top_z=\"" + std::to_string(top_z) +
+               "\" type=\"2\" extruder=\"1\" color=\"#FFFFFF\" extra=\"\" gcode=\"tool_change\"/>\n"
+               "<mode value=\"MultiAsSingle\"/>\n</plate>\n";
+      };
+      auto gcode_file = [](const std::string& body) {
+        return "<?xml version=\"1.0\" encoding=\"utf-8\"?>\n<custom_gcodes_per_layer>\n" + body +
+               "</custom_gcodes_per_layer>\n";
+      };
+      auto layer_text = [&](const u1c::conv::ThreemfBuffer& out) {
+        u1c::ThreemfDoc doc = output_doc(out);
+        const std::string* text = doc.get_text(kLayerEntry);
+        return text ? *text : std::string();
+      };
+      const std::string kModel = painted_model("4");
+
+      const std::string live = gcode_file(plate_block(1, 5));
+      auto kept = convert_project(kModel, kSettings, u1c::Json::object(), {{kLayerEntry, live}});
+      check(kept && layer_text(kept.value()) == live && !warned(kept.value().report, "no longer has"),
+            "15.1 entries on existing plates stay byte-identical");
+
+      auto mixed_plates = convert_project(kModel, kSettings, u1c::Json::object(),
+                                          {{kLayerEntry, gcode_file(plate_block(10, 2) + plate_block(1, 5) + plate_block(23, 3))}});
+      check(mixed_plates && layer_text(mixed_plates.value()) == live,
+            "15.2 stale plates are cut, the rest stays byte-identical",
+            mixed_plates ? layer_text(mixed_plates.value()) : mixed_plates.error().message);
+      check(mixed_plates && warned(mixed_plates.value().report, "2 per-layer entries on plates"),
+            "15.3 dropped entries are counted in a warning");
+
+      auto all_stale = convert_project(kModel, kSettings, u1c::Json::object(), {{kLayerEntry, gcode_file(plate_block(10, 2))}});
+      check(all_stale && !output_doc(all_stale.value()).has(kLayerEntry) &&
+                warned(all_stale.value().report, "1 per-layer entries on plates"),
+            "15.4 a file with only stale plates is not carried");
+
+      auto empty = convert_project(kModel, kSettings, u1c::Json::object(), {{kLayerEntry, gcode_file("")}});
+      check(empty && !output_doc(empty.value()).has(kLayerEntry) && !warned(empty.value().report, "per-layer"),
+            "15.5 an empty file is dropped silently");
+
+      const std::string kNoPlates =
+          "<config><object id=\"1\"><metadata key=\"extruder\" value=\"1\"/></object></config>";
+      const std::string other_plate = gcode_file(plate_block(10, 2));
+      auto no_table = convert_project(kModel, kNoPlates, u1c::Json::object(), {{kLayerEntry, other_plate}});
+      check(no_table && layer_text(no_table.value()) == other_plate,
+            "15.6 without a plate table nothing is treated as stale");
+
+      // Wipe tower: Y lands past the bed edge, so the clamp always fires
+      const u1c::Json kFarTower = {{"wipe_tower_x", {"100"}}, {"wipe_tower_y", {"900"}}};
+      auto tower = [&](const char* source_flag, const u1c::Json& options) {
+        u1c::Json patch = kFarTower;
+        patch["enable_prime_tower"] = source_flag;
+        return convert_project(kModel, kSettings, patch, {}, options);
+      };
+      auto clamped_warning = [&](const auto& out) { return out && warned(out.value().report, "wipe towers"); };
+      check(clamped_warning(tower("1", u1c::Json::object())), "15.7 tower on: clamping warns");
+      auto off = tower("0", u1c::Json::object());
+      check(off && !clamped_warning(off), "15.8 source tower off: no warning");
+      if (off) {
+        const u1c::Json cfg = output_cfg(off.value());
+        check(cfg["wipe_tower_y"][0] != "900", "15.9 coordinates are still clamped when the warning is skipped",
+              cfg["wipe_tower_y"].dump());
+      }
+      check(!clamped_warning(tower("1", u1c::Json{{"enable_prime_tower", "0"}})), "15.10 output tower off: no warning");
+    }
+
     // ---- 14. filament flow variants ---------------------------------------------------
     {
       // Slots listed by preset; each output option must rebuild the preset's own values
