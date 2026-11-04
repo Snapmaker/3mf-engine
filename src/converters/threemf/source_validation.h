@@ -1,10 +1,12 @@
-// Validates source model data the migration pipeline copies verbatim.
+// Checks on source data: paint range, finite geometry and material substitutions.
 #pragma once
 
 #include <string>
 #include <vector>
 
 #include "base/threemf.h"
+#include "components/config_modifier/filament.h"
+#include "u1c/json.hpp"
 #include "u1c/result.hpp"
 
 namespace u1c::validation {
@@ -14,5 +16,13 @@ void warn_paint_out_of_range(const ThreemfDoc& doc, int slot_count, std::vector<
 
 /** @return Parse error naming the first NaN/infinite vertex or transform in 3D/ models. */
 Result<void> reject_nonfinite_geometry(const ThreemfDoc& doc);
+
+/**
+ * @brief Warns per slot when the preset differs in base material, reinforcement or support role.
+ * Finish and brand variants such as PLA-Silk count as the same material.
+ * @param slots Automatically mapped slots, parallel to preset_ids.
+ */
+void warn_material_substitutions(const std::vector<fil::SourceSlot>& slots, const std::vector<std::string>& preset_ids,
+                                 const Json& source_cfg, std::vector<std::string>& warnings);
 
 }  // namespace u1c::validation

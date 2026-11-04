@@ -15,11 +15,8 @@
 #include "components/config_modifier/config_modifier.h"
 #include "components/config_modifier/filament.h"
 #include "converters/threemf/geometry.h"
-#include "converters/threemf/layer_gcode.h"
-#include "converters/threemf/material_check.h"
 #include "converters/threemf/mixed_filament.h"
-#include "converters/threemf/object_metadata.h"
-#include "converters/threemf/project_identity.h"
+#include "converters/threemf/project_carry.h"
 #include "converters/threemf/source_validation.h"
 #include "base/labels.h"
 #include "components/preset_reader/machine_presets.h"
@@ -414,7 +411,7 @@ Result<Json> convert(ConversionContext& ctx, const std::string& out_path,
       automatic_slots.push_back(plan.slots[i]);
       automatic_presets.push_back(eff_preset_ids[i]);
     }
-    material::warn_substitutions(automatic_slots, automatic_presets, ctx.source_cfg, ctx.warnings);
+    validation::warn_material_substitutions(automatic_slots, automatic_presets, ctx.source_cfg, ctx.warnings);
   }
   if (Result<void> applied =
           fil::apply_filaments(out_cfg, plan, &eff_preset_ids, rules, ctx.template_cfg,
@@ -567,9 +564,9 @@ Result<Json> convert(ConversionContext& ctx, const std::string& out_path,
   }
   report["project_info"] = collect_project_info(*ctx.source_doc);
   cmod::remap_model_settings(out_doc, plan, ctx.machine_id, ctx.template_cfg, ctx.warnings);
-  layer_gcode::carry(*ctx.source_doc, out_doc, ctx.warnings);
+  project_carry::carry_layer_gcode(*ctx.source_doc, out_doc, ctx.warnings);
   if (Result<void> carried =
-          object_metadata::carry(*ctx.source_doc, out_doc, {base_cfg, rules, ctx.mix_plan.numbers}, ctx.warnings);
+          project_carry::carry_object_files(*ctx.source_doc, out_doc, {base_cfg, rules, ctx.mix_plan.numbers}, ctx.warnings);
       !carried)
     return fail(carried.error());
   mixed::remap_documents(out_doc, ctx.mix_plan);
@@ -577,7 +574,7 @@ Result<Json> convert(ConversionContext& ctx, const std::string& out_path,
                                       ctx.warnings);
   if (Result<void> finite = validation::reject_nonfinite_geometry(out_doc); !finite)
     return fail(finite.error());
-  if (auto change = identity::normalize_application(out_doc, *ctx.template_doc))
+  if (auto change = project_carry::normalize_application(out_doc, *ctx.template_doc))
     events.push_back(Json{{"stage", "application"}, {"key", "Application"}, {"from", change->from}, {"to", change->to}});
   if (!out_doc.has(MODEL)) {
     ctx.warnings.push_back("source is missing 3D/3dmodel.model; geometry carry-over incomplete");
