@@ -115,6 +115,8 @@ u1c::conv::SceneNode fill_scene_node(const u1c::Json& j, const std::string& wher
 }
 #endif  // U1C_FEATURE_MESH
 
+}  // namespace
+
 #if U1C_FEATURE_CONVERT
 // ThreemfEngine vtable backing (include/u1c/threemf_engine.hpp): forwards to
 // the kernel free functions; options/report stay serialized strings so no

@@ -43,4 +43,8 @@ protected:
 
 // The one symbol a host resolves by name (LoadLibrary + GetProcAddress);
 // every further call goes through the vtable.
-extern "C" u1c::ThreemfEngine* u1c_make_threemf_engine();
+extern "C"
+#if defined(_WIN32) && defined(_3mf_engine_EXPORTS)
+__declspec(dllexport)
+#endif
+u1c::ThreemfEngine* u1c_make_threemf_engine();
