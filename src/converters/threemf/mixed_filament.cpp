@@ -15,9 +15,8 @@ namespace {
 constexpr size_t kMaxFilaments = 64;
 constexpr int kDistributionLayerCycle = 0;
 constexpr int kDistributionSimple = 2;
+constexpr int kUiModeRatio = 0;
 constexpr int kUiModeGradient = 3;
-constexpr std::array<float, 2> kDefaultGradient = {0.8f, 0.2f};
-constexpr float kMinGradientDifference = 0.05f;
 
 // Project options sharing their name with Snapmaker Orca.
 constexpr std::array<const char*, 17> kCarriedSettings = {
@@ -42,7 +41,6 @@ struct Row {
   std::string pattern;
   long long local_z = 0;
   std::array<float, 2> offsets = {0.f, 0.f};
-  std::optional<std::array<float, 2>> gradient;
   std::optional<int> ui_mode;
 };
 
@@ -176,72 +174,22 @@ std::string serialize_row(const Row& row, size_t stable_id) {
                      decimal(row.offsets[0]) + ",xb" + decimal(row.offsets[1]) + ",d0,o0,u" +
                      std::to_string(stable_id);
   if (row.ui_mode) text += ",cm" + std::to_string(*row.ui_mode);
-  if (row.gradient) text += ",r1/" + decimal((*row.gradient)[0]) + "/" + decimal((*row.gradient)[1]);
   if (!row.pattern.empty()) text += "," + row.pattern;
   return text;
 }
 
-/** @brief Makes a two-filament gradient, or a fixed mean blend when too narrow for Orca to keep. */
-void apply_gradient(Row& row, float start, float end, const std::string& name, std::vector<std::string>& warnings) {
-  const float clamped_start = round4(std::clamp(start, 0.01f, 0.99f));
-  const float clamped_end = round4(std::clamp(end, 0.01f, 0.99f));
-  if (std::fabs(clamped_start - clamped_end) < kMinGradientDifference) {
-    row.mix = std::clamp(static_cast<int>(std::lround((1.f - (start + end) / 2.f) * 100.f)), 0, 100);
-    warnings.push_back(name + ": gradient " + decimal(start) + " to " + decimal(end) +
-                       " is too narrow and became a fixed blend");
-    return;
-  }
-  row.distribution = kDistributionLayerCycle;
-  row.components.clear();
-  row.weights.clear();
+/** @brief Retains fixed shares and selects Ratio mode without a height-dependent pattern */
+void gradient_to_ratio(Row& row, const std::string& name, std::vector<std::string>& warnings) {
+  row.ui_mode = kUiModeRatio;
   row.pattern.clear();
-  row.gradient = std::array<float, 2>{clamped_start, clamped_end};
-  row.ui_mode = kUiModeGradient;
-}
-
-struct CurveEnds {
-  float start = 0.f;
-  float end = 0.f;
-  bool exact = false;
-};
-
-/** @return First and last anchor of an "x,y[,in,out]" curve split by ';' or '|'. */
-std::optional<CurveEnds> curve_ends(std::string_view curve) {
-  std::vector<std::array<float, 2>> anchors;
-  bool tangents = false;
-  for (std::string_view anchor : split(curve, ";|")) {
-    if (trim(anchor).empty()) continue;
-    std::vector<std::string_view> fields = split(anchor, ",");
-    if (fields.size() < 2) return std::nullopt;
-    auto x = parse_float(fields[0]);
-    auto y = parse_float(fields[1]);
-    if (!x || !y) return std::nullopt;
-    anchors.push_back({*x, *y});
-    for (size_t i = 2; i < fields.size(); ++i) {
-      std::string_view tangent = trim(fields[i]);
-      if (!tangent.empty() && tangent != "nan" && tangent != "NaN") tangents = true;
-    }
+  row.distribution = row.components.size() >= 3 ? kDistributionLayerCycle : kDistributionSimple;
+  if (row.components.size() < 3) {
+    row.components.clear();
+    row.weights.clear();
   }
-  if (anchors.size() < 2) return std::nullopt;
-  std::stable_sort(anchors.begin(), anchors.end(), [](const auto& l, const auto& r) { return l[0] < r[0]; });
-  const auto& first = anchors.front();
-  const auto& last = anchors.back();
-  const bool exact = anchors.size() == 2 && !tangents && std::fabs(first[0]) < 1e-4f && std::fabs(last[0] - 1.f) < 1e-4f;
-  return CurveEnds{first[1], last[1], exact};
-}
-
-std::array<float, 2> gradient_ends(std::string_view curve, std::array<float, 2> fallback, const std::string& name,
-                                   std::vector<std::string>& warnings) {
-  if (trim(curve).empty()) return fallback;
-  auto ends = curve_ends(curve);
-  if (!ends) {
-    warnings.push_back(name + ": unreadable gradient curve was replaced by a straight ramp");
-    return fallback;
-  }
-  if (!ends->exact)
-    warnings.push_back(name + ": gradient curve became a straight ramp " + decimal(ends->start) + " to " +
-                       decimal(ends->end));
-  return {ends->start, ends->end};
+  warnings.push_back(name +
+                     ": gradient converted to fixed-ratio mixing using source shares; gradient range, curve and "
+                     "per-part settings ignored");
 }
 
 /** @return Positive normalized shares when every component has one, else equal shares. */
@@ -258,15 +206,6 @@ std::vector<double> sublayer_shares(std::string_view text, size_t count) {
   return shares;
 }
 
-std::optional<std::array<float, 2>> gradient_range(std::string_view text) {
-  std::vector<std::string_view> fields = split(text, ",");
-  if (fields.size() != 2) return std::nullopt;
-  auto start = parse_float(fields[0]);
-  auto end = parse_float(fields[1]);
-  if (!start || !end || *start <= 0.f || *start >= 1.f || *end <= 0.f || *end >= 1.f) return std::nullopt;
-  return std::array<float, 2>{*start, *end};
-}
-
 void plan_from_slots(const Json& cfg, const std::vector<bool>& mixed, Plan& plan) {
   const size_t slots = static_cast<size_t>(plan.source_slots);
   auto is_mixed = [&](size_t slot) { return slot < mixed.size() && mixed[slot]; };
@@ -281,9 +220,6 @@ void plan_from_slots(const Json& cfg, const std::vector<bool>& mixed, Plan& plan
   const std::vector<std::string> components = string_list(cfg, "filament_mixed_components");
   const std::vector<std::string> ratios = string_list(cfg, "filament_mixed_sublayer_ratios");
   const std::vector<bool> gradients = flag_list(cfg, "filament_mixed_gradient");
-  const std::vector<std::string> ranges = string_list(cfg, "filament_mixed_gradient_range");
-  const std::vector<std::string> curves = string_list(cfg, "filament_mixed_gradient_curve");
-  const std::vector<bool> per_part = flag_list(cfg, "filament_mixed_gradient_per_part");
 
   for (int removed : plan.removed_slots) {
     const size_t slot = static_cast<size_t>(removed);
@@ -317,17 +253,7 @@ void plan_from_slots(const Json& cfg, const std::vector<bool>& mixed, Plan& plan
       for (double share : shares) row.weights.push_back(static_cast<int>(std::lround(share * 100.0)));
     }
     if (value_at<bool>(gradients, slot, false)) {
-      if (ids.size() >= 3) {
-        plan.warnings.push_back(name + ": Z gradient over " + std::to_string(ids.size()) +
-                                " components became a fixed blend");
-      } else {
-        auto linear = gradient_range(value_at(ranges, slot));
-        if (!linear) plan.warnings.push_back(name + ": no gradient range; Snapmaker Orca's default was used");
-        auto [start, end] = gradient_ends(value_at(curves, slot), linear.value_or(kDefaultGradient), name, plan.warnings);
-        if (value_at<bool>(per_part, slot, false))
-          plan.warnings.push_back(name + ": per-part gradient now runs over the whole object");
-        apply_gradient(row, start, end, name, plan.warnings);
-      }
+      gradient_to_ratio(row, name, plan.warnings);
     }
     plan.rows.push_back(serialize_row(row, plan.rows.size() + 1));
     plan.numbers[slot + 1] = physical + static_cast<int>(plan.rows.size());
@@ -529,24 +455,8 @@ Row build_row(const RawRow& raw, int physical, const std::string& name, std::vec
     if (auto pattern = normalize_pattern(raw.pattern, physical)) row.pattern = *pattern;
     else warnings.push_back(name + ": layer pattern was dropped");
   }
-  if (raw.range) {
-    apply_gradient(row, (*raw.range)[0], (*raw.range)[1], name, warnings);
-    if (raw.ui_mode) row.ui_mode = raw.ui_mode;
-  } else if (raw.creality_gradient) {
-    if (row.components.size() >= 3) {
-      warnings.push_back(name + ": gradient over " + std::to_string(row.components.size()) +
-                         " components became a fixed blend");
-    } else {
-      // Creality stores no range for a linear ramp; the direction picks Snapmaker's default ends.
-      const std::array<float, 2> linear =
-          raw.reversed ? std::array<float, 2>{kDefaultGradient[1], kDefaultGradient[0]} : kDefaultGradient;
-      if (trim(raw.curve).empty())
-        warnings.push_back(name + ": linear gradient uses Snapmaker Orca's range " + decimal(linear[0]) + " to " +
-                           decimal(linear[1]));
-      auto [start, end] = gradient_ends(raw.curve, linear, name, warnings);
-      if (raw.per_part) warnings.push_back(name + ": per-part gradient now runs over the whole object");
-      apply_gradient(row, start, end, name, warnings);
-    }
+  if (raw.range || raw.creality_gradient || raw.ui_mode == kUiModeGradient) {
+    gradient_to_ratio(row, name, warnings);
   }
   return row;
 }

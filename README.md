@@ -176,6 +176,15 @@ Explicitly selected presets must also be compatible; they are not silently repla
 Each report's `filament_slots` includes `source_type`, normalized `source_name`,
 `selection` and `mapping_tier` (1–4 automatic, 0 manual). Fallbacks add warnings.
 
+## Mixed Filament Gradients
+
+Migration converts recognized Bambu, Creality and Snapmaker gradients to fixed
+Ratio mode. Bambu slots retain `filament_mixed_sublayer_ratios` (equal shares when
+missing); definition rows retain their mix percentage or component weights.
+Height ranges, curves and per-part gradient behavior are ignored with a warning.
+Virtual filament numbering and model references remain intact. Unrecognized
+mixed filament handling is unchanged.
+
 ## Standalone Build and Self-Testing
 
 ```powershell

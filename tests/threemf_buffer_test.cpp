@@ -797,6 +797,41 @@ int main() {
                   contains(layers, "top_z=\"6\" type=\"2\" extruder=\"2\""),
               "10.13 layer G-code extruders follow", layers ? *layers : "");
       }
+      u1c::Json gradient = kFourSlots;
+      gradient["filament_mixed_gradient"] = {"0", "1", "0", "0"};
+      gradient["filament_mixed_gradient_range"] = {"", "0.9,0.1", "", ""};
+      gradient["filament_mixed_gradient_curve"] = {"", "0,0.9;0.5,0.1;1,0.8", "", ""};
+      gradient["filament_mixed_gradient_per_part"] = {"0", "1", "0", "0"};
+      auto verify_ratio = [&](const u1c::Json& source, const std::string& expected, const char* label) {
+        auto converted = convert_project(painted_model("841"), kSettings, source,
+                                         {{"Metadata/custom_gcode_per_layer.xml", kLayers}});
+        check(converted.has_value(), label, converted ? "" : converted.error().message);
+        if (!converted) {
+          return;
+        }
+        const auto cfg = output_cfg(converted.value());
+        check(cfg["mixed_filament_definitions"] == expected, label, cfg["mixed_filament_definitions"].dump());
+        check(warned(converted.value().report, "gradient converted to fixed-ratio"), "gradient ratio conversion warns");
+        const auto doc = output_doc(converted.value());
+        check(contains(doc.get_text("3D/3dmodel.model"), "paint_color=\"1C41\"") &&
+                  contains(doc.get_text("Metadata/model_settings.config"), "key=\"extruder\" value=\"4\"") &&
+                  contains(doc.get_text("Metadata/custom_gcode_per_layer.xml"), "extruder=\"4\""),
+              "gradient ratio conversion preserves virtual references");
+      };
+      verify_ratio(gradient, "1,2,1,1,30,0,g,w,m2,z0,xa0,xb0,d0,o0,u1,cm0",
+                   "Bambu gradient uses source 70/30 shares, ignoring curve and per-part mode");
+      gradient["filament_mixed_gradient_range"][1] = "0.51,0.49";
+      gradient["filament_mixed_gradient_curve"][1] = "unreadable";
+      verify_ratio(gradient, "1,2,1,1,30,0,g,w,m2,z0,xa0,xb0,d0,o0,u1,cm0",
+                   "Bambu narrow or unreadable gradient cannot change fixed shares");
+      gradient.erase("filament_mixed_sublayer_ratios");
+      verify_ratio(gradient, "1,2,1,1,50,0,g,w,m2,z0,xa0,xb0,d0,o0,u1,cm0",
+                   "Bambu gradient without shares uses equal proportions");
+      gradient["filament_mixed_components"][1] = "1,3,4";
+      gradient["filament_mixed_sublayer_ratios"] = {"", "0.2,0.3,0.5", "", ""};
+      verify_ratio(gradient, "1,2,1,1,30,0,g123,w20/30/50,m0,z0,xa0,xb0,d0,o0,u1,cm0",
+                   "Bambu three-component gradient preserves all fixed weights");
+
       auto moved = convert_project(painted_model("0C"), kSettings, kFourSlots);
       check(moved && contains(output_doc(moved.value()).get_text("3D/3dmodel.model"), "paint_color=\"8\""),
             "10.14 physical paint after a removed slot moves down");
@@ -865,6 +900,15 @@ int main() {
               "10.30 paint on the incomplete row uses its remaining component", *doc.get_text("3D/3dmodel.model"));
       }
 
+      u1c::Json creality_gradient = slots2;
+      creality_gradient["mixed_filament_definitions"] = "1,2,1,1,35,0,g,w,m0,d0,o0,u1,c0<0.9~1<0.1,p1,e1,i1";
+      auto fixed = convert_project(painted_model("0C"), kSettings, creality_gradient);
+      check(fixed &&
+                output_cfg(fixed.value())["mixed_filament_definitions"] ==
+                    "1,2,1,1,35,0,g,w,m2,z0,xa0,xb0,d0,o0,u1,cm0" &&
+                warned(fixed.value().report, "gradient converted to fixed-ratio"),
+            "Creality gradient preserves mix instead of averaging curve endpoints");
+
       u1c::Json snapmaker = slots2;
       const std::string row = "1,2,1,1,30,0,g,w,m0,z2,xa0.5,xb-0.25,d0,o0,u1,cm3,r1/0.9/0.1";
       snapmaker["mixed_filament_definitions"] = row;
@@ -873,7 +917,8 @@ int main() {
       check(same.has_value(), "10.31 Snapmaker rows convert", same ? "" : same.error().message);
       if (same) {
         const u1c::Json cfg = output_cfg(same.value());
-        check(cfg["mixed_filament_definitions"] == row, "10.32 canonical rows round-trip",
+        check(cfg["mixed_filament_definitions"] == "1,2,1,1,30,0,g,w,m2,z2,xa0.5,xb-0.25,d0,o0,u1,cm0",
+              "10.32 Snapmaker gradient becomes fixed ratio with original mix",
               cfg["mixed_filament_definitions"].dump());
         check(cfg["mixed_filament_height_upper_bound"] == "0.12", "10.33 tuning options are carried");
         u1c::ThreemfDoc doc = output_doc(same.value());
