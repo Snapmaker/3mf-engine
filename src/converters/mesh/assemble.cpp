@@ -213,13 +213,6 @@ namespace {  // (continued)
 
 // ---- settings resolution (reuses the kernel preset tables; touching assets -> requires u1c::init) ----------------
 
-// Chain-default layer-height baseline (assembly artifact contract: always
-// writes 0.08 after the process chain, an e2e/golden assertion face -- the
-// user's layer height is an ordinary process key that directly overwrites
-// the baseline in the later override section; layer height no longer has a
-// Settings slot)
-constexpr const char* kChainLayerHeight = "0.08";
-
 struct ResolvedSettings {
   mpres::MachinePreset machine;
   const ppres::ProcessPreset* process = nullptr;
@@ -1301,7 +1294,6 @@ Result<Json> assemble(const Scene& sc, const std::string& out,
   Json out_cfg = template_cfg;
   mpres::apply_machine_overlay(out_cfg, res.machine);
   ppres::apply_process_overlay(out_cfg, *res.process);
-  out_cfg["layer_height"] = kChainLayerHeight;  // chain-default baseline, overwritten in place to keep the key position
   Json base_cfg = out_cfg;  // baseline snapshot = before overrides (write_diff's override branch compares out vs base; see process_diff_keys)
   // Flat process-key overrides (role-less keys in settings, layer_height
   // included): written key by key -- not via overlay_chain (that skips keys
@@ -1562,7 +1554,7 @@ Result<Json> assemble(const Scene& sc, const std::string& out,
     sj["machine_id"] = res.machine.id;
     sj["filament_preset"] = res.filament_id;
     sj["process_preset"] = res.process->id;
-    sj["layer_height"] = kChainLayerHeight;  // baseline echo
+    sj["layer_height"] = base_cfg.at("layer_height");  // selected process preset baseline
     // Flat process-key echo (verbatim after validation; a user-supplied
     // layer_height overwrites the baseline value here)
     for (const auto& kv : sc.settings.overrides) sj[kv.first] = kv.second;

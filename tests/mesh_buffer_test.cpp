@@ -355,7 +355,7 @@ int main() {
       u1c::conv::MeshRequest req = build_req("");
       req.options = u1c::Json{
           {"nozzle", "0.4"},                                // slot key (machine reselection)
-          {"layer_height", "0.2"},                          // coFloat (overrides chain baseline 0.08)
+          {"layer_height", "0.16"},                         // coFloat (overrides the process preset)
           {"initial_layer_print_height", "1.8"},            // coFloat
           {"wall_loops", "3"},                              // coInt
           {"sparse_infill_density", "15%"},                 // coPercent original form including %
@@ -370,7 +370,7 @@ int main() {
     check(hb.has_value(), "7 multi-type process keys convert successfully", hb.has_value() ? "" : hb.error().message);
     if (hb) {
       const u1c::Json& st = hb.value().report["settings"];
-      check(st["layer_height"] == "0.2" && st["initial_layer_print_height"] == "1.8" &&
+      check(st["layer_height"] == "0.16" && st["initial_layer_print_height"] == "1.8" &&
                 st["wall_loops"] == "3" && st["sparse_infill_density"] == "15%" &&
                 st["enable_arc_fitting"] == "1" && st["ironing_type"] == "top" &&
                 st["notes"] == "" && st["default_acceleration"].size() == 2 &&
@@ -383,7 +383,7 @@ int main() {
         bool land = false;
         if (ps) {
           const u1c::Json& cfg = ps.value();
-          land = cfg["layer_height"] == "0.2" && cfg["initial_layer_print_height"] == "1.8" &&
+          land = cfg["layer_height"] == "0.16" && cfg["initial_layer_print_height"] == "1.8" &&
                  cfg["wall_loops"] == "3" && cfg["sparse_infill_density"] == "15%" &&
                  cfg["enable_arc_fitting"] == "1" && cfg["ironing_type"] == "top" &&
                  cfg["notes"] == "" && cfg["default_acceleration"].size() == 2 &&
@@ -405,7 +405,7 @@ int main() {
       bool saw_lh = false;
       for (const auto& e : hb.value().report["events"])
         if (e.contains("stage") && e["stage"] == "overrides" && e["key"] == "layer_height" &&
-            e["to"] == "0.2")
+            e["to"] == "0.16")
           saw_lh = true;
       check(saw_lh, "7 events contain overrides stage (key/to)", hb.value().report["events"].dump());
       u1c::Result<u1c::conv::ThreemfBuffer> hb2 = u1c::conv::mesh_to_3mf_buffer(craft_req());

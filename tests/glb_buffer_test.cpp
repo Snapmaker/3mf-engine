@@ -1097,6 +1097,28 @@ int main() {
     //     unknown part)
     {
       std::vector<uint8_t> glb = build_two();
+      // Layer height follows the selected process unless explicitly overridden.
+      for (const char* height : {"0.16", "0.24"}) {
+        u1c::Json options = {{"process_preset", std::string(height) +
+                                 "mm Standard @Snapmaker U1 (0.4 nozzle)"}};
+        for (bool override_height : {false, true}) {
+          if (override_height) options["layer_height"] = "0.12";
+          const std::string expected = override_height ? "0.12" : height;
+          auto result = run_glb(glb, options);
+          check(result.has_value(), "8.3 selected process layer height converts",
+                result ? "" : result.error().message);
+          if (!result) continue;
+          check(result.value().report["settings"]["layer_height"] == expected,
+                "8.3 layer height report follows preset or explicit override");
+          auto doc = load_buffer(tmp + "/preset_height.3mf", result.value().data);
+          bool matches = false;
+          if (doc) {
+            auto cfg = doc.value().get_json("Metadata/project_settings.config");
+            matches = cfg && cfg.value()["layer_height"] == expected;
+          }
+          check(matches, "8.3 artifact layer height follows preset or explicit override");
+        }
+      }
       u1c::Json craft = u1c::Json{{"nozzle", "0.6"},
                                    {"layer_height", "0.12"},
                                    {"wall_loops", "3"},
