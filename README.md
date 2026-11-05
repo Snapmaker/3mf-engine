@@ -161,6 +161,21 @@ presets** (never committed here; authoritative copies live at
 local runs — `tools/sync_internal_assets.py` in the host repo); the `presets/`
 snapshot is likewise maintained by each host repo.
 
+## Automatic Filament Mapping
+
+Project migration selects a preset compatible with the target machine and nozzle
+in this order: Snapmaker with the same material name, the registered Snapmaker
+base family for the category, the registered Generic base family, then Generic
+PLA. Unknown subtypes retain their names for exact matching; unknown categories
+skip the two category stages. An unavailable compatible Generic PLA is an error.
+
+`filament_dynamic.category_presets` and `generic_category_presets` in the migration
+rules register base families explicitly. Special grades are never arbitrary
+category fallbacks. The previous `subtype_presets` replacements are no longer used.
+Explicitly selected presets must also be compatible; they are not silently replaced.
+Each report's `filament_slots` includes `source_type`, normalized `source_name`,
+`selection` and `mapping_tier` (1–4 automatic, 0 manual). Fallbacks add warnings.
+
 ## Standalone Build and Self-Testing
 
 ```powershell

@@ -4,6 +4,7 @@
 // the "whoever uses it takes it along" rule as api-side copies (py_int is the
 // digits-only variant, semantically different from the pipeline version and
 // not mergeable).
+#include <algorithm>
 #include <limits>
 #include <map>
 #include <optional>
@@ -137,7 +138,13 @@ Result<void> apply_preset_selection(ConversionContext& ctx, const Json& preset_i
     std::vector<std::string> ids;
     for (const auto& e : preset_ids) {
       std::string p = fmt::py_str(e);
-      if (!presets::find_fil_preset(p)) unknown.push_back(p);
+      const auto* selected = presets::find_fil_preset(p);
+      if (!selected) {
+        unknown.push_back(p);
+      } else if (std::find(selected->compatible_printers.begin(), selected->compatible_printers.end(),
+                           ctx.machine_id) == selected->compatible_printers.end()) {
+        return fail(ErrKind::InvalidArgument, "filament preset " + p + " incompatible with " + ctx.machine_id);
+      }
       ids.push_back(std::move(p));
     }
     if (!unknown.empty())

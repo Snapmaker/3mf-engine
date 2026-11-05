@@ -12,6 +12,7 @@
 //      valid 3mf/zip", no path in message); package without a 3D model → Parse.
 // Both generic assembly and migration of its generated project are covered.
 // Usage: u1c_threemf_tests; the asset root defaults to exe/../.. (= repo root).
+#include <algorithm>
 #include <cstdio>
 #include <cstring>
 #include <filesystem>
@@ -23,6 +24,8 @@
 #include <windows.h>
 
 #include "base/threemf.h"
+#include "components/config_modifier/filament.h"
+#include "converters/threemf/apply_overrides.h"
 #include "components/preset_reader/presets.h"
 #include "u1c/converters.hpp"  // u1c::conv::threemf_to_3mf(_buffer)
 #include "u1c/error.hpp"
@@ -158,10 +161,93 @@ void make_3mf(const std::string& path, const std::string& model_xml, bool with_m
   }
 }
 
+/** @brief Exercises all mapping tiers with synthetic compatible and incompatible candidates */
+void test_filament_mapping() {
+  auto loaded = u1c::load_rules();
+  check(loaded.has_value(), "mapping rules load");
+  if (!loaded) {
+    return;
+  }
+  const auto& rules = loaded.value();
+  auto analyze = [&](const std::string& type, const std::string& name) {
+    return u1c::fil::analyze_source(u1c::Json{{"filament_type", {type}}, {"filament_settings_id", {name}}}, rules)
+        .front();
+  };
+  auto slot = analyze("ABS", "Bambu ABS-XXX @BBL");
+  check(slot.match_name == "abs-xxx" && slot.category == "ABS", "mapping preserves unlisted subtype");
+  auto custom = analyze("ABS", "Bambu Custom-Grade @BBL");
+  check(custom.match_name == "custom-grade" && custom.category == "ABS",
+        "mapping preserves custom grade names while retaining the source category");
+  const auto third_party = analyze("ABS", "OtherBrand ABS  XXX @Printer");
+  check(third_party.match_name == "abs-xxx", "mapping strips other source brands and normalizes spacing");
+  const auto support = analyze("PLA", "Bambu Support For PLA @BBL");
+  check(support.match_name == "support-for-pla" && support.category == "Support",
+        "mapping preserves support names containing the base material");
+  const std::string machine = "Snapmaker U1 (0.6 nozzle)";
+  auto candidate = [&](const std::string& id, bool compatible = true) {
+    u1c::presets::FilamentPreset p;
+    p.id = id;
+    p.compatible_printers = {compatible ? machine : "Snapmaker U1 (0.4 nozzle)"};
+    return p;
+  };
+  std::vector<u1c::presets::FilamentPreset> candidates = {candidate("Snapmaker ABS-XXX @U1 0.4 nozzle", false),
+                                                          candidate("Snapmaker ABS_XXX @U1 0.6 nozzle"),
+                                                          candidate("Snapmaker ABS @U1 0.6 nozzle"),
+                                                          candidate("Generic ABS @U1 0.6 nozzle"),
+                                                          candidate("Generic PLA @U1 0.6 nozzle"),
+                                                          candidate("Snapmaker ABS-GF @U1 0.6 nozzle"),
+                                                          candidate("Generic ABS-GF @U1 0.6 nozzle"),
+                                                          candidate("Other ABS @U1 0.6 nozzle")};
+  auto verify = [&](const char* label, const std::string& expected, const std::string& tier) {
+    std::vector<std::string> warnings;
+    auto result = u1c::fil::select_preset(slot, rules, machine, candidates, &warnings);
+    check(result && result.value()->id == expected, label, result ? result.value()->id : result.error().message);
+    check(tier.empty() ? warnings.empty() : warnings.size() == 1 && warnings[0].find(tier) != std::string::npos,
+          "mapping fallback warning identifies tier");
+  };
+  verify("mapping tier 1 uses compatible exact subtype", "Snapmaker ABS_XXX @U1 0.6 nozzle", "");
+  candidates.erase(candidates.begin() + 1);
+  verify("mapping tier 2 uses Snapmaker base", "Snapmaker ABS @U1 0.6 nozzle", "tier 2");
+  candidates.erase(candidates.begin() + 1);
+  verify("mapping tier 3 uses Generic base", "Generic ABS @U1 0.6 nozzle", "tier 3");
+  candidates.erase(candidates.begin() + 1);
+  verify("mapping tier 4 ignores special grades and other brands", "Generic PLA @U1 0.6 nozzle", "tier 4");
+  candidates[1].compatible_printers.clear();
+  auto missing = u1c::fil::select_preset(slot, rules, machine, candidates);
+  check(!missing && missing.error().message.find("Generic PLA fallback unavailable") != std::string::npos,
+        "mapping rejects missing compatible PLA fallback");
+
+  slot = analyze("Mystery", "Bambu Mystery @BBL");
+  check(slot.category.empty(), "mapping unknown category does not become PLA early");
+  candidates = {candidate("Snapmaker Mystery @U1"), candidate("Snapmaker PLA Basic @U1"), candidate("Generic PLA @U1")};
+  verify("mapping unknown material can match exactly", "Snapmaker Mystery @U1", "");
+  candidates.erase(candidates.begin());
+  verify("mapping unknown material goes directly to Generic PLA", "Generic PLA @U1", "tier 4");
+
+  slot = analyze("PLA-Metal", "Bambu PLA-Metal @BBL");
+  candidates = {candidate("Snapmaker PLA Silk @U1"), candidate("Snapmaker PLA Basic @U1"),
+                candidate("Generic PLA @U1")};
+  verify("mapping does not substitute a different finish", "Snapmaker PLA Basic @U1", "tier 2");
+  slot = analyze("PLA-Silk", "Bambu PLA Silk @BBL");
+  slot.category = "ABS";
+  candidates.push_back(candidate("Snapmaker ABS @U1"));
+  verify("mapping category override disables original exact match", "Snapmaker ABS @U1", "tier 2");
+  std::reverse(candidates.begin(), candidates.end());
+  verify("mapping is independent of candidate order", "Snapmaker ABS @U1", "tier 2");
+
+  u1c::ConversionContext ctx;
+  ctx.machine_id = machine;
+  ctx.slots.push_back(slot);
+  auto incompatible = u1c::pipe::apply_preset_selection(ctx, u1c::Json::array({"Generic PLA"}));
+  check(!incompatible && incompatible.error().message.find("incompatible") != std::string::npos,
+        "mapping rejects explicitly selected incompatible preset");
+}
+
 }  // namespace
 
 int main() {
   u1c::init(exe_asset_root(), exe_presets_dir());
+  test_filament_mapping();
   namespace fs = std::filesystem;
   std::string tmp = (fs::temp_directory_path() / "u1c_threemf_buffer_test").string();
   u1c::fsio::make_dirs(tmp);
@@ -942,6 +1028,30 @@ int main() {
       verify("14.5 eight slots match the template's table length",
              {kSingle, kSingle, kSingle, kSingle, kSingle, kSingle, kSingle, kSingle});
       verify("14.6 eight slots with dual variants", {kDual, kSingle, kDual, kSingle, kDual, kSingle, kDual, kSingle});
+    }
+
+    {
+      const u1c::Json materials = {
+          {"filament_type", {"ABS-XXX", "PETG", "Mystery"}},
+          {"filament_colour", {"#112233", "#445566", "#778899"}},
+          {"filament_settings_id", {"Bambu ABS-XXX @BBL", "Bambu PETG @BBL", "Bambu Mystery @BBL"}}};
+      auto converted = convert_project(painted_model("4"), kSettings, materials);
+      check(converted.has_value(), "mapping integration converts all fallback tiers",
+            converted ? "" : converted.error().message);
+      if (converted) {
+        const auto cfg = output_cfg(converted.value());
+        check(cfg["filament_settings_id"] ==
+                  u1c::Json::array({"Snapmaker ABS @U1 0.4 nozzle", "Generic PETG", "Generic PLA"}),
+              "mapping integration selects only base families", cfg["filament_settings_id"].dump());
+        check(cfg["filament_colour"] == materials["filament_colour"], "mapping integration preserves source colors");
+        const auto& report_slots = converted.value().report["filament_slots"];
+        check(report_slots[0]["mapping_tier"] == 2 && report_slots[1]["mapping_tier"] == 3 &&
+                  report_slots[2]["mapping_tier"] == 4 && report_slots[0]["selection"] == "automatic",
+              "mapping integration reports per-slot selection tiers");
+        check(warned(converted.value().report, "tier 2") && warned(converted.value().report, "tier 3") &&
+                  warned(converted.value().report, "tier 4"),
+              "mapping integration reports each fallback");
+      }
     }
 
     // ---- 13. filament material fidelity -----------------------------------------------

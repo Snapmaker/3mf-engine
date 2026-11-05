@@ -26,7 +26,6 @@
 #include <string>
 #include <vector>
 
-#include "u1c/error.hpp"
 #include "u1c/json.hpp"
 #include "u1c/result.hpp"
 
@@ -120,11 +119,11 @@ Result<Json> glb_scan(const std::string& glb_path);
 
 /** @param options Same configuration object as ThreemfRequest.options; default output is converted_u1.3mf. */
 Result<Json> threemf_to_3mf(const std::string& source_path, const std::string& out_path = "",
-                          const Json& options = Json::object());
+                            const Json& options = Json::object());
 
 /** @return Report and generated 3MF bytes; no source or output paths are accepted in options. */
 Result<ThreemfBuffer> threemf_to_3mf_buffer(const ThreemfRequest& req);
 
 Result<SourceForm> probe_3mf(const std::string& path);
 
-}
+}  // namespace u1c::conv

@@ -80,8 +80,7 @@ Result<Json> plan_slot(const ConversionContext& ctx, const fil::FilamentPlan& pl
   if (ctx.preset_ids) {
     cur = (*ctx.preset_ids)[static_cast<size_t>(i)];
   } else {
-    Result<const presets::FilamentPreset*> p =
-        fil::preset_for(s.category, ctx.rules, s.subtype, ctx.machine_id, nullptr);
+    Result<const presets::FilamentPreset*> p = fil::preset_for(s, ctx.rules, ctx.machine_id, nullptr);
     if (!p) return fail(p.error());
     cur = p.value()->id;
   }
@@ -344,8 +343,7 @@ Result<Json> get_preset_options(int sid) {
     for (int i = 0; i < plan.out_count; ++i) {
       const fil::SourceSlot& s = plan.slots[static_cast<size_t>(i)];
       // both preset_for calls pass no warnings (none are produced here)
-      Result<const presets::FilamentPreset*> suggested =
-          fil::preset_for(s.category, ctx->rules, s.subtype, ctx->machine_id, nullptr);
+      Result<const presets::FilamentPreset*> suggested = fil::preset_for(s, ctx->rules, ctx->machine_id, nullptr);
       if (!suggested) return fail(suggested.error());
       Json j = Json::object();
       j["output_slot"] = i;

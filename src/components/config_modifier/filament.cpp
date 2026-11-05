@@ -1,15 +1,14 @@
 #include "components/config_modifier/filament.h"
 
 #include <algorithm>
+#include <array>
 #include <cmath>
 #include <cstdio>
 #include <cstdlib>
 #include <set>
 
-#include "base/assets.h"
 #include "u1c/error.hpp"
 #include "util/fmt.h"
-#include "util/scan.h"
 #include "util/text.h"
 
 namespace u1c::fil {
@@ -17,7 +16,6 @@ namespace u1c::fil {
 namespace {
 
 constexpr const char* kDefaultColor = "#999999";
-constexpr const char* kBrand = "Snapmaker";
 
 bool is_hex_color(const std::string& v) {
   // ^#(?:[0-9a-fA-F]{6}|[0-9a-fA-F]{8})$
@@ -72,6 +70,39 @@ int flow_step_count(const presets::FilamentPreset& preset) {
   auto support = preset.config.find(kFlowSupportKey);
   if (support == preset.config.end() || !support->is_array() || support->empty()) return 1;
   return static_cast<int>(support->size());
+}
+
+/** @return Case-insensitive material identity without machine qualifiers */
+std::string material_name(const std::string& value) {
+  std::string name = text::py_lower_ascii(text::py_strip(value.substr(0, value.find('@'))));
+  for (const char* brand : {"bambu lab ", "bambu ", "snapmaker ", "generic "}) {
+    if (name.rfind(brand, 0) == 0) {
+      name.erase(0, std::string(brand).size());
+      break;
+    }
+  }
+  name = text::py_strip(name);
+  std::string normalized;
+  for (char c : name) {
+    if (c == ' ' || c == '_' || c == '-') {
+      if (!normalized.empty() && normalized.back() != '-') {
+        normalized.push_back('-');
+      }
+    } else {
+      normalized.push_back(c);
+    }
+  }
+  return normalized;
+}
+
+/** @return Recognized major category without applying the unknown-material PLA default */
+std::string source_category(const std::string& name, const Rules& rules) {
+  for (auto it = rules.type_map.begin(); it != rules.type_map.end(); ++it) {
+    if (it.key() != "default" && name.rfind(material_name(it.key()), 0) == 0) {
+      return rules.category_of(rules.map_type(name));
+    }
+  }
+  return "";
 }
 
 // dict-style string value fetch (None / missing / empty string → "")
@@ -173,7 +204,26 @@ std::vector<SourceSlot> analyze_source(const Json& cfg, const Rules& rules) {
     // the fine-grained subtype lives in filament_settings_id
     s.subtype = rules.refine_type(rules.map_type(s.type_raw),
                                   i < nn ? fmt::py_str((*names)[i]) : "");
-    s.category = rules.category_of(s.subtype);
+    const std::string raw_name = material_name(s.type_raw);
+    const std::string source_name = i < nn ? fmt::py_str((*names)[i]) : "";
+    std::string preset_name = material_name(source_name);
+    if (!raw_name.empty() && source_category(preset_name, rules).empty() && preset_name.rfind(raw_name, 0) != 0) {
+      const size_t material_pos = preset_name.find("-" + raw_name);
+      if (material_pos != std::string::npos) {
+        preset_name.erase(0, material_pos + 1);
+      }
+    }
+    const std::string lower_name = text::py_lower_ascii(text::py_strip(source_name));
+    const bool branded = lower_name.rfind("bambu ", 0) == 0 || lower_name.rfind("snapmaker ", 0) == 0 ||
+                         lower_name.rfind("generic ", 0) == 0;
+    s.match_name = !preset_name.empty() && (branded || !source_category(preset_name, rules).empty() || raw_name.empty())
+                       ? preset_name
+                       : raw_name;
+    s.source_category = source_category(s.match_name, rules);
+    if (s.source_category.empty()) {
+      s.source_category = source_category(raw_name, rules);
+    }
+    s.category = s.source_category;
     s.color = normalize_color(i < nc ? fmt::py_str((*colors)[i]) : "");
     slots.push_back(std::move(s));
   }
@@ -266,75 +316,61 @@ FilamentPlan align_count(const std::vector<SourceSlot>& slots, int target_m,
   return plan;
 }
 
-Result<const presets::FilamentPreset*> preset_for(const std::string& category,
-                                                  const Rules& rules,
-                                                  const std::string& subtype,
-                                                  const std::string& printer,
-                                                  std::vector<std::string>* warnings) {
-  auto warn = [&](const std::string& msg) {
-    if (warnings) warnings->push_back(msg);
+Result<const presets::FilamentPreset*> select_preset(const SourceSlot& slot, const Rules& rules,
+                                                     const std::string& printer,
+                                                     const std::vector<presets::FilamentPreset>& candidates,
+                                                     std::vector<std::string>* warnings, int* tier) {
+  auto find = [&](const std::string& brand, const std::string& name) {
+    const presets::FilamentPreset* best = nullptr;
+    if (name.empty()) {
+      return best;
+    }
+    for (const auto& p : candidates) {
+      if (p.id.rfind(brand + " ", 0) != 0 || material_name(p.id) != material_name(name) ||
+          std::find(p.compatible_printers.begin(), p.compatible_printers.end(), printer) ==
+              p.compatible_printers.end()) {
+        continue;
+      }
+      if (!best || p.id < best->id) {
+        best = &p;
+      }
+    }
+    return best;
   };
-  auto compat = [&](const presets::FilamentPreset& p) {
-    return std::find(p.compatible_printers.begin(), p.compatible_printers.end(), printer) !=
-           p.compatible_printers.end();
-  };
-
-  std::string pid;
-  // Fine-grained subtype exact match: applies only while the category is still
-  // the rule-mapped result (after the user re-selects a category, the category
-  // default applies)
-  if (!subtype.empty() && rules.category_of(subtype) == category)
-    pid = map_get_str(rules.subtype_presets, subtype);
-  if (pid.empty()) pid = map_get_str(rules.category_presets, category);
-  // Category mapping comes only from Rules (YAML single source); unmapped
-  // categories fall back to ③ same-category compatible presets below
-  const presets::FilamentPreset* target =
-      pid.empty() ? nullptr : presets::find_fil_preset(pid);
-
-  if (target && compat(*target)) return target;
-
-  if (!pid.empty()) {
-    // ② same-family nozzle variant (resolution shared with the mesh path;
-    // family semantics in resolve_compatible)
-    if (std::optional<std::string> sib = presets::resolve_compatible(pid, printer)) {
-      warn("rule preset " + pid + " incompatible with " + printer + ", switching to same-family nozzle variant " + *sib);
-      return presets::find_fil_preset(*sib);
+  if (slot.category == slot.source_category) {
+    if (const auto* exact = find("Snapmaker", slot.match_name)) {
+      if (tier) {
+        *tier = 1;
+      }
+      return exact;
     }
   }
-
-  // ③ Same-category compatible preset (drops Support/Breakaway/Benchy specials;
-  // Snapmaker brand preferred)
-  std::vector<std::string> cands;
-  for (const auto& p : presets::fil_presets())
-    if (p.category == category && compat(p) &&
-        !scan::contains_any(p.id, {"Support", "Breakaway", "Benchy"}))
-      cands.push_back(p.id);
-  std::sort(cands.begin(), cands.end());
-  if (!cands.empty()) {
-    std::vector<std::string> branded;
-    for (const auto& c : cands)
-      if (c.rfind(kBrand, 0) == 0) branded.push_back(c);
-    const std::string& chosen = branded.empty() ? cands[0] : branded[0];
-    warn("preset " + (pid.empty() ? "(category " + category + ")" : pid) + " incompatible with " +
-         printer + ", switching to same-category compatible preset " + chosen);
-    return presets::find_fil_preset(chosen);
+  const std::array<std::pair<std::string, std::string>, 3> fallback = {{
+      {"Snapmaker", map_get_str(rules.category_presets, slot.category)},
+      {"Generic", map_get_str(rules.generic_category_presets, slot.category)},
+      {"Generic", map_get_str(rules.generic_category_presets, "PLA")},
+  }};
+  for (size_t i = 0; i < fallback.size(); ++i) {
+    if (const auto* selected = find(fallback[i].first, fallback[i].second)) {
+      if (tier) {
+        *tier = static_cast<int>(i + 2);
+      }
+      if (warnings) {
+        warnings->push_back("material " + slot.match_name + " (category " + slot.category + ") fallback tier " +
+                            std::to_string(i + 2) + ": using " + selected->id +
+                            "; earlier tiers have no compatible preset for " + printer);
+      }
+      return selected;
+    }
   }
+  return fail(ErrKind::InvalidArgument, "no compatible filament preset for " + printer + " (material " +
+                                            slot.match_name + "); Generic PLA fallback unavailable");
+}
 
-  if (target) {
-    // ④ No compatible preset for this category on the machine → keep the rule
-    // target (0.4 profile) parameters
-    warn(category + " has no compatible preset on " + printer + ", keeping " + target->id +
-         " (0.4 profile) parameters");
-    return target;
-  }
-
-  // Rule-table preset absent from the snapshot (version drift) → fall back to
-  // the first preset with the same filament_type by category
-  for (const auto& p : presets::fil_presets())
-    if (p.category == category) return &p;
-  return fail(ErrKind::InvalidArgument,
-              "no " + category + " filament preset in the preset snapshot — please check the " +
-                  assets::presets_dir() + " snapshot");
+Result<const presets::FilamentPreset*> preset_for(const SourceSlot& slot, const Rules& rules,
+                                                  const std::string& printer, std::vector<std::string>* warnings,
+                                                  int* tier) {
+  return select_preset(slot, rules, printer, presets::fil_presets(), warnings, tier);
 }
 
 std::optional<std::string> template_filament_default(const Json& template_cfg,
@@ -361,8 +397,7 @@ Result<void> apply_filaments(Json& out_cfg, const FilamentPlan& plan,
     ids = *preset_ids;
   } else {
     for (const auto& s : plan.slots) {
-      Result<const presets::FilamentPreset*> p =
-          preset_for(s.category, rules, s.subtype, machine_id, warnings);
+      Result<const presets::FilamentPreset*> p = preset_for(s, rules, machine_id, warnings);
       if (!p) return fail(p.error());
       ids.push_back(p.value()->id);
     }

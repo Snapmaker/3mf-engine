@@ -141,9 +141,12 @@ Result<Rules> load_rules(const std::string& path) {
       YAML::Node cp = fd["category_presets"];
       if (cp && cp.IsMap())
         for (const auto& kv : cp) rules.category_presets[kv.first.as<std::string>()] = kv.second.as<std::string>();
-      YAML::Node sp = fd["subtype_presets"];
-      if (sp && sp.IsMap())
-        for (const auto& kv : sp) rules.subtype_presets[kv.first.as<std::string>()] = kv.second.as<std::string>();
+      YAML::Node gp = fd["generic_category_presets"];
+      if (gp && gp.IsMap()) {
+        for (const auto& kv : gp) {
+          rules.generic_category_presets[kv.first.as<std::string>()] = kv.second.as<std::string>();
+        }
+      }
       YAML::Node cfs = fd["copy_from_source"];
       if (cfs && cfs.IsSequence() && cfs.size() > 0) {
         rules.copy_from_source.clear();

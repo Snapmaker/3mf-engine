@@ -33,6 +33,8 @@ struct SourceSlot {
   std::string subtype;   // mapped Snapmaker Orca fine-grained subtype
   std::string category;  // category the fine-grained subtype belongs to
   std::string color;     // normalized #RRGGBB
+  std::string match_name;       // source identity retained for exact matching
+  std::string source_category;  // detected category before user overrides
 };
 
 struct FilamentPlan {
@@ -55,15 +57,16 @@ FilamentPlan align_count(const std::vector<SourceSlot>& slots, int target_m,
 
 // ── preset-driven generation (14.5) ──────────────────────────────────────
 
-// Fine-grained subtype exact match / category default + machine → U1 system
-// preset (machine-aware fall-back chain ①②③④). subtype is the mapping result
-// of analyze_source (including settings_id subtype refinement). Failure → err
-// (InvalidArgument: no preset of that category in the snapshot)
-Result<const presets::FilamentPreset*> preset_for(const std::string& category,
-                                                  const Rules& rules,
-                                                  const std::string& subtype = "",
-                                                  const std::string& printer = "",
-                                                  std::vector<std::string>* warnings = nullptr);
+/** @return Compatible Snapmaker exact/base, Generic base, or Generic PLA, in that order */
+Result<const presets::FilamentPreset*> select_preset(const SourceSlot& slot, const Rules& rules,
+                                                     const std::string& printer,
+                                                     const std::vector<presets::FilamentPreset>& candidates,
+                                                     std::vector<std::string>* warnings = nullptr, int* tier = nullptr);
+
+/** @return Automatic selection from the loaded preset snapshot */
+Result<const presets::FilamentPreset*> preset_for(const SourceSlot& slot, const Rules& rules,
+                                                  const std::string& printer,
+                                                  std::vector<std::string>* warnings = nullptr, int* tier = nullptr);
 
 // Default value of a per-filament field in the template project_settings (wraps
 // around beyond the template slot count; returns nullopt when no value is

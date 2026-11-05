@@ -27,8 +27,8 @@ struct Rules {
   Json aliases = Json::object();  // source key → output key (registry for Bambu/Orca fork renames)
   Json type_map = Json::object();          // Bambu subtype -> Snapmaker Orca subtype
   Json subtype_categories = Json::object();  // Snapmaker subtype -> major category
-  Json category_presets = Json::object();    // major category -> preset
-  Json subtype_presets = Json::object();     // Snapmaker subtype -> preset
+  Json category_presets = Json::object();    // major category -> Snapmaker base family
+  Json generic_category_presets = Json::object();  // major category -> Generic base family
   std::vector<std::string> copy_from_source = {"filament_colour"};
   std::string count_target = "template";
   std::string overflow = "cluster_then_ask";

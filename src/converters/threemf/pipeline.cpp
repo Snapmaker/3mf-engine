@@ -376,6 +376,7 @@ fil::FilamentPlan build_plan(ConversionContext& ctx) {
   return plan;
 }
 
+// 读取已经准备好的 ConversionContext，以 U1 模板为基础，迁移源项目的配置、模型和附件，最终生成 3MF，并返回转换报告
 Result<Json> convert(ConversionContext& ctx, const std::string& out_path,
                      std::vector<uint8_t>* out_buf) {
   const Rules& rules = ctx.rules;
@@ -387,14 +388,18 @@ Result<Json> convert(ConversionContext& ctx, const std::string& out_path,
 
   ThreemfDoc out_doc;
   out_doc.entries = ctx.template_doc->entries;  // dict(shallow copy) semantics: entry-table snapshot
+  // 叠加目标机器和工艺预设
   Result<tgen::Overlays> overlays =
       tgen::apply_overlays(ctx.template_cfg, ctx.machine_id, ctx.process_preset_id);
   if (!overlays) return fail(overlays.error());
+
+  // 目标基准，用来比较配置差异
   Json& base_cfg = overlays.value().cfg;
+  // 基准的副本，后续不断修改，最终写入输出文件
   Json out_cfg = base_cfg;
 
-  // (1) Source slots 1:1 + dynamic filament preset generation (presets fall
-  // back per machine)
+  // (1) Source slots 1:1 + dynamic filament preset generation (presets fall back per machine)
+  // 建立耗材方案并确定实际预设
   fil::FilamentPlan plan = build_plan(ctx);
   std::optional<std::vector<std::string>> preset_ids = ctx.preset_ids;
   if (preset_ids && preset_ids->size() != static_cast<size_t>(plan.out_count)) {
@@ -404,12 +409,14 @@ Result<Json> convert(ConversionContext& ctx, const std::string& out_path,
     preset_ids.reset();
   }
   std::vector<std::string> eff_preset_ids;
+  std::vector<int> mapping_tiers(static_cast<size_t>(plan.out_count), 0);
   if (preset_ids) {
     eff_preset_ids = *preset_ids;
   } else {
     for (const auto& s : plan.slots) {
       Result<const presets::FilamentPreset*> p =
-          fil::preset_for(s.category, rules, s.subtype, ctx.machine_id, &ctx.warnings);
+          fil::preset_for(s, rules, ctx.machine_id, &ctx.warnings,
+                          &mapping_tiers[eff_preset_ids.size()]);
       if (!p) return fail(p.error());
       eff_preset_ids.push_back(p.value()->id);
     }
@@ -450,6 +457,10 @@ Result<Json> convert(ConversionContext& ctx, const std::string& out_path,
       for (int g : plan.groups[static_cast<size_t>(i)]) si.push_back(g);
       j["source_indices"] = std::move(si);
       j["preset"] = eff_preset_ids[static_cast<size_t>(i)];
+      j["source_type"] = plan.slots[static_cast<size_t>(i)].type_raw;
+      j["source_name"] = plan.slots[static_cast<size_t>(i)].match_name;
+      j["mapping_tier"] = mapping_tiers[static_cast<size_t>(i)];
+      j["selection"] = preset_ids ? "manual" : "automatic";
       slots.push_back(std::move(j));
     }
     report["filament_slots"] = std::move(slots);
@@ -457,8 +468,13 @@ Result<Json> convert(ConversionContext& ctx, const std::string& out_path,
 
   // (2) Process migration (14.3 / 14.7): whitelist table ∩ source definitions;
   // baseline = template + machine chain + process chain
+  // 按规则迁移工艺参数
+  // 	源配置中有哪些参数被迁移规则允许处理
   CraftPlan craft_plan = collect_craft_keys(ctx.source_cfg, rules);
+  // 	本次模式允许迁移其中哪些参数
   scope_craft_plan(craft_plan, ctx.source_cfg, ctx.craft_mode, ctx.warnings);
+
+  // 	每个参数按什么规则处理，并把结果写到哪里
   std::vector<FieldDiff> diffs = migrate_craft(ctx.source_cfg, base_cfg, out_cfg, craft_plan);
   // (2¼) User pass-through overrides (ThreemfRequest process keys): written
   // key-by-key after process migration, last writer wins (overriding the
@@ -535,9 +551,12 @@ Result<Json> convert(ConversionContext& ctx, const std::string& out_path,
   // real differences of "final config vs the selected system preset";
   // otherwise Orca silently overwrites unlisted diff keys with system values
   // on open
+
+  // 重建系统差异标记，写入混色设置，修改 out_cfg 中的 different_settings_to_system，同时返回差异重建的报告信息
   report["diff_to_system"] = cmod::write_diff_to_system(
       out_cfg, ctx.process_preset_id, ctx.machine_id, eff_preset_ids, base_cfg, craft_plan,
       events, override_keys);
+  // 写入虚拟混色耗材定义及相关设置
   mixed::apply_config(out_cfg, ctx.source_cfg, ctx.mix_plan);
   if (!ctx.overrides.empty()) {  // Echoed as-is after validation (empty ≡ default: key not emitted)
     Json ov = Json::object();
@@ -647,6 +666,7 @@ Result<Json> convert(ConversionContext& ctx, const std::string& out_path,
 
   // (4) Write back the config and package (in-memory pack when out_buf is set --
   // same artifact bytes as the on-disk save; ThreemfDoc::save = pack + write file)
+  // 打包输出
   out_doc.set_json("Metadata/project_settings.config", out_cfg);
   if (out_buf) {
     Result<std::vector<uint8_t>> packed = out_doc.pack();
