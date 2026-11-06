@@ -248,3 +248,31 @@ Apache License 2.0 — see [LICENSE](LICENSE), [NOTICE](NOTICE) and
 [THIRD_PARTY_NOTICES.md](THIRD_PARTY_NOTICES.md). This is an original,
 clean-room implementation; [CONTRIBUTING.md](CONTRIBUTING.md) states the
 provenance rules and `tools/check_provenance.py` is the mechanical gate.
+
+### 3MF source probing
+
+`u1c::conv::probe_3mf(path)` and `ThreemfEngine::probe_3mf(path)` return
+`Result<ThreemfProbe>` without initialization or assets. `form` retains the
+project-settings-entry test (`Project` / `GenericModel`). `application` contains
+the trimmed root model Application metadata; `slicer` identifies the declared
+producer, and `is_snapmaker()` checks for `SourceSlicer::SnapmakerOrca`.
+
+Explicit `Snapmaker_Orca-` and `Creality_Print` markers take priority over the
+shared `OrcaSlicer` metadata. Otherwise that metadata or an `OrcaSlicer-`
+Application identifies upstream Orca. Legacy Snapmaker projects use a
+`BambuStudio-` Application: these are inferred only when `printer_model` starts
+with `Snapmaker `, `mixed_filament_definitions` is a string, and
+`filament_colour_mode` is an array. Inference sets `slicer_inferred = true`.
+A Snapmaker printer name alone is insufficient. Unknown producers remain
+`Unknown`; malformed root XML, missing root models, or unreadable legacy
+settings return errors. Root model relationships are honored.
+
+The local sample set contains 7 Snapmaker projects (1 explicit, 6 legacy),
+13 Bambu projects, 10 Creality projects, and 1 upstream Orca project targeting
+Snapmaker U1. These signatures distinguish that sample set; metadata is not
+proof of authorship, and other versions or edited profiles may be ambiguous.
+Kernel-generated files can also carry a Snapmaker Application marker.
+
+This changes the C++ return type and DLL ABI: rebuild the DLL and C++ hosts
+together, and replace old `result.value()` source-form reads with
+`result.value().form`. The C ABI `u1c_probe_3mf` retains its 0/1 source-form result.

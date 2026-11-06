@@ -36,6 +36,24 @@ enum class SourceForm {
   GenericModel,
 };
 
+enum class SourceSlicer {
+  Unknown,
+  SnapmakerOrca,
+  BambuStudio,
+  OrcaSlicer,
+  Creality,
+};
+
+struct ThreemfProbe {
+  SourceForm form = SourceForm::GenericModel;
+  SourceSlicer slicer = SourceSlicer::Unknown;
+  std::string application;
+  bool slicer_inferred = false;
+
+  /** @return Whether explicit metadata or the legacy profile signature identifies Snapmaker Orca. */
+  bool is_snapmaker() const { return slicer == SourceSlicer::SnapmakerOrca; }
+};
+
 /** @brief In-memory 3MF conversion with JSON selections and flat process overrides. */
 struct ThreemfRequest {
   std::vector<uint8_t> source_bytes;
@@ -124,6 +142,7 @@ Result<Json> threemf_to_3mf(const std::string& source_path, const std::string& o
 /** @return Report and generated 3MF bytes; no source or output paths are accepted in options. */
 Result<ThreemfBuffer> threemf_to_3mf_buffer(const ThreemfRequest& req);
 
-Result<SourceForm> probe_3mf(const std::string& path);
+/** @return Source form and slicer metadata; legacy identification is heuristic. Requires no init. */
+Result<ThreemfProbe> probe_3mf(const std::string& path);
 
 }  // namespace u1c::conv

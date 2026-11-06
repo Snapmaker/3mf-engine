@@ -161,6 +161,78 @@ void make_3mf(const std::string& path, const std::string& model_xml, bool with_m
   }
 }
 
+/** @brief Checks slicer precedence, legacy inference, and malformed probe inputs without assets. */
+void test_probe(const std::string& path) {
+  using namespace u1c::conv;
+  const u1c::Json legacy = {{"printer_model", "Snapmaker U1"},
+                            {"mixed_filament_definitions", ""},
+                            {"filament_colour_mode", u1c::Json::array({"single"})}};
+  auto run = [&](const std::string& application, const u1c::Json& settings, const std::string& extra,
+                 SourceSlicer slicer, bool inferred) {
+    u1c::ThreemfDoc doc;
+    doc.set_text("_rels/.rels", kRels);
+    doc.set_text(u1c::MODEL,
+                 "<m:model xmlns:m=\"http://schemas.microsoft.com/3dmanufacturing/core/2015/02\">"
+                 "<m:metadata name=\"Application\">" +
+                     application + "</m:metadata>" + extra + "<resources/><build/></m:model>");
+    if (!settings.is_null()) {
+      doc.set_json(u1c::PROJECT_SETTINGS, settings);
+    }
+    check(doc.save(path).has_value(), "probe fixture saved");
+    auto result = probe_3mf(path);
+    check(result && result.value().slicer == slicer && result.value().slicer_inferred == inferred &&
+              result.value().application == application &&
+              result.value().is_snapmaker() == (slicer == SourceSlicer::SnapmakerOrca) &&
+              result.value().form == (settings.is_null() ? SourceForm::GenericModel : SourceForm::Project),
+          "probe identifies source", application);
+  };
+  const std::string orca = "<metadata name=\"OrcaSlicer\">2.4.2</metadata>";
+  run("Snapmaker_Orca-2.4.0", legacy, orca, SourceSlicer::SnapmakerOrca, false);
+  run("Snapmaker_Orca-2.4.0", nullptr, "", SourceSlicer::SnapmakerOrca, false);
+  run("BambuStudio-2.3.5", legacy, "", SourceSlicer::SnapmakerOrca, true);
+  run("BambuStudio-2.3.6", legacy, "", SourceSlicer::SnapmakerOrca, true);
+  run("BambuStudio-02.06.00.51", legacy, orca, SourceSlicer::OrcaSlicer, false);
+  run("Creality_Print V7.2.2.5483 Release", legacy, orca, SourceSlicer::Creality, false);
+  run("BambuStudio-02.04.00.70", {{"printer_model", "Bambu Lab A1"}}, "", SourceSlicer::BambuStudio, false);
+  run("BambuStudio-2.3.6", {{"printer_model", "Snapmaker U1"}}, "", SourceSlicer::BambuStudio, false);
+  auto partial = legacy;
+  partial.erase("filament_colour_mode");
+  run("BambuStudio-2.3.6", partial, "", SourceSlicer::BambuStudio, false);
+  partial = legacy;
+  partial["mixed_filament_definitions"] = u1c::Json::array();
+  run("BambuStudio-2.3.6", partial, "", SourceSlicer::BambuStudio, false);
+  partial = legacy;
+  partial["printer_model"] = "Bambu Lab A1";
+  run("BambuStudio-2.3.6", partial, "", SourceSlicer::BambuStudio, false);
+  run("Other", legacy, "", SourceSlicer::Unknown, false);
+  run("", nullptr, "", SourceSlicer::Unknown, false);
+  run("Snapmaker_OrcaClone", legacy, "", SourceSlicer::Unknown, false);
+  u1c::ThreemfDoc doc;
+  doc.set_text("_rels/.rels",
+               "<Relationships><Relationship Type=\"x/3dmodel\" "
+               "Target=\"/3D/custom.model\"/></Relationships>");
+  doc.set_text("3D/custom.model",
+               "<model><metadata name=\"Application\">"
+               "Snapmaker_Orca-2.4.0</metadata></model>");
+  check(doc.save(path).has_value(), "probe custom root saved");
+  auto custom = probe_3mf(path);
+  check(custom && custom.value().is_snapmaker(), "probe follows root relationship");
+  doc.set_text("3D/custom.model",
+               "<model><metadata name=\"Application\">"
+               "BambuStudio-2.3.6</metadata></model>");
+  doc.set_text(u1c::PROJECT_SETTINGS, "{broken");
+  check(doc.save(path).has_value(), "probe invalid settings saved");
+  check(!probe_3mf(path), "probe rejects invalid legacy settings");
+  doc.set_text("3D/custom.model", "<broken");
+  check(doc.save(path).has_value(), "probe invalid XML saved");
+  check(!probe_3mf(path), "probe rejects invalid XML");
+  doc.remove("3D/custom.model");
+  check(doc.save(path).has_value(), "probe missing root saved");
+  check(!probe_3mf(path), "probe rejects missing root");
+  check(u1c::fsio::write_file(path, "not a zip"), "probe invalid ZIP saved");
+  check(!probe_3mf(path), "probe rejects invalid ZIP");
+}
+
 /** @brief Exercises all mapping tiers with synthetic compatible and incompatible candidates */
 void test_filament_mapping() {
   auto loaded = u1c::load_rules();
@@ -246,11 +318,12 @@ void test_filament_mapping() {
 }  // namespace
 
 int main() {
-  u1c::init(exe_asset_root(), exe_presets_dir());
-  test_filament_mapping();
   namespace fs = std::filesystem;
   std::string tmp = (fs::temp_directory_path() / "u1c_threemf_buffer_test").string();
   u1c::fsio::make_dirs(tmp);
+  test_probe(tmp + "/probe.3mf");
+  u1c::init(exe_asset_root(), exe_presets_dir());
+  test_filament_mapping();
 
   std::string src = tmp + "/src.3mf";
   make_3mf(src, wrap_model("<object id=\"1\" type=\"model\">" + cube_mesh() + "</object>",

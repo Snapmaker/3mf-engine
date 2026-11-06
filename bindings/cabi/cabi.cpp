@@ -134,7 +134,7 @@ class ThreemfEngineImpl final : public u1c::ThreemfEngine {
     return {};
   }
 
-  u1c::Result<u1c::conv::SourceForm> probe_3mf(const std::string& path) override {
+  u1c::Result<u1c::conv::ThreemfProbe> probe_3mf(const std::string& path) override {
     return u1c::guarded([&] { return u1c::conv::probe_3mf(path); });
   }
 
@@ -650,12 +650,12 @@ __declspec(dllexport) int __cdecl u1c_probe_3mf(const char* path,
     return -1;
   }
   try {
-    u1c::Result<u1c::conv::SourceForm> r = u1c::conv::probe_3mf(path);
+    u1c::Result<u1c::conv::ThreemfProbe> r = u1c::conv::probe_3mf(path);
     if (!r) {
       set_err(err_message, err_cap, r.error().message.c_str());
       return -1;
     }
-    return r.value() == u1c::conv::SourceForm::Project ? 0 : 1;
+    return r.value().form == u1c::conv::SourceForm::Project ? 0 : 1;
   } catch (const std::exception& e) {
     set_err(err_message, err_cap, e.what());
     return -1;

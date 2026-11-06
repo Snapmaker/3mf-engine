@@ -854,11 +854,68 @@ Result<Json> convert_generic(const ThreemfOptions& req, const ThreemfDoc& doc, c
 
 namespace u1c::conv {
 
-Result<SourceForm> probe_3mf(const std::string& path) {
-  return guarded([&]() -> Result<SourceForm> {
-    Result<ThreemfDoc> doc = ThreemfDoc::load_raw(path);
-    if (!doc) return fail(doc.error());
-    return doc.value().has(PROJECT_SETTINGS) ? SourceForm::Project : SourceForm::GenericModel;
+Result<ThreemfProbe> probe_3mf(const std::string& path) {
+  return guarded([&]() -> Result<ThreemfProbe> {
+    auto loaded = ThreemfDoc::load_raw(path);
+    if (!loaded) {
+      return fail(loaded.error());
+    }
+    const auto& doc = loaded.value();
+    ThreemfProbe probe;
+    probe.form = doc.has(PROJECT_SETTINGS) ? SourceForm::Project : SourceForm::GenericModel;
+    auto root = detail::find_root_model(doc);
+    if (!root) {
+      return fail(root.error());
+    }
+    const auto* model = doc.get_text(root.value());
+    if (!model) {
+      return fail(ErrKind::Parse, "3MF root model entry missing: " + root.value());
+    }
+    pugi::xml_document xml;
+    if (!xml.load_buffer(model->data(), model->size())) {
+      return fail(ErrKind::Parse, "invalid 3MF root model XML");
+    }
+    bool orca = false;
+    for (auto node : xml.document_element().children()) {
+      const char* name = node.name();
+      const char* colon = std::strrchr(name, ':');
+      if (std::strcmp(colon ? colon + 1 : name, "metadata") != 0) {
+        continue;
+      }
+      const std::string key = node.attribute("name").value();
+      if (key == "Application") {
+        probe.application = text::py_strip(node.child_value());
+      } else if (key == "OrcaSlicer") {
+        orca = true;
+      }
+    }
+    const auto starts = [&](const char* prefix) { return probe.application.rfind(prefix, 0) == 0; };
+    if (starts("Snapmaker_Orca-")) {
+      probe.slicer = SourceSlicer::SnapmakerOrca;
+    } else if (starts("Creality_Print")) {
+      probe.slicer = SourceSlicer::Creality;
+    } else if (starts("OrcaSlicer-") || orca) {
+      probe.slicer = SourceSlicer::OrcaSlicer;
+    } else if (starts("BambuStudio-")) {
+      probe.slicer = SourceSlicer::BambuStudio;
+      if (probe.form == SourceForm::Project) {
+        auto settings = doc.get_json(PROJECT_SETTINGS);
+        if (!settings) {
+          return fail(settings.error());
+        }
+        const auto& config = settings.value();
+        const auto printer = config.find("printer_model");
+        const auto mixed = config.find("mixed_filament_definitions");
+        const auto colour = config.find("filament_colour_mode");
+        if (printer != config.end() && printer->is_string() &&
+            printer->get<std::string>().rfind("Snapmaker ", 0) == 0 && mixed != config.end() && mixed->is_string() &&
+            colour != config.end() && colour->is_array()) {
+          probe.slicer = SourceSlicer::SnapmakerOrca;
+          probe.slicer_inferred = true;
+        }
+      }
+    }
+    return probe;
   });
 }
 

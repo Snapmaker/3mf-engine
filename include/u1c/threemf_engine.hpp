@@ -26,7 +26,7 @@ struct ThreemfEngine {
   virtual Result<void> init(const std::string& asset_root, const std::string& presets_dir = "") = 0;
 
   /** @brief Same as u1c::conv::probe_3mf; needs no init. */
-  virtual Result<conv::SourceForm> probe_3mf(const std::string& path) = 0;
+  virtual Result<conv::ThreemfProbe> probe_3mf(const std::string& path) = 0;
 
   /** @brief Same as u1c::conv::threemf_to_3mf; options_json is serialized
    *  ThreemfRequest.options (empty = none), the success value is the
