@@ -33,6 +33,12 @@ Result<Table> load_table() {
   for (auto it = raw.begin(); it != raw.end(); ++it) {
     if (it.key() == "meta" || !it->is_object()) continue;
     OverrideField f;
+    if (it->contains("min") && it->at("min").is_number()) {
+      f.min = it->at("min").get<double>();
+    }
+    if (it->contains("max") && it->at("max").is_number()) {
+      f.max = it->at("max").get<double>();
+    }
     if (const Json* ty = it->contains("type") ? &it->at("type") : nullptr; ty && ty->is_string())
       f.type = ty->get_ref<const std::string&>();
     if (const Json* u = it->contains("unit") ? &it->at("unit") : nullptr; u && u->is_string())

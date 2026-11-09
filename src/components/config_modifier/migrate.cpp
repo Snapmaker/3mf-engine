@@ -1,6 +1,7 @@
 #include "components/config_modifier/migrate.h"
 
 #include <algorithm>
+#include <cmath>
 #include <map>
 #include <optional>
 #include <set>
@@ -229,8 +230,23 @@ FieldDiff apply_field(const FieldRule& rule, const Json& source, const Json& tmp
   std::string action = rule.action;
   Json out_val = src_val;
   std::string note;
+  const auto field = override_field(rule.name);
+  if (field && field.value() && (field.value()->min || field.value()->max)) {
+    const auto& bounds = *field.value();
+    const auto number = to_num(src_val);
+    if (number &&
+        (!std::isfinite(*number) || (bounds.min && *number < *bounds.min) || (bounds.max && *number > *bounds.max))) {
+      FieldDiff d{rule.name, rule.group, "skip", source.at(key), tpl_val, tpl_val, "", ""};
+      const std::string lower = bounds.min ? Json(*bounds.min).dump() : "-inf";
+      const std::string upper = bounds.max ? Json(*bounds.max).dump() : "inf";
+      d.note = "source value out of range [" + lower + ", " + upper + "]; not migrated, baseline kept";
+      return d;
+    }
+  }
   if (collapsed) {
-    if (action == "copy") action = "collapse_then_copy";
+    if (action == "copy") {
+      action = "collapse_then_copy";
+    }
     note = "multi-extruder array collapsed to first element";
   }
 

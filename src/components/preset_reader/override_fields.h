@@ -22,6 +22,8 @@ namespace u1c {
 struct OverrideField {
   std::string type;  // coFloat / coBool / coEnum / coFloats / coString / ...
   std::string unit;  // sidetext display unit (may be empty)
+  std::optional<double> min;
+  std::optional<double> max;
   std::vector<std::string> enum_values;  // legal values (always present for coEnum; gui dropdown keys may carry them)
   std::string role;  // slot name (nozzle/filament_preset/process_preset — kernel
                      // slot keys); empty = process key written directly (same for layer_height)

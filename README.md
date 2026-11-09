@@ -81,6 +81,14 @@ flat settings and color/painting options. 3MF options accept:
   `rules/orca_override_fields.json`. Values use their on-disk types, usually
   strings; numeric values are not automatically converted to strings.
 
+During process migration, numeric source values outside the field table's
+inclusive `min`/`max` bounds are skipped. The target baseline is preserved;
+`craft.diffs` records `action: "skip"`, the source and baseline values, and
+the permitted range in `note`. Non-finite numeric values are also skipped.
+This check applies to migrated source values, not explicit flat overrides.
+Hosts supplying the field table must refresh its bounds when parameter
+definitions change.
+
 For example:
 
 ```cpp

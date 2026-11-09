@@ -339,12 +339,12 @@ void test_filament_mapping() {
 
 }  // namespace
 
-int main() {
+int main(int argc, char** argv) {
   namespace fs = std::filesystem;
   std::string tmp = (fs::temp_directory_path() / "u1c_threemf_buffer_test").string();
   u1c::fsio::make_dirs(tmp);
   test_probe(tmp + "/probe.3mf");
-  u1c::init(exe_asset_root(), exe_presets_dir());
+  u1c::init(argc > 1 ? argv[1] : exe_asset_root(), argc > 2 ? argv[2] : exe_presets_dir());
   test_filament_mapping();
 
   std::string src = tmp + "/src.3mf";
@@ -588,6 +588,42 @@ int main() {
     check(none.ok && none.walls != "17" && none.report["craft"].value("total", -1) == 0 &&
               has_warning(none.report, "no different_settings_to_system"),
           "8.5 modified without a source diff list warns and migrates nothing");
+
+    // Invalid migrated values must leave the system baseline intact.
+    for (const std::string mode : {"modified", "full"}) {
+      for (const std::string density : {"-1%", "101%"}) {
+        auto doc = u1c::ThreemfDoc::load_raw(listed.data(), listed.size());
+        auto cfg = doc.value().get_json("Metadata/project_settings.config").value();
+        cfg["wall_loops"] = "-1";
+        cfg["sparse_infill_density"] = density;
+        cfg["different_settings_to_system"] = u1c::Json::array({"wall_loops;sparse_infill_density", "", ""});
+        doc.value().set_json("Metadata/project_settings.config", cfg);
+        Out invalid = run_mode(doc.value().pack().value(), u1c::Json{{"conversion_mode", mode}});
+        check(invalid.ok && invalid.walls == sys.walls && invalid.density == sys.density,
+              "8.8 out-of-range values preserve baseline", mode + " " + density);
+        int skipped = 0;
+        for (const auto& diff : invalid.report["craft"]["diffs"]) {
+          if (diff["field"] == "wall_loops" || diff["field"] == "sparse_infill_density") {
+            const bool expected_source =
+                diff["field"] == "wall_loops" ? diff["source_value"] == "-1" : diff["source_value"] == density;
+            if (diff["action"] == "skip" && expected_source && diff["out_value"] == diff["template_value"] &&
+                diff["note"].get<std::string>().find("out of range [") != std::string::npos) {
+              ++skipped;
+            }
+          }
+        }
+        check(skipped == 2, "8.9 report records skipped values, bounds and baseline");
+      }
+    }
+    for (const std::string density : {"0%", "100%"}) {
+      auto doc = u1c::ThreemfDoc::load_raw(listed.data(), listed.size());
+      auto cfg = doc.value().get_json("Metadata/project_settings.config").value();
+      cfg["sparse_infill_density"] = density;
+      cfg["different_settings_to_system"] = u1c::Json::array({"sparse_infill_density", "", ""});
+      doc.value().set_json("Metadata/project_settings.config", cfg);
+      Out boundary = run_mode(doc.value().pack().value(), u1c::Json{{"conversion_mode", "modified"}});
+      check(boundary.ok && boundary.density == density, "8.10 inclusive range boundary is migrated", density);
+    }
 
     Out over = run_mode(listed, u1c::Json{{"wall_loops", "9"}});
     check(over.ok && over.walls == "9", "8.6 flat overrides still apply in system mode");
