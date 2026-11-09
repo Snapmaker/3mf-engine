@@ -276,3 +276,10 @@ Kernel-generated files can also carry a Snapmaker Application marker.
 This changes the C++ return type and DLL ABI: rebuild the DLL and C++ hosts
 together, and replace old `result.value()` source-form reads with
 `result.value().form`. The C ABI `u1c_probe_3mf` retains its 0/1 source-form result.
+
+Project migration uses the same in-memory source classifier as `probe_3mf`.
+Mixed slots still take precedence over definition rows. For rows, a classified
+Creality source selects Creality numbering; other known producers use Snapmaker
+numbering. Creality-specific tokens only infer numbering for unknown producers,
+with a warning. Conflicting tokens in known non-Creality files also produce a
+warning and cannot override the classified source's numbering.

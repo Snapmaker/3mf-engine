@@ -1302,6 +1302,33 @@ int main() {
       check(numbered && contains(output_doc(numbered.value()).get_text("Metadata/model_settings.config"),
                                  "key=\"extruder\" value=\"3\""),
             "12.14 Creality numbering uses the source Application");
+      rows["mixed_filament_definitions"] = "0,2,1,1,50,0,p0;1,2,1,1,30";
+      rows["printer_model"] = "Snapmaker U1";
+      rows["filament_colour_mode"] = u1c::Json::array({"single", "single"});
+      const std::string kThirdExtruder =
+          "<config><object id=\"1\"><metadata key=\"extruder\" value=\"3\"/></object></config>";
+      for (const char* application : {"Snapmaker_Orca-2.4.0", "BambuStudio-2.3.6", "OrcaSlicer-2.4.2"}) {
+        auto consistent = convert_project(model_with(metadata_of(application)), kThirdExtruder, rows);
+        check(consistent &&
+                  contains(output_doc(consistent.value()).get_text("Metadata/model_settings.config"),
+                           "key=\"extruder\" value=\"3\"") &&
+                  warned(consistent.value().report, "tokens conflict with source slicer"),
+              "known source numbering overrides foreign tokens", application);
+      }
+      auto unknown = convert_project(model_with(""), kFourthExtruder, rows);
+      check(unknown &&
+                contains(output_doc(unknown.value()).get_text("Metadata/model_settings.config"),
+                         "key=\"extruder\" value=\"3\"") &&
+                warned(unknown.value().report, "numbering inferred from row tokens"),
+            "unknown source retains token-based numbering fallback");
+      auto upstream = convert_project(
+          model_with(metadata_of("BambuStudio-02.06.00.51") + "<metadata name=\"OrcaSlicer\">2.4.2</metadata>"),
+          kThirdExtruder, rows);
+      check(upstream &&
+                contains(output_doc(upstream.value()).get_text("Metadata/model_settings.config"),
+                         "key=\"extruder\" value=\"3\"") &&
+                warned(upstream.value().report, "tokens conflict with source slicer"),
+            "upstream Orca on U1 uses shared classification during migration");
     }
 
     // ---- 11. per-object layer and brim files ------------------------------------------

@@ -852,18 +852,13 @@ Result<Json> convert_generic(const ThreemfOptions& req, const ThreemfDoc& doc, c
 
 }  // namespace u1c::conv::detail
 
-namespace u1c::conv {
+namespace u1c::conv::detail {
 
-Result<ThreemfProbe> probe_3mf(const std::string& path) {
+Result<ThreemfProbe> probe_document(const ThreemfDoc& doc) {
   return guarded([&]() -> Result<ThreemfProbe> {
-    auto loaded = ThreemfDoc::load_raw(path);
-    if (!loaded) {
-      return fail(loaded.error());
-    }
-    const auto& doc = loaded.value();
     ThreemfProbe probe;
     probe.form = doc.has(PROJECT_SETTINGS) ? SourceForm::Project : SourceForm::GenericModel;
-    auto root = detail::find_root_model(doc);
+    auto root = find_root_model(doc);
     if (!root) {
       return fail(root.error());
     }
@@ -916,6 +911,20 @@ Result<ThreemfProbe> probe_3mf(const std::string& path) {
       }
     }
     return probe;
+  });
+}
+
+}  // namespace u1c::conv::detail
+
+namespace u1c::conv {
+
+Result<ThreemfProbe> probe_3mf(const std::string& path) {
+  return guarded([&]() -> Result<ThreemfProbe> {
+    auto doc = ThreemfDoc::load_raw(path);
+    if (!doc) {
+      return fail(doc.error());
+    }
+    return detail::probe_document(doc.value());
   });
 }
 

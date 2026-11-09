@@ -10,6 +10,7 @@
 
 #include "base/threemf.h"
 #include "u1c/json.hpp"
+#include "u1c/converters.hpp"
 
 namespace u1c::mixed {
 
@@ -23,8 +24,8 @@ struct Plan {
   std::vector<std::string> warnings;
 };
 
-/** @param application Source Application metadata; a Creality prefix selects its numbering. */
-Plan make_plan(const Json& source_cfg, std::string_view application, int slot_count);
+/** @param slicer Shared source classification; only Unknown permits token-based numbering inference. */
+Plan make_plan(const Json& source_cfg, conv::SourceSlicer slicer, int slot_count);
 
 /** @brief Writes definitions and tuning options; narrows flush tables when slots were removed. */
 void apply_config(Json& out_cfg, const Json& source_cfg, const Plan& plan);

@@ -462,13 +462,20 @@ Row build_row(const RawRow& raw, int physical, const std::string& name, std::vec
 }
 
 /** @brief Creality numbers incomplete rows too, Snapmaker only available ones; numbers are rebuilt. */
-void plan_from_rows(std::string_view definitions, std::string_view application, Plan& plan) {
+void plan_from_rows(std::string_view definitions, conv::SourceSlicer slicer, Plan& plan) {
   const int physical = plan.source_slots;
   std::vector<std::optional<RawRow>> parsed;
   for (std::string_view text : split(definitions, ";"))
     if (!trim(text).empty()) parsed.push_back(parse_row(text));
-  bool creality = application.substr(0, 8) == "Creality";
-  for (const auto& raw : parsed) creality = creality || (raw && raw->creality_tokens);
+  const bool creality_tokens =
+      std::any_of(parsed.begin(), parsed.end(), [](const auto& raw) { return raw && raw->creality_tokens; });
+  const bool inferred = slicer == conv::SourceSlicer::Unknown && creality_tokens;
+  const bool creality = slicer == conv::SourceSlicer::Creality || inferred;
+  if (inferred) {
+    plan.warnings.push_back("unknown source slicer; Creality mixed filament numbering inferred from row tokens");
+  } else if (creality_tokens && !creality) {
+    plan.warnings.push_back("Creality mixed filament tokens conflict with source slicer; source numbering was kept");
+  }
 
   plan.numbers.resize(static_cast<size_t>(physical) + 1);
   for (int number = 0; number <= physical; ++number) plan.numbers[static_cast<size_t>(number)] = number;
@@ -637,7 +644,7 @@ void narrow_flush_tables(Json& out_cfg, const Json& source_cfg, const Plan& plan
 
 }  // namespace
 
-Plan make_plan(const Json& source_cfg, std::string_view application, int slot_count) {
+Plan make_plan(const Json& source_cfg, conv::SourceSlicer slicer, int slot_count) {
   Plan plan;
   plan.source_slots = slot_count;
   const std::vector<bool> mixed = flag_list(source_cfg, "filament_is_mixed");
@@ -652,7 +659,7 @@ Plan make_plan(const Json& source_cfg, std::string_view application, int slot_co
       plan.warnings.push_back("mixed_filament_definitions next to mixed filament slots; the slots were used");
     plan_from_slots(source_cfg, mixed, plan);
   } else if (!trim(definitions).empty()) {
-    plan_from_rows(definitions, application, plan);
+    plan_from_rows(definitions, slicer, plan);
   } else {
     return plan;
   }

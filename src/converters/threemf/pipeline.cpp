@@ -15,6 +15,7 @@
 #include "components/config_modifier/config_modifier.h"
 #include "components/config_modifier/filament.h"
 #include "converters/threemf/geometry.h"
+#include "converters/threemf/generic.h"
 #include "converters/threemf/mixed_filament.h"
 #include "converters/threemf/project_carry.h"
 #include "converters/threemf/source_validation.h"
@@ -320,15 +321,6 @@ Json action_counts(const std::vector<FieldDiff>& diffs) {
   return counts;
 }
 
-/** @return The root model's Application metadata; empty when absent. */
-std::string source_application(const ThreemfDoc& doc) {
-  const std::string* model = doc.get_text(MODEL);
-  if (!model) return "";
-  for (const auto& [name, value] : find_metadata_nodes(*model))
-    if (name == "Application") return text::py_strip(value);
-  return "";
-}
-
 }  // namespace
 
 Result<void> open_source(ConversionContext& ctx) {
@@ -343,8 +335,11 @@ Result<void> open_source_doc(ConversionContext& ctx, ThreemfDoc doc) {
   if (!cfg) return fail(cfg.error());
   ctx.source_cfg = std::move(cfg.value());
   ctx.slots = fil::analyze_source(ctx.source_cfg, ctx.rules);
-  ctx.mix_plan = mixed::make_plan(ctx.source_cfg, source_application(*ctx.source_doc),
-                                  static_cast<int>(ctx.slots.size()));
+  auto source = conv::detail::probe_document(*ctx.source_doc);
+  if (!source) {
+    return fail(source.error());
+  }
+  ctx.mix_plan = mixed::make_plan(ctx.source_cfg, source.value().slicer, static_cast<int>(ctx.slots.size()));
   ctx.warnings.insert(ctx.warnings.end(), ctx.mix_plan.warnings.begin(), ctx.mix_plan.warnings.end());
   for (auto it = ctx.mix_plan.removed_slots.rbegin(); it != ctx.mix_plan.removed_slots.rend(); ++it)
     ctx.slots.erase(ctx.slots.begin() + *it);
