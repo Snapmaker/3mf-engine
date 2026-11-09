@@ -35,15 +35,30 @@ struct SourceSlot {
   std::string color;     // normalized #RRGGBB
   std::string match_name;       // source identity retained for exact matching
   std::string source_category;  // detected category before user overrides
+  std::string source_preset;  // source preset identity including its brand
 };
 
+// 耗材槽位分配方案
 struct FilamentPlan {
+  // 输出耗材槽数量
   int out_count = 0;
+  
+  // 每个输出槽的代表耗材，包含材质类别、颜色、源名称等
   std::vector<SourceSlot> slots;       // representative source slot per output slot
+  
+  // 每个输出槽对应的源槽索引，索引从 0 开始
   std::vector<std::vector<int>> groups;  // source slot indices per output slot
+
+  // 耗材合并详情，用于转换报告
   Json merges = Json::array();         // merge details (for the report)
+
+  // 是否发生超过色差阈值的强制合并
   bool forced = false;                 // whether forced merge beyond the threshold occurred
+
+  // 本次分配方式，例如直接保留、聚类、强制合并
   std::string status = "direct";       // direct / trim / cluster / forced_merge
+
+  // 混色场景下，源耗材编号到输出编号的映射
   std::vector<int> source_numbers;     // source filament number -> output number; empty = no mixing
 };
 
@@ -57,7 +72,7 @@ FilamentPlan align_count(const std::vector<SourceSlot>& slots, int target_m,
 
 // ── preset-driven generation (14.5) ──────────────────────────────────────
 
-/** @return Compatible Snapmaker exact/base, Generic base, or Generic PLA, in that order */
+/** @return Compatible same-name preset, then Snapmaker exact/base, Generic base, or Generic PLA. */
 Result<const presets::FilamentPreset*> select_preset(const SourceSlot& slot, const Rules& rules,
                                                      const std::string& printer,
                                                      const std::vector<presets::FilamentPreset>& candidates,

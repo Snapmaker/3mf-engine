@@ -265,7 +265,7 @@ filament_subtypes:
 # ── Filament dynamic template mapping (preset-driven, no slot pairing) ──
 filament_dynamic:
   # Explicit base families only; unavailable or incompatible families fall through
-  # Matching order: Snapmaker same name, Snapmaker base, Generic base, Generic PLA
+  # Matching order: same preset name, Snapmaker material name, Snapmaker base, Generic base, Generic PLA
   category_presets:
     PLA: "Snapmaker PLA Basic"
     PETG: "Snapmaker PETG"

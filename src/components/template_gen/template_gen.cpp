@@ -74,6 +74,7 @@ Result<LoadedTemplate> load_template(const std::optional<std::string>& template_
   return out;
 }
 
+// 以模板配置为起点，依次叠加目标机器预设、工艺预设，生成后续迁移使用的配置基准
 Result<Overlays> apply_overlays(const Json& template_cfg, const std::string& machine_id,
                                 const std::string& process_preset_id) {
   // Template → machine chain full overlay → process chain full overlay (per-key
@@ -85,9 +86,13 @@ Result<Overlays> apply_overlays(const Json& template_cfg, const std::string& mac
   // process chain applied (typical source: suggest_for falls back to the
   // default table for machine variants with an empty process table; cross-scope
   // ids are intercepted here)
+
+  // 查找机器预设
   const mpres::MachinePreset* machine = mpres::lookup(machine_id);
   if (!machine)
     return fail(ErrKind::InvalidArgument, "unknown machine: " + machine_id);
+  
+  // 查找工艺预设
   const ppres::ProcessPreset* preset = ppres::lookup(process_preset_id, machine_id);
   if (!preset) {
     std::vector<std::string> ids;
@@ -96,10 +101,13 @@ Result<Overlays> apply_overlays(const Json& template_cfg, const std::string& mac
                 "process preset " + process_preset_id + " unavailable in machine " + machine_id +
                     " scope (available: " + join(" / ", ids) + ")");
   }
+
+  // 复制模板，依次覆盖
   Overlays out;
   out.cfg = template_cfg;
   out.mkeys = mpres::apply_machine_overlay(out.cfg, *machine);
   out.pkeys = ppres::apply_process_overlay(out.cfg, *preset);
+
   return out;
 }
 

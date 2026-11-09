@@ -164,9 +164,12 @@ snapshot is likewise maintained by each host repo.
 ## Automatic Filament Mapping
 
 Project migration selects a preset compatible with the target machine and nozzle
-in this order: Snapmaker with the same material name, the registered Snapmaker
+in this order: the same preset name across all compatible brands, Snapmaker with
+the same material name, the registered Snapmaker
 base family for the category, the registered Generic base family, then Generic
-PLA. Unknown subtypes retain their names for exact matching; unknown categories
+PLA. Same-preset matching preserves the brand, ignores case and machine qualifiers
+after `@`, and reports tier 1. Category overrides disable both exact-name stages.
+Unknown subtypes retain their names for exact matching; unknown categories
 skip the two category stages. An unavailable compatible Generic PLA is an error.
 
 `filament_dynamic.category_presets` and `generic_category_presets` in the migration

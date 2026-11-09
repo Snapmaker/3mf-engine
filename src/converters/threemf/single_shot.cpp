@@ -87,28 +87,36 @@ Result<Json> run_threemf(const ThreemfOptions& req, const std::string& source_pa
   ConversionContext ctx;
   ctx.source_path = source_path;
   ctx.craft_mode = req.conversion_mode;
+  
   Result<Rules> rules = load_rules(req.rules_path);  // rules before source (error-order contract)
   if (!rules) return fail(rules.error());
   ctx.rules = std::move(rules.value());
+  
   Result<ThreemfDoc> doc = source_bytes
                                ? ThreemfDoc::load_raw(source_bytes->data(), source_bytes->size())
                                : ThreemfDoc::load_raw(source_path);
   if (!doc) return fail(doc.error());
+
+  // 源文件没有 project_settings.config
   if (!doc.value().has(PROJECT_SETTINGS)) {
     auto report = detail::convert_generic(req, doc.value(), out_path, out_buf);
     if (report && !source_path.empty()) report.value()["source"] = source_path;
     return report;
   }
+
   if (Result<void> opened = pipe::open_source_doc(ctx, std::move(doc.value())); !opened)
     return fail(opened.error());
+  
   auto tmpl_r = tgen::load_template(
       req.template_path.empty() ? std::nullopt : std::optional<std::string>(req.template_path));
   if (!tmpl_r) return fail(tmpl_r.error());
+  
   tgen::LoadedTemplate tmpl = std::move(tmpl_r.value());
   ctx.template_path = std::move(tmpl.path);
   ctx.template_doc = std::move(tmpl.doc);
   ctx.template_cfg = std::move(tmpl.cfg);
   ctx.template_m = tmpl.m;
+  
   if (req.machine_id) {
     Result<void> ok = pipe::apply_machine_selection(ctx, *req.machine_id);
     if (!ok) return fail(ok.error());

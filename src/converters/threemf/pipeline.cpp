@@ -329,26 +329,35 @@ Result<void> open_source(ConversionContext& ctx) {
   return open_source_doc(ctx, std::move(doc.value()));
 }
 
+// 接收已经加载的源 3MF 文档，分析耗材和打印配置，为后续转换准备 ConversionContext
 Result<void> open_source_doc(ConversionContext& ctx, ThreemfDoc doc) {
   ctx.source_doc = std::move(doc);
+  
   Result<Json> cfg = ctx.source_doc->get_json("Metadata/project_settings.config");
   if (!cfg) return fail(cfg.error());
   ctx.source_cfg = std::move(cfg.value());
+
+  // 从源配置识别出的耗材槽位
   ctx.slots = fil::analyze_source(ctx.source_cfg, ctx.rules);
   auto source = conv::detail::probe_document(*ctx.source_doc);
   if (!source) {
     return fail(source.error());
   }
   ctx.mix_plan = mixed::make_plan(ctx.source_cfg, source.value().slicer, static_cast<int>(ctx.slots.size()));
+  // 添加混色分析的 warning 
   ctx.warnings.insert(ctx.warnings.end(), ctx.mix_plan.warnings.begin(), ctx.mix_plan.warnings.end());
+  
   for (auto it = ctx.mix_plan.removed_slots.rbegin(); it != ctx.mix_plan.removed_slots.rend(); ++it)
     ctx.slots.erase(ctx.slots.begin() + *it);
+  
   if (ctx.slots.empty())
     return fail(ErrKind::InvalidArgument, "source file has no recognizable filament slots");
+  
   ctx.source_printer = str_or(ctx.source_cfg, "printer_settings_id", "");
   ctx.detected_nozzle = mpres::detect_nozzle(ctx.source_cfg, &ctx.warnings);
   ctx.machine_id = mpres::variant_for_nozzle(ctx.detected_nozzle, &ctx.warnings).id;
   ctx.process_preset_id = ppres::suggest_for(ctx.source_cfg, ctx.machine_id).id;
+  
   return {};
 }
 

@@ -253,7 +253,10 @@ std::string detect_nozzle(const Json& source_cfg, std::vector<std::string>* warn
 }
 
 std::vector<std::string> apply_machine_overlay(Json& cfg, const MachinePreset& machine) {
+  // 用解析后的机器配置覆盖目标配置
   std::vector<std::string> written = presets::overlay_chain(cfg, machine.config, MACHINE_OVERLAY_SKIP);
+
+  // 显示设置机器 id 和兼容打印机
   cfg["printer_settings_id"] = machine.id;
   cfg["print_compatible_printers"] = Json::array({machine.id});
   return written;

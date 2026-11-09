@@ -72,6 +72,11 @@ int flow_step_count(const presets::FilamentPreset& preset) {
   return static_cast<int>(support->size());
 }
 
+/** @return Case-insensitive preset identity, preserving the brand and excluding machine qualifiers. */
+std::string preset_identity(const std::string& value) {
+  return text::py_lower_ascii(text::py_strip(value.substr(0, value.find('@'))));
+}
+
 /** @return Case-insensitive material identity without machine qualifiers */
 std::string material_name(const std::string& value) {
   std::string name = text::py_lower_ascii(text::py_strip(value.substr(0, value.find('@'))));
@@ -206,6 +211,7 @@ std::vector<SourceSlot> analyze_source(const Json& cfg, const Rules& rules) {
                                   i < nn ? fmt::py_str((*names)[i]) : "");
     const std::string raw_name = material_name(s.type_raw);
     const std::string source_name = i < nn ? fmt::py_str((*names)[i]) : "";
+    s.source_preset = preset_identity(source_name);
     std::string preset_name = material_name(source_name);
     if (!raw_name.empty() && source_category(preset_name, rules).empty() && preset_name.rfind(raw_name, 0) != 0) {
       const size_t material_pos = preset_name.find("-" + raw_name);
@@ -338,6 +344,23 @@ Result<const presets::FilamentPreset*> select_preset(const SourceSlot& slot, con
     return best;
   };
   if (slot.category == slot.source_category) {
+    const presets::FilamentPreset* same_name = nullptr;
+    if (!slot.source_preset.empty()) {
+      for (const auto& p : candidates) {
+        if (preset_identity(p.id) == slot.source_preset &&
+            std::find(p.compatible_printers.begin(), p.compatible_printers.end(), printer) !=
+                p.compatible_printers.end() &&
+            (!same_name || p.id < same_name->id)) {
+          same_name = &p;
+        }
+      }
+    }
+    if (same_name) {
+      if (tier) {
+        *tier = 1;
+      }
+      return same_name;
+    }
     if (const auto* exact = find("Snapmaker", slot.match_name)) {
       if (tier) {
         *tier = 1;

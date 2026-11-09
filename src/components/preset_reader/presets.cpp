@@ -114,15 +114,25 @@ std::vector<std::string> overlay_chain(Json& cfg, const Json& resolved,
   std::vector<std::string> written;
   for (auto it = resolved.begin(); it != resolved.end(); ++it) {
     const std::string& k = it.key();
+    // 在 skip 中或者目标 cfg 中没有该字段
     if (skip.count(k) || !cfg.contains(k)) continue;
+    
     Json v = it.value();
     const Json& cur = cfg[k];
+
+    // 预设值是单元素数组，目标是非数组，取第一个元素
     if (v.is_array() && v.size() == 1 && !cur.is_array()) v = v[0];
+
+    // 一方是数组，另一方不是
     if (v.is_array() != cur.is_array()) continue;
+
+    // 都是数组，但是长度不一样
     if (v.is_array() && v.size() != cur.size()) continue;
+
     cfg[k] = std::move(v);
     written.push_back(k);
   }
+  
   return written;
 }
 

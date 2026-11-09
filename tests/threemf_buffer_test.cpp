@@ -307,6 +307,28 @@ void test_filament_mapping() {
   std::reverse(candidates.begin(), candidates.end());
   verify("mapping is independent of candidate order", "Snapmaker ABS @U1", "tier 2");
 
+  slot = analyze("PLA", "  gEnErIc PLA @Source Printer  ");
+  candidates = {candidate("Snapmaker PLA @U1"), candidate("Snapmaker PLA Basic @U1"),
+                candidate("Generic PLA @U1 0.4 nozzle", false), candidate("Generic PLA @U1 0.6 nozzle")};
+  verify("mapping preserves compatible Generic identity before Snapmaker", "Generic PLA @U1 0.6 nozzle", "");
+  int exact_tier = 0;
+  u1c::fil::select_preset(slot, rules, machine, candidates, nullptr, &exact_tier);
+  check(exact_tier == 1, "mapping same preset identity reports tier 1");
+  std::reverse(candidates.begin(), candidates.end());
+  verify("mapping same-name selection ignores candidate order", "Generic PLA @U1 0.6 nozzle", "");
+  candidates.erase(candidates.begin());
+  verify("mapping incompatible same name uses existing exact fallback", "Snapmaker PLA @U1", "");
+  candidates.pop_back();
+  verify("mapping missing same name uses existing category fallback", "Snapmaker PLA Basic @U1", "tier 2");
+
+  slot = analyze("PLA", "OtherBrand PLA @Source Printer");
+  candidates = {candidate("Snapmaker PLA Basic @U1"), candidate("OtherBrand PLA @U1 0.6 nozzle"),
+                candidate("Generic PLA @U1 0.6 nozzle")};
+  verify("mapping searches all compatible brands for same name", "OtherBrand PLA @U1 0.6 nozzle", "");
+  slot.category = "ABS";
+  candidates.push_back(candidate("Snapmaker ABS @U1"));
+  verify("mapping category override disables same preset identity", "Snapmaker ABS @U1", "tier 2");
+
   u1c::ConversionContext ctx;
   ctx.machine_id = machine;
   ctx.slots.push_back(slot);
@@ -1207,6 +1229,24 @@ int main() {
       const std::vector<std::string> presets(7, "Generic PLA");
       auto picked = convert_project(kModel, kSettings, kMaterials, {}, u1c::Json{{"filament_presets", presets}});
       check(picked && !warned(picked.value().report, "has no matching"), "13.12 user-selected presets do not warn");
+    }
+
+    {
+      const u1c::Json materials = {{"filament_type", {"PLA"}},
+                                   {"filament_colour", {"#123456"}},
+                                   {"filament_settings_id", {"Generic PLA @Source Printer"}}};
+      auto converted = convert_project(painted_model("4"), kSettings, materials);
+      check(converted.has_value(), "same-name mapping converts Generic PLA project",
+            converted ? "" : converted.error().message);
+      if (converted) {
+        const auto cfg = output_cfg(converted.value());
+        check(cfg["filament_settings_id"] == u1c::Json::array({"Generic PLA"}),
+              "same-name mapping preserves Generic PLA instead of Snapmaker Basic");
+        check(cfg["filament_colour"] == materials["filament_colour"], "same-name mapping preserves source color");
+        check(converted.value().report["filament_slots"][0]["mapping_tier"] == 1 &&
+                  !warned(converted.value().report, "fallback tier"),
+              "same-name mapping reports exact selection without fallback warning");
+      }
     }
 
     // ---- 12. Application identity -----------------------------------------------------
