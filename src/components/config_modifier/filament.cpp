@@ -2,9 +2,9 @@
 
 #include <algorithm>
 #include <array>
+#include <charconv>
 #include <cmath>
 #include <cstdio>
-#include <cstdlib>
 #include <set>
 
 #include "u1c/error.hpp"
@@ -152,7 +152,11 @@ size_t flow_segment_start(const Json& out_cfg, int slot) {
   size_t start = 0;
   for (int i = 0; i < slot; ++i) {
     const std::string step = fmt::py_str((*steps)[static_cast<size_t>(i)]);
-    const int count = std::atoi(step.c_str());
+    int count = 1;
+    const auto parsed = std::from_chars(step.data(), step.data() + step.size(), count);
+    if (parsed.ec != std::errc() || parsed.ptr != step.data() + step.size()) {
+      count = 1;
+    }
     start += static_cast<size_t>(std::max(count, 1));
   }
   return start;
@@ -176,13 +180,16 @@ double delta_e(const std::string& a, const std::string& b) {
   return std::sqrt(dx * dx + dy * dy + dz * dz);
 }
 
+// 从源 3MF 的配置中提取耗材信息，整理成按源槽位排列的 SourceSlot 列表，供后续耗材预设匹配和槽位分配使用
 std::vector<SourceSlot> analyze_source(const Json& cfg, const Rules& rules) {
   auto types_it = cfg.find("filament_type");
   auto colors_it = cfg.find("filament_colour");
   auto names_it = cfg.find("filament_settings_id");
+  
   const Json* types = types_it != cfg.end() ? &*types_it : nullptr;
   const Json* colors = colors_it != cfg.end() ? &*colors_it : nullptr;
   const Json* names = names_it != cfg.end() ? &*names_it : nullptr;
+  
   // Scalars (single-toolhead non-array notation) treated as single-element
   // arrays — otherwise silently degrade to default PLA/gray
   Json types1, colors1, names1;
@@ -194,15 +201,19 @@ std::vector<SourceSlot> analyze_source(const Json& cfg, const Rules& rules) {
   types = scalar_as1(types, types1);
   colors = scalar_as1(colors, colors1);
   names = scalar_as1(names, names1);
+
+  // 确定槽位数量
   size_t nt = (types && types->is_array()) ? types->size() : 0;
   size_t nc = (colors && colors->is_array()) ? colors->size() : 0;
   size_t nn = (names && names->is_array()) ? names->size() : 0;
   size_t n = std::max(nt, nc);
   if (n == 0) n = 1;
+  
   std::vector<SourceSlot> slots;
   slots.reserve(n);
   for (size_t i = 0; i < n; ++i) {
     SourceSlot s;
+    
     s.index = static_cast<int>(i);
     s.type_raw = i < nt ? fmt::py_str((*types)[i]) : "";
     // Real Bambu 3MFs usually write only the broad category in filament_type;
@@ -233,6 +244,7 @@ std::vector<SourceSlot> analyze_source(const Json& cfg, const Rules& rules) {
     s.color = normalize_color(i < nc ? fmt::py_str((*colors)[i]) : "");
     slots.push_back(std::move(s));
   }
+
   return slots;
 }
 
@@ -267,33 +279,36 @@ FilamentPlan align_count(const std::vector<SourceSlot>& slots, int target_m,
   // target_m<=0 (template has no filament slots): no forced merge, keep the
   // original clusters — self-merging a single cluster would produce an empty
   // filament plan with 0 output slots
-  if (target_m > 0)
-  while (static_cast<int>(clusters.size()) > target_m) {
-    // Find the two closest clusters and force-merge (representative color from
-    // the larger cluster); strict less-than keeps the first minimum
-    bool has = false;
-    double best_d = 0;
-    size_t best_i = 0, best_j = 0;
-    for (size_t i = 0; i < clusters.size(); ++i) {
-      for (size_t j = i + 1; j < clusters.size(); ++j) {
-        double d = delta_e(clusters[i][0].color, clusters[j][0].color);
-        if (!has || d < best_d) {
-          has = true;
-          best_d = d;
-          best_i = i;
-          best_j = j;
+  if (target_m > 0) {
+    while (static_cast<int>(clusters.size()) > target_m) {
+      // Find the two closest clusters and force-merge (representative color from
+      // the larger cluster); strict less-than keeps the first minimum
+      bool has = false;
+      double best_d = 0;
+      size_t best_i = 0, best_j = 0;
+      for (size_t i = 0; i < clusters.size(); ++i) {
+        for (size_t j = i + 1; j < clusters.size(); ++j) {
+          double d = delta_e(clusters[i][0].color, clusters[j][0].color);
+          if (!has || d < best_d) {
+            has = true;
+            best_d = d;
+            best_i = i;
+            best_j = j;
+          }
         }
       }
+      std::vector<SourceSlot>& big = clusters[best_i];
+      std::vector<SourceSlot>& small = clusters[best_j];
+      if (big.size() < small.size()) {
+        std::swap(big, small);
+      }
+      // clusters[i] = big + small (concatenated back into i, j popped)
+      std::vector<SourceSlot> merged = std::move(big);
+      merged.insert(merged.end(), small.begin(), small.end());
+      clusters[best_i] = std::move(merged);
+      clusters.erase(clusters.begin() + static_cast<long>(best_j));
+      forced = true;
     }
-    std::vector<SourceSlot>& big = clusters[best_i];
-    std::vector<SourceSlot>& small = clusters[best_j];
-    if (big.size() < small.size()) std::swap(big, small);
-    // clusters[i] = big + small (concatenated back into i, j popped)
-    std::vector<SourceSlot> merged = std::move(big);
-    merged.insert(merged.end(), small.begin(), small.end());
-    clusters[best_i] = std::move(merged);
-    clusters.erase(clusters.begin() + static_cast<long>(best_j));
-    forced = true;
   }
 
   for (const auto& cl : clusters) {
@@ -541,8 +556,6 @@ Result<void> apply_filaments(Json& out_cfg, const FilamentPlan& plan,
         size_t take = static_cast<size_t>(k) * static_cast<size_t>(k);
         for (size_t i = 0; i < value.size() && i < take; ++i) sliced.push_back(value[i]);
         out_cfg[key] = sliced;
-      } else if (value.is_array()) {
-        out_cfg[key] = value;
       } else {
         out_cfg[key] = value;
       }

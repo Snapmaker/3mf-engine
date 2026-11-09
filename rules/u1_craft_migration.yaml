@@ -185,6 +185,7 @@ craft_fields:
 # ── Filament type mapping (Bambu subtype → Snapmaker Orca subtype) ──
 # Matching normalizes first (lowercase, spaces/underscores to hyphens) then exact/prefix lookup;
 # subtype keys first, major keys last: unregistered subtypes (e.g. PLA Aero) fall back to the major-key prefix.
+# 将源材质名称映射到规范类型
 filament_type_map:
   "PLA-Silk": "PLA Silk"
   "PLA-Matte": "PLA Matte"
@@ -235,6 +236,7 @@ filament_type_map:
   default: "PLA"
 
 # ── Snapmaker Orca subtype → major category (for output category / color clustering / UI dropdown) ──
+# 定义细分类型所属的大类
 filament_subtypes:
   "PLA": PLA
   "PLA Silk": PLA
@@ -266,6 +268,7 @@ filament_subtypes:
 filament_dynamic:
   # Explicit base families only; unavailable or incompatible families fall through
   # Matching order: same preset name, Snapmaker material name, Snapmaker base, Generic base, Generic PLA
+  # 指定各大类的 Snapmaker 基础回退预设
   category_presets:
     PLA: "Snapmaker PLA Basic"
     PETG: "Snapmaker PETG"
@@ -276,6 +279,7 @@ filament_dynamic:
     PC: "Snapmaker PC"
     PVA: "Snapmaker PVA"
     Support: "Snapmaker Support For PLA"
+  # 指定各大类的 Generic 基础回退预设
   generic_category_presets:
     PLA: "Generic PLA"
     PETG: "Generic PETG"

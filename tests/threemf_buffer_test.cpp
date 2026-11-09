@@ -345,6 +345,15 @@ int main(int argc, char** argv) {
   u1c::fsio::make_dirs(tmp);
   test_probe(tmp + "/probe.3mf");
   u1c::init(argc > 1 ? argv[1] : exe_asset_root(), argc > 2 ? argv[2] : exe_presets_dir());
+
+  {
+    const u1c::Json cfg{{"filament_flow_step_size", {"3", "2", "1"}}};
+    check(u1c::fil::flow_segment_start(cfg, 2) == 5, "flow segment sums preceding counts");
+    for (const char* step : {"", "bad", "3x", "99999999999999999999", "0", "-2"}) {
+      const u1c::Json invalid{{"filament_flow_step_size", {step, "2"}}};
+      check(u1c::fil::flow_segment_start(invalid, 2) == 3, "invalid flow step uses one entry", step);
+    }
+  }
   test_filament_mapping();
 
   std::string src = tmp + "/src.3mf";

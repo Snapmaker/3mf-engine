@@ -339,10 +339,14 @@ Result<void> open_source_doc(ConversionContext& ctx, ThreemfDoc doc) {
 
   // 从源配置识别出的耗材槽位
   ctx.slots = fil::analyze_source(ctx.source_cfg, ctx.rules);
+
+  // 识别3mf的文件形态和切片软件来源
   auto source = conv::detail::probe_document(*ctx.source_doc);
   if (!source) {
     return fail(source.error());
   }
+
+  // 创建混色处理的plan
   ctx.mix_plan = mixed::make_plan(ctx.source_cfg, source.value().slicer, static_cast<int>(ctx.slots.size()));
   // 添加混色分析的 warning 
   ctx.warnings.insert(ctx.warnings.end(), ctx.mix_plan.warnings.begin(), ctx.mix_plan.warnings.end());
@@ -353,6 +357,7 @@ Result<void> open_source_doc(ConversionContext& ctx, ThreemfDoc doc) {
   if (ctx.slots.empty())
     return fail(ErrKind::InvalidArgument, "source file has no recognizable filament slots");
   
+  // 确定目标机器和工艺预设
   ctx.source_printer = str_or(ctx.source_cfg, "printer_settings_id", "");
   ctx.detected_nozzle = mpres::detect_nozzle(ctx.source_cfg, &ctx.warnings);
   ctx.machine_id = mpres::variant_for_nozzle(ctx.detected_nozzle, &ctx.warnings).id;
@@ -473,12 +478,12 @@ Result<Json> convert(ConversionContext& ctx, const std::string& out_path,
   // (2) Process migration (14.3 / 14.7): whitelist table ∩ source definitions;
   // baseline = template + machine chain + process chain
   // 按规则迁移工艺参数
-  // 	源配置中有哪些参数被迁移规则允许处理
+  // 源配置中有哪些参数被迁移规则允许处理
   CraftPlan craft_plan = collect_craft_keys(ctx.source_cfg, rules);
   // 	本次模式允许迁移其中哪些参数
   scope_craft_plan(craft_plan, ctx.source_cfg, ctx.craft_mode, ctx.warnings);
 
-  // 	每个参数按什么规则处理，并把结果写到哪里
+  // 每个参数按什么规则处理，并把结果写到哪里
   std::vector<FieldDiff> diffs = migrate_craft(ctx.source_cfg, base_cfg, out_cfg, craft_plan);
   for (const auto& diff : diffs) {
     if (diff.action == "skip") {

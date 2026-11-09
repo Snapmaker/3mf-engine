@@ -258,6 +258,7 @@ void plan_from_slots(const Json& cfg, const std::vector<bool>& mixed, Plan& plan
     plan.rows.push_back(serialize_row(row, plan.rows.size() + 1));
     plan.numbers[slot + 1] = physical + static_cast<int>(plan.rows.size());
   }
+  
   if (!plan.rows.empty())
     plan.warnings.push_back(
         "Bambu Studio mixed filaments split a layer into sublayers; Snapmaker Orca alternates whole layers "
@@ -644,16 +645,24 @@ void narrow_flush_tables(Json& out_cfg, const Json& source_cfg, const Plan& plan
 
 }  // namespace
 
+
+// 把源项目中的混色表示转换成 Snapmaker Orca 的虚拟耗材定义，并建立新旧耗材编号映射
 Plan make_plan(const Json& source_cfg, conv::SourceSlicer slicer, int slot_count) {
   Plan plan;
   plan.source_slots = slot_count;
+
+  // 如果filament_is_mixed存在，从耗材槽位中提取混色定义
   const std::vector<bool> mixed = flag_list(source_cfg, "filament_is_mixed");
   report_multi_colour_spools(source_cfg, mixed, plan);
+
+  // 判断是否有mixed_filament_definitions
   std::string definitions;
   if (auto it = source_cfg.find("mixed_filament_definitions"); it != source_cfg.end() && it->is_string())
     definitions = it->get<std::string>();
 
   const bool has_slots = std::any_of(mixed.begin(), mixed.end(), [](bool flag) { return flag; });
+
+  // 优先使用混色槽位
   if (has_slots) {
     if (!trim(definitions).empty())
       plan.warnings.push_back("mixed_filament_definitions next to mixed filament slots; the slots were used");
@@ -663,9 +672,11 @@ Plan make_plan(const Json& source_cfg, conv::SourceSlicer slicer, int slot_count
   } else {
     return plan;
   }
+
   for (size_t number = 0; number < plan.numbers.size(); ++number)
     plan.renumbered = plan.renumbered || plan.numbers[number] != static_cast<int>(number);
   if (!plan.rows.empty()) plan_settings(source_cfg, plan);
+  
   return plan;
 }
 

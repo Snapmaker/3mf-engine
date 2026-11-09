@@ -264,6 +264,7 @@ Result<std::string> find_root_model(const ThreemfDoc& doc) {
         if (type.size() >= 8 && type.compare(type.size() - 8, 8, "/3dmodel") == 0)
           target = std::string(r.attribute("Target").value());
       });
+
       if (target && !target->empty()) {
         std::string raw = lstrip_slash(*target);
         if (doc.has(raw)) return raw;
@@ -854,22 +855,27 @@ Result<Json> convert_generic(const ThreemfOptions& req, const ThreemfDoc& doc, c
 
 namespace u1c::conv::detail {
 
+// 识别已加载 3MF 的文件形态和来源切片软件，供后续转换逻辑选择兼容处理方式
 Result<ThreemfProbe> probe_document(const ThreemfDoc& doc) {
   return guarded([&]() -> Result<ThreemfProbe> {
     ThreemfProbe probe;
     probe.form = doc.has(PROJECT_SETTINGS) ? SourceForm::Project : SourceForm::GenericModel;
+
     auto root = find_root_model(doc);
     if (!root) {
       return fail(root.error());
     }
+
     const auto* model = doc.get_text(root.value());
     if (!model) {
       return fail(ErrKind::Parse, "3MF root model entry missing: " + root.value());
     }
+
     pugi::xml_document xml;
     if (!xml.load_buffer(model->data(), model->size())) {
       return fail(ErrKind::Parse, "invalid 3MF root model XML");
     }
+
     bool orca = false;
     for (auto node : xml.document_element().children()) {
       const char* name = node.name();
@@ -884,6 +890,7 @@ Result<ThreemfProbe> probe_document(const ThreemfDoc& doc) {
         orca = true;
       }
     }
+
     const auto starts = [&](const char* prefix) { return probe.application.rfind(prefix, 0) == 0; };
     if (starts("Snapmaker_Orca-")) {
       probe.slicer = SourceSlicer::SnapmakerOrca;
@@ -893,15 +900,19 @@ Result<ThreemfProbe> probe_document(const ThreemfDoc& doc) {
       probe.slicer = SourceSlicer::OrcaSlicer;
     } else if (starts("BambuStudio-")) {
       probe.slicer = SourceSlicer::BambuStudio;
+
       if (probe.form == SourceForm::Project) {
         auto settings = doc.get_json(PROJECT_SETTINGS);
         if (!settings) {
           return fail(settings.error());
         }
+
+        // 某些 Snapmaker 项目仍使用 BambuStudio- 标识，进一步进行判断
         const auto& config = settings.value();
         const auto printer = config.find("printer_model");
         const auto mixed = config.find("mixed_filament_definitions");
         const auto colour = config.find("filament_colour_mode");
+        
         if (printer != config.end() && printer->is_string() &&
             printer->get<std::string>().rfind("Snapmaker ", 0) == 0 && mixed != config.end() && mixed->is_string() &&
             colour != config.end() && colour->is_array()) {
@@ -910,6 +921,7 @@ Result<ThreemfProbe> probe_document(const ThreemfDoc& doc) {
         }
       }
     }
+
     return probe;
   });
 }

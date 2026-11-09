@@ -16,11 +16,23 @@ namespace u1c::mixed {
 
 struct Plan {
   int source_slots = 0;
+
+  // 从物理槽列表中移除哪些源混色槽
   std::vector<int> removed_slots;  // 0-based source slots that are virtual
+
+  // 规范化后的虚拟耗材定义
   std::vector<std::string> rows;   // canonical mixed_filament_definitions rows
+
+  // 准备携带的混色设置
   std::vector<std::pair<std::string, std::string>> settings;
+
+  // 源耗材编号到输出编号的映射
   std::vector<int> numbers;  // source filament number -> output number; empty = no mixing
+
+  // 是否确实发生编号变化
   bool renumbered = false;   // false: every number maps to itself
+
+  // 降级、丢弃、推断等警告
   std::vector<std::string> warnings;
 };
 

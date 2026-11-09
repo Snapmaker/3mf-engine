@@ -104,6 +104,7 @@ Result<Json> run_threemf(const ThreemfOptions& req, const std::string& source_pa
     return report;
   }
 
+  // 初始化ctx
   if (Result<void> opened = pipe::open_source_doc(ctx, std::move(doc.value())); !opened)
     return fail(opened.error());
   
@@ -156,6 +157,7 @@ Result<Json> run_threemf(const ThreemfOptions& req, const std::string& source_pa
                         "filament_presets); override keys are not supported");
     }
   }
+  
   Result<Json> report = pipe::convert(ctx, out_path, out_buf);
   if (report)
     report.value()["conversion_mode"] = req.conversion_mode == CraftMode::Full       ? "full"

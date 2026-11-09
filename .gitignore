@@ -8,3 +8,4 @@ template/
 /web-ui/
 .vscode
 samples/
+clice.toml
