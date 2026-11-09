@@ -480,6 +480,11 @@ Result<Json> convert(ConversionContext& ctx, const std::string& out_path,
 
   // 	每个参数按什么规则处理，并把结果写到哪里
   std::vector<FieldDiff> diffs = migrate_craft(ctx.source_cfg, base_cfg, out_cfg, craft_plan);
+  for (const auto& diff : diffs) {
+    if (diff.action == "skip") {
+      ctx.warnings.push_back("process parameter " + diff.field + ": " + diff.note);
+    }
+  }
   // (2¼) User pass-through overrides (ThreemfRequest process keys): written
   // key-by-key after process migration, last writer wins (overriding the
   // migrated value; base_cfg is an independent snapshot, unpolluted — the

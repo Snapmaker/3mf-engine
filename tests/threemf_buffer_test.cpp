@@ -539,7 +539,7 @@ int main(int argc, char** argv) {
     };
     struct Out {
       bool ok = false;
-      u1c::Json report;
+      u1c::Json report, config;
       std::string walls, density;
     };
     auto run_mode = [&](std::vector<uint8_t> bytes, u1c::Json options) {
@@ -553,7 +553,9 @@ int main(int argc, char** argv) {
       auto cfg = doc.value().get_json("Metadata/project_settings.config");
       out.ok = cfg.has_value();
       out.report = r.value().report;
-      out.walls = cfg.value().value("wall_loops", std::string());
+      out.config = cfg.value();
+      out.walls = cfg.value()["wall_loops"].is_string() ? cfg.value()["wall_loops"].get<std::string>()
+                                                        : cfg.value()["wall_loops"].dump();
       out.density = cfg.value().value("sparse_infill_density", std::string());
       return out;
     };
@@ -588,6 +590,100 @@ int main(int argc, char** argv) {
     check(none.ok && none.walls != "17" && none.report["craft"].value("total", -1) == 0 &&
               has_warning(none.report, "no different_settings_to_system"),
           "8.5 modified without a source diff list warns and migrates nothing");
+
+    const std::vector<std::pair<std::string, u1c::Json>> invalid_values = {
+        {"wall_loops", "abc"},
+        {"wall_loops", "2x"},
+        {"wall_loops", "2%"},
+        {"wall_loops", "1.5"},
+        {"wall_loops", 1.5},
+        {"wall_loops", true},
+        {"wall_loops", nullptr},
+        {"wall_loops", u1c::Json::object()},
+        {"wall_loops", u1c::Json::array()},
+        {"wall_loops", u1c::Json::array({"17", "bad"})},
+        {"wall_loops", u1c::Json::array({u1c::Json::array({"17"})})},
+        {"layer_height", "NaN"},
+        {"layer_height", "inf"},
+        {"layer_height", "1e9999"},
+        {"layer_height", "0.2mm"},
+        {"layer_height", "0.2%"},
+        {"layer_height", "+-1"},
+        {"sparse_infill_density", "20%%"},
+        {"sparse_infill_density", ""},
+        {"enable_support", "yes"},
+        {"enable_support", 2},
+        {"enable_support", nullptr},
+        {"wall_generator", "999"},
+        {"wall_generator", 1},
+        {"wall_generator", "unknown"},
+        {"support_type", "unknown"},
+        {"support_style", "unknown"},
+        {"sparse_infill_pattern", "unknown"},
+        {"brim_type", "unknown"},
+    };
+    for (const std::string mode : {"modified", "full"}) {
+      for (const auto& [key, value] : invalid_values) {
+        auto doc = u1c::ThreemfDoc::load_raw(listed.data(), listed.size());
+        auto cfg = doc.value().get_json("Metadata/project_settings.config").value();
+        cfg[key] = value;
+        cfg["different_settings_to_system"] = u1c::Json::array({key, "", ""});
+        doc.value().set_json("Metadata/project_settings.config", cfg);
+        Out invalid = run_mode(doc.value().pack().value(), u1c::Json{{"conversion_mode", mode}});
+        const std::string detail = mode + " " + key + "=" + value.dump();
+        check(invalid.ok && invalid.config.contains(key) == sys.config.contains(key) &&
+                  invalid.config.value(key, u1c::Json()) == sys.config.value(key, u1c::Json()),
+              "8.10 invalid migration preserves baseline", detail);
+        bool reported = false;
+        for (const auto& diff : invalid.report["craft"]["diffs"]) {
+          if (diff["field"] == key) {
+            reported = diff["action"] == "skip" && diff["source_value"] == value &&
+                       diff["out_value"] == diff["template_value"] &&
+                       diff["note"].get<std::string>().find("; not migrated, baseline kept") != std::string::npos;
+          }
+        }
+        check(reported && has_warning(invalid.report, ("process parameter " + key + ":").c_str()),
+              "8.11 invalid migration reports reason and source", detail);
+      }
+    }
+    const std::vector<std::pair<std::string, u1c::Json>> legal_values = {
+        {"wall_loops", 17},
+        {"wall_loops", "+17"},
+        {"wall_loops", u1c::Json::array({"17", "18"})},
+        {"layer_height", "2e-1"},
+        {"layer_height", 0.2},
+        {"sparse_infill_density", "33%"},
+        {"enable_support", true},
+        {"enable_support", false},
+        {"enable_support", 1},
+        {"enable_support", "0"},
+        {"wall_generator", "arachne"},
+        {"support_type", "tree_auto"},
+        {"support_type", "tree(manual)"},
+        {"support_style", "tree_organic"},
+        {"support_style", "grid"},
+        {"support_style", "default"},
+        {"sparse_infill_pattern", "gyroid"},
+        {"line_width", "0"},
+    };
+    for (const auto& [key, value] : legal_values) {
+      auto doc = u1c::ThreemfDoc::load_raw(listed.data(), listed.size());
+      auto cfg = doc.value().get_json("Metadata/project_settings.config").value();
+      cfg[key] = value;
+      cfg["different_settings_to_system"] = u1c::Json::array({key, "", ""});
+      doc.value().set_json("Metadata/project_settings.config", cfg);
+      Out legal = run_mode(doc.value().pack().value(), u1c::Json{{"conversion_mode", "modified"}});
+      u1c::Json expected = value.is_array() ? value[0] : value;
+      if (key == "support_type" && value == "tree_auto") {
+        expected = "tree(auto)";
+      } else if (key == "support_style" && value == "tree_organic") {
+        expected = "organic";
+      } else if (key == "line_width") {
+        expected = sys.config[key];
+      }
+      check(legal.ok && legal.config[key] == expected && legal.report["craft"]["diffs"][0]["action"] != "skip",
+            "8.12 legal values and explicit mappings migrate", key + "=" + value.dump());
+    }
 
     // Invalid migrated values must leave the system baseline intact.
     for (const std::string mode : {"modified", "full"}) {

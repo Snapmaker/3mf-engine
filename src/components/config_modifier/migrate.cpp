@@ -1,6 +1,7 @@
 #include "components/config_modifier/migrate.h"
 
 #include <algorithm>
+#include <charconv>
 #include <cmath>
 #include <map>
 #include <optional>
@@ -10,6 +11,7 @@
 #include "components/preset_reader/override_fields.h"
 #include "components/preset_reader/presets.h"
 #include "util/fmt.h"
+#include "util/text.h"
 
 namespace u1c {
 
@@ -111,6 +113,94 @@ std::string skip_category(const std::string& key) {
 // strings strip + rstrip("%") then float() (i.e. presets::py_num_percent)
 std::optional<double> to_num(const Json& v) { return presets::py_num_percent(v); }
 
+/** @return A validation failure, or an empty string after applying an explicit enum mapping. */
+std::string validate_migrated_value(Json& value, const OverrideField& field, const FieldRule& rule) {
+  std::string type = field.type;
+  if (type == "coFloats") {
+    type = "coFloat";
+  } else if (type == "coInts") {
+    type = "coInt";
+  } else if (type == "coPercents") {
+    type = "coPercent";
+  } else if (type == "coFloatsOrPercents") {
+    type = "coFloatOrPercent";
+  } else if (type == "coBools") {
+    type = "coBool";
+  } else if (type == "coStrings") {
+    type = "coString";
+  } else if (type == "coEnums") {
+    type = "coEnum";
+  }
+  if (type == "coEnum") {
+    if (!value.is_string()) {
+      return "invalid type: expected an enum string";
+    }
+    if (rule.action == "remap_enum") {
+      const auto mapped = rule.map.find(value.get_ref<const std::string&>());
+      if (mapped != rule.map.end()) {
+        value = mapped.value();
+      }
+    }
+    if (!value.is_string() || std::find(field.enum_values.begin(), field.enum_values.end(), value.get<std::string>()) ==
+                                  field.enum_values.end()) {
+      return "illegal enum value";
+    }
+    if (rule.action == "enum_guard" && std::find(rule.enum_values.begin(), rule.enum_values.end(),
+                                                 value.get<std::string>()) == rule.enum_values.end()) {
+      return "enum value disallowed by migration rule";
+    }
+    return "";
+  }
+  if (type == "coBool") {
+    if (value.is_boolean() || value == Json(0) || value == Json(1) || value == Json("0") || value == Json("1")) {
+      return "";
+    }
+    return "invalid boolean: expected true/false or 0/1";
+  }
+  if (type == "coString") {
+    return value.is_string() ? "" : "invalid type: expected a string";
+  }
+  if (type != "coInt" && type != "coFloat" && type != "coPercent" && type != "coFloatOrPercent") {
+    return "unsupported parameter type: " + type;
+  }
+  double number = 0.0;
+  if (value.is_number()) {
+    number = value.get<double>();
+  } else if (value.is_string()) {
+    std::string raw = text::py_strip(value.get_ref<const std::string&>());
+    if (!raw.empty() && raw.back() == '%' && (type == "coPercent" || type == "coFloatOrPercent")) {
+      raw.pop_back();
+    }
+    if (!raw.empty() && raw.front() == '+') {
+      raw.erase(0, 1);
+      if (raw.empty() || raw.front() == '-' || raw.front() == '+') {
+        return "numeric parsing failed";
+      }
+    }
+    const auto parsed = std::from_chars(raw.data(), raw.data() + raw.size(), number);
+    if (parsed.ec != std::errc() || parsed.ptr != raw.data() + raw.size()) {
+      return "numeric parsing failed";
+    }
+    if (type == "coInt" && raw.find_first_not_of("-0123456789") != std::string::npos) {
+      return "invalid integer syntax";
+    }
+  } else {
+    return "invalid type: expected a number or numeric string";
+  }
+  if (!std::isfinite(number)) {
+    return "non-finite numeric value";
+  }
+  if (type == "coInt" && std::trunc(number) != number) {
+    return "invalid integer: fractional value";
+  }
+  if ((field.min && number < *field.min) || (field.max && number > *field.max)) {
+    const std::string lower = field.min ? Json(*field.min).dump() : "-inf";
+    const std::string upper = field.max ? Json(*field.max).dump() : "inf";
+    return "source value out of range [" + lower + ", " + upper + "]";
+  }
+  return "";
+}
+
 }  // namespace
 
 const std::vector<std::string>* CraftPlan::find_skipped(const std::string& category) const {
@@ -205,7 +295,7 @@ FieldDiff apply_field(const FieldRule& rule, const Json& source, const Json& tmp
   auto tpl_it = tmpl.find(rule.name);
   Json tpl_val = (tpl_it != tmpl.end()) ? *tpl_it : Json(nullptr);
 
-  if (src_val.is_null()) {
+  if (src_it == source.end()) {
     FieldDiff d{rule.name, rule.group, "keep_template", nullptr, tpl_val, tpl_val, "", ""};
     d.note = "source missing, template value kept";
     return d;
@@ -221,64 +311,47 @@ FieldDiff apply_field(const FieldRule& rule, const Json& source, const Json& tmp
     return d;
   }
 
-  bool collapsed = false;
-  if (src_val.is_array()) {
-    if (!src_val.empty()) src_val = src_val[0];  // _collapse: multi-extruder array → first element
-    collapsed = true;
-  }
-
-  std::string action = rule.action;
-  Json out_val = src_val;
-  std::string note;
+  const auto skip = [&](const std::string& reason) {
+    FieldDiff d{rule.name, rule.group, "skip", *src_it, tpl_val, tpl_val, "", ""};
+    d.note = reason + "; not migrated, baseline kept";
+    return d;
+  };
   const auto field = override_field(rule.name);
-  if (field && field.value() && (field.value()->min || field.value()->max)) {
-    const auto& bounds = *field.value();
-    const auto number = to_num(src_val);
-    if (number &&
-        (!std::isfinite(*number) || (bounds.min && *number < *bounds.min) || (bounds.max && *number > *bounds.max))) {
-      FieldDiff d{rule.name, rule.group, "skip", source.at(key), tpl_val, tpl_val, "", ""};
-      const std::string lower = bounds.min ? Json(*bounds.min).dump() : "-inf";
-      const std::string upper = bounds.max ? Json(*bounds.max).dump() : "inf";
-      d.note = "source value out of range [" + lower + ", " + upper + "]; not migrated, baseline kept";
-      return d;
+  if (!field || !field.value()) {
+    return skip("parameter validation metadata unavailable");
+  }
+  const bool collapsed = src_val.is_array();
+  if (collapsed && src_val.empty()) {
+    return skip("invalid type: empty parameter array");
+  }
+  Json out_val;
+  const size_t count = collapsed ? src_val.size() : 1;
+  for (size_t i = 0; i < count; ++i) {
+    Json candidate = collapsed ? src_val[i] : src_val;
+    const std::string reason = validate_migrated_value(candidate, *field.value(), rule);
+    if (!reason.empty()) {
+      return skip((collapsed ? "array element " + std::to_string(i) + ": " : "") + reason);
+    }
+    if (i == 0) {
+      out_val = std::move(candidate);
     }
   }
+  if (collapsed) {
+    src_val = src_val[0];
+  }
+  std::string action = rule.action;
+  std::string note;
   if (collapsed) {
     if (action == "copy") {
       action = "collapse_then_copy";
     }
     note = "multi-extruder array collapsed to first element";
   }
-
   if (action == "remap_enum") {
-    std::string raw = fmt::py_str(src_val);
-    auto m = rule.map.find(raw);
-    if (m != rule.map.end())
-      out_val = m.value();
-    else {
-      auto def = rule.map.find("default");
-      out_val = (def != rule.map.end()) ? def.value() : tpl_val;
-    }
-    note = fmt::py_str(out_val) != raw
-               ? "enum " + fmt::py_repr_string(raw) + " → " + fmt::py_repr(out_val)
-               : "enum unchanged";
+    note = out_val != src_val ? "enum " + fmt::py_repr(src_val) + " → " + fmt::py_repr(out_val) : "enum unchanged";
   } else if (action == "enum_guard") {
-    std::string raw = fmt::py_str(src_val);
-    bool legal = std::find(rule.enum_values.begin(), rule.enum_values.end(), raw) !=
-                     rule.enum_values.end() ||
-                 to_num(src_val).has_value() || fmt::py_str(tpl_val) == raw;
-    if (legal) {
-      action = "copy";
-      out_val = src_val;
-      note = "enum legal, migrated directly";
-    } else if (!tpl_val.is_null()) {
-      out_val = tpl_val;
-      note = "illegal enum " + fmt::py_repr_string(raw) + " → baseline " + fmt::py_repr(tpl_val);
-    } else {
-      FieldDiff d{rule.name, rule.group, "skip", src_val, nullptr, nullptr, "", ""};
-      d.note = "illegal enum " + fmt::py_repr_string(raw) + " with no baseline value, not migrated";
-      return d;
-    }
+    action = "copy";
+    note = "enum legal, migrated directly";
   } else if (action == "fix_zero" || action == "fix_negative") {
     auto num = to_num(src_val);
     bool bad = (action == "fix_zero" && num == 0.0) ||

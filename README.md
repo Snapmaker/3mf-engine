@@ -81,10 +81,16 @@ flat settings and color/painting options. 3MF options accept:
   `rules/orca_override_fields.json`. Values use their on-disk types, usually
   strings; numeric values are not automatically converted to strings.
 
-During process migration, numeric source values outside the field table's
-inclusive `min`/`max` bounds are skipped. The target baseline is preserved;
-`craft.diffs` records `action: "skip"`, the source and baseline values, and
-the permitted range in `note`. Non-finite numeric values are also skipped.
+During process migration, source values are checked against the field table's
+types, enum values and inclusive `min`/`max` bounds. Invalid types, failed numeric
+parsing, fractional integers, non-finite numbers and illegal enums are skipped.
+The target baseline is preserved; `craft.diffs` records `action: "skip"`, the
+original source and baseline values, and the reason in `note`. The reason also
+appears in `warnings`. Explicit enum mappings are validated against the target
+enum values; unknown enums do not use a default mapping. Boolean values accept
+JSON booleans, numeric 0/1 and strings `"0"`/`"1"`. Percent suffixes are accepted
+only for percent-capable fields. Legacy arrays are checked element by element
+before collapsing to their first value; empty or invalid arrays are skipped.
 This check applies to migrated source values, not explicit flat overrides.
 Hosts supplying the field table must refresh its bounds when parameter
 definitions change.

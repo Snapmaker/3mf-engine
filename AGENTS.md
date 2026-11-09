@@ -87,5 +87,5 @@ Verify against a local Snapmaker OrcaSlicer checkout (mainly `src/libslic3r/Form
 ## Working With the User
 
 - The user writes in Chinese; reply in Chinese. Identifiers, comments, commit messages and docs stay in English.
-- Commit only when asked, and work on a feature branch.
+- Commit only when asked. Work on the current branch; create a new branch only when explicitly requested.
 - Slicer behaviour cannot be confirmed here without a Snapmaker Orca install. Say plainly when a result was not checked by real slicing.
