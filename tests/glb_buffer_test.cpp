@@ -55,9 +55,7 @@
 #include <string>
 #include <vector>
 
-#define WIN32_LEAN_AND_MEAN
-#define NOMINMAX
-#include <windows.h>
+#include "platform.h"
 
 #include "pugixml.hpp"
 
@@ -88,18 +86,8 @@ u1c::Result<u1c::conv::ThreemfBuffer> run_glb(std::vector<uint8_t> bytes,
   return u1c::conv::glb_to_3mf_buffer(req);
 }
 
-std::string exe_dir() {
-  char buf[1024];
-  DWORD n = GetModuleFileNameA(nullptr, buf, sizeof buf);
-  std::string exe(buf, n);
-  size_t pos = exe.find_last_of("\\/");
-  return pos == std::string::npos ? std::string(".") : exe.substr(0, pos);
-}
-
-bool has_dir(const std::string& p) {
-  DWORD a = GetFileAttributesA(p.c_str());
-  return a != INVALID_FILE_ATTRIBUTES && (a & FILE_ATTRIBUTE_DIRECTORY) != 0;
-}
+using u1c::test::exe_dir;
+using u1c::test::has_dir;
 
 std::string exe_asset_root() {
   // Two-hop probe: bin/.. with rules/ = standalone repo root; otherwise
@@ -559,12 +547,12 @@ std::vector<uint8_t> tri_glb(const float q[4], const float s[3], const float t[3
 
 }  // namespace
 
-int main() {
+int main(int argc, char** argv) {
   std::setvbuf(stdout, nullptr, _IONBF, 0);  // crash reports keep their output
-  u1c::init(exe_asset_root(), exe_presets_dir());
+  u1c::init(argc > 1 ? argv[1] : exe_asset_root(), argc > 2 ? argv[2] : exe_presets_dir());
 
   namespace fs = std::filesystem;
-  std::string tmp = (fs::temp_directory_path() / "u1c_glb_buffer_test").string();
+  std::string tmp = (fs::temp_directory_path() / "u1c_glb_buffer_test").u8string();
   u1c::fsio::make_dirs(tmp);
 
   const float kS45 = 0.7071067811865476f;

@@ -18,9 +18,8 @@
 #include <stdexcept>
 #include <string>
 
-#define U1C_THREEMF_ENGINE_API __declspec(dllexport)
-
 #include "u1c/converters.hpp"
+#include "u1c/export.hpp"
 #include "u1c/error.hpp"
 #include "u1c/threemf_engine.hpp"
 #include "u1c/u1c.hpp"
@@ -183,7 +182,7 @@ class ThreemfEngineImpl final : public u1c::ThreemfEngine {
 extern "C" {
 
 // Version string (static storage, do not free)
-__declspec(dllexport) const char* __cdecl u1c_version(void) {
+U1C_API const char* U1C_CALL u1c_version(void) {
   static const std::string v = u1c::version();
   return v.c_str();
 }
@@ -196,7 +195,7 @@ __declspec(dllexport) const char* __cdecl u1c_version(void) {
 // (template/presets/rules) and require this call first, otherwise the first
 // conversion request fails with "u1c not initialized". Returns 0 on
 // success; NULL/empty assets_root returns 1.
-__declspec(dllexport) int __cdecl u1c_init(const char* assets_root, const char* presets_dir) {
+U1C_API int U1C_CALL u1c_init(const char* assets_root, const char* presets_dir) {
   if (!assets_root || !*assets_root) return 1;
   u1c::init(assets_root, presets_dir ? presets_dir : "");
   return 0;
@@ -211,10 +210,8 @@ __declspec(dllexport) int __cdecl u1c_init(const char* assets_root, const char* 
 // feature-gated (no export when U1C_FEATURE_STL=OFF -- bridge-level #if is
 // position-tolerant)
 #if U1C_FEATURE_STL
-__declspec(dllexport) char* __cdecl u1c_stl_to_3mf(const char* manifest_path,
-                                                   const char* out_path,
-                                                   char* err_message,
-                                                   size_t err_cap) {
+U1C_API char* U1C_CALL u1c_stl_to_3mf(const char* manifest_path, const char* out_path, char* err_message,
+                                      size_t err_cap) {
   if (!manifest_path || !*manifest_path) {
     set_err(err_message, err_cap, "manifest_path must not be empty");
     return nullptr;
@@ -260,16 +257,10 @@ __declspec(dllexport) char* __cdecl u1c_stl_to_3mf(const char* manifest_path,
 // go through the wasm/embind bridge. Export is feature-gated (no export
 // when U1C_FEATURE_GLB=OFF -- bridge-level #if is position-tolerant)
 #if U1C_FEATURE_GLB
-__declspec(dllexport) char* __cdecl u1c_glb_to_3mf_ex(const char* glb_path,
-                                                      const char* out_path,
-                                                      const char* options_json,
-                                                      char* err_message,
-                                                      size_t err_cap);
+U1C_API char* U1C_CALL u1c_glb_to_3mf_ex(const char* glb_path, const char* out_path, const char* options_json,
+                                         char* err_message, size_t err_cap);
 
-__declspec(dllexport) char* __cdecl u1c_glb_to_3mf(const char* glb_path,
-                                                   const char* out_path,
-                                                   char* err_message,
-                                                   size_t err_cap) {
+U1C_API char* U1C_CALL u1c_glb_to_3mf(const char* glb_path, const char* out_path, char* err_message, size_t err_cap) {
   return u1c_glb_to_3mf_ex(glb_path, out_path, nullptr, err_message, err_cap);
 }
 
@@ -278,11 +269,8 @@ __declspec(dllexport) char* __cdecl u1c_glb_to_3mf(const char* glb_path,
 // in cabi.cpp as needed): options_json NULL/"" = all defaults; not JSON /
 // not an object -> NULL + err (same bridge message source as
 // u1c_mesh_to_3mf's options_json)
-__declspec(dllexport) char* __cdecl u1c_glb_to_3mf_ex(const char* glb_path,
-                                                      const char* out_path,
-                                                      const char* options_json,
-                                                      char* err_message,
-                                                      size_t err_cap) {
+U1C_API char* U1C_CALL u1c_glb_to_3mf_ex(const char* glb_path, const char* out_path, const char* options_json,
+                                         char* err_message, size_t err_cap) {
   if (!glb_path || !*glb_path) {
     set_err(err_message, err_cap, "glb_path must not be empty");
     return nullptr;
@@ -347,18 +335,17 @@ __declspec(dllexport) char* __cdecl u1c_glb_to_3mf_ex(const char* glb_path,
 // Export is feature-gated (no export when U1C_FEATURE_MESH=OFF --
 // bridge-level #if is position-tolerant)
 #if U1C_FEATURE_MESH
-__declspec(dllexport) char* __cdecl u1c_mesh_to_3mf(
-    size_t mesh_count,                 // >= 1
-    const float* const* positions,     // [mesh_count] vertex coords (xyz flat)
-    const uint32_t* const* indices,    // [mesh_count] triangle vertex indices
-    const size_t* vertex_counts,       // [mesh_count] vertex counts
-    const size_t* triangle_counts,     // [mesh_count] triangle counts
-    const char* const* names,          // [mesh_count] array may be NULL, elements may be NULL
-    const char* const* colors,         // [mesh_count] array may be NULL, elements may be NULL
-    const char* output_path,           // required non-empty
-    const char* options_json,          // NULL/"" = all defaults
-    char* err_message,
-    size_t err_cap) {
+U1C_API char* U1C_CALL
+u1c_mesh_to_3mf(size_t mesh_count,               // >= 1
+                const float* const* positions,   // [mesh_count] vertex coords (xyz flat)
+                const uint32_t* const* indices,  // [mesh_count] triangle vertex indices
+                const size_t* vertex_counts,     // [mesh_count] vertex counts
+                const size_t* triangle_counts,   // [mesh_count] triangle counts
+                const char* const* names,        // [mesh_count] array may be NULL, elements may be NULL
+                const char* const* colors,       // [mesh_count] array may be NULL, elements may be NULL
+                const char* output_path,         // required non-empty
+                const char* options_json,        // NULL/"" = all defaults
+                char* err_message, size_t err_cap) {
   if (mesh_count == 0) {
     set_err(err_message, err_cap, "mesh_count must not be 0");
     return nullptr;
@@ -452,9 +439,7 @@ __declspec(dllexport) char* __cdecl u1c_mesh_to_3mf(
 // pyd bridge; the rest match mesh_to_3mf).
 // Export is feature-gated (no export when U1C_FEATURE_MESH=OFF --
 // bridge-level #if is position-tolerant)
-__declspec(dllexport) char* __cdecl u1c_mesh_to_3mf_json(const char* request_json,
-                                                        char* err_message,
-                                                        size_t err_cap) {
+U1C_API char* U1C_CALL u1c_mesh_to_3mf_json(const char* request_json, char* err_message, size_t err_cap) {
   if (!request_json || !*request_json) {
     set_err(err_message, err_cap, "request_json must not be empty");
     return nullptr;
@@ -595,9 +580,7 @@ __declspec(dllexport) char* __cdecl u1c_mesh_to_3mf_json(const char* request_jso
 // Export is feature-gated (no export when U1C_FEATURE_CONVERT=OFF --
 // bridge-level #if is position-tolerant)
 #if U1C_FEATURE_CONVERT
-__declspec(dllexport) char* __cdecl u1c_threemf_to_3mf(const char* request_json,
-                                                           char* err_message,
-                                                           size_t err_cap) {
+U1C_API char* U1C_CALL u1c_threemf_to_3mf(const char* request_json, char* err_message, size_t err_cap) {
   if (!request_json || !*request_json) {
     set_err(err_message, err_cap, "request_json must not be empty");
     return nullptr;
@@ -662,9 +645,7 @@ __declspec(dllexport) char* __cdecl u1c_threemf_to_3mf(const char* request_json,
 // Export is feature-gated (no export when U1C_FEATURE_CONVERT=OFF --
 // bridge-level #if is position-tolerant)
 #if U1C_FEATURE_CONVERT
-__declspec(dllexport) int __cdecl u1c_probe_3mf(const char* path,
-                                                char* err_message,
-                                                size_t err_cap) {
+U1C_API int U1C_CALL u1c_probe_3mf(const char* path, char* err_message, size_t err_cap) {
   if (!path || !*path) {
     set_err(err_message, err_cap, "path must not be empty");
     return -1;
@@ -687,7 +668,7 @@ __declspec(dllexport) int __cdecl u1c_probe_3mf(const char* path,
 #endif  // U1C_FEATURE_CONVERT
 
 // Release a string allocated by this DLL (pairs with malloc; NULL-safe)
-__declspec(dllexport) void __cdecl u1c_free(void* p) { std::free(p); }
+U1C_API void U1C_CALL u1c_free(void* p) { std::free(p); }
 
 #if U1C_FEATURE_CONVERT
 // C++ delivery face (include/u1c/threemf_engine.hpp): the one symbol C++
@@ -695,7 +676,7 @@ __declspec(dllexport) void __cdecl u1c_free(void* p) { std::free(p); }
 // instance has static storage in this DLL and is never freed. Export is
 // feature-gated (no export when U1C_FEATURE_CONVERT=OFF -- bridge-level #if
 // is position-tolerant)
-__declspec(dllexport) u1c::ThreemfEngine* __cdecl u1c_make_threemf_engine() {
+U1C_API u1c::ThreemfEngine* U1C_CALL u1c_make_threemf_engine() {
   static ThreemfEngineImpl engine;
   return &engine;
 }

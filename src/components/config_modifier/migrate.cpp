@@ -1,7 +1,6 @@
 #include "components/config_modifier/migrate.h"
 
 #include <algorithm>
-#include <charconv>
 #include <cmath>
 #include <map>
 #include <optional>
@@ -11,6 +10,7 @@
 #include "components/preset_reader/override_fields.h"
 #include "components/preset_reader/presets.h"
 #include "util/fmt.h"
+#include "util/scan.h"
 #include "util/text.h"
 
 namespace u1c {
@@ -177,10 +177,11 @@ std::string validate_migrated_value(Json& value, const OverrideField& field, con
         return "numeric parsing failed";
       }
     }
-    const auto parsed = std::from_chars(raw.data(), raw.data() + raw.size(), number);
-    if (parsed.ec != std::errc() || parsed.ptr != raw.data() + raw.size()) {
+    const auto parsed = scan::decimal_number(raw);
+    if (!parsed) {
       return "numeric parsing failed";
     }
+    number = *parsed;
     if (type == "coInt" && raw.find_first_not_of("-0123456789") != std::string::npos) {
       return "invalid integer syntax";
     }

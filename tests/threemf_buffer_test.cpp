@@ -11,7 +11,7 @@
 //   5. negatives through the buffer entry: garbage bytes → Threemf("not a
 //      valid 3mf/zip", no path in message); package without a 3D model → Parse.
 // Both generic assembly and migration of its generated project are covered.
-// Usage: u1c_threemf_tests [asset_root [presets_dir [dll_path]]]; DLL checks are optional.
+// Usage: u1c_threemf_tests [asset_root [presets_dir [library_path]]]; shared library checks are optional.
 #include <algorithm>
 #include <cstdio>
 #include <cstring>
@@ -20,9 +20,7 @@
 #include <string>
 #include <vector>
 
-#define WIN32_LEAN_AND_MEAN
-#define NOMINMAX
-#include <windows.h>
+#include "platform.h"
 
 #include "base/threemf.h"
 #include "components/config_modifier/filament.h"
@@ -44,18 +42,8 @@ void check(bool ok, const char* what, const std::string& detail = "") {
   if (!ok) ++g_failed;
 }
 
-std::string exe_dir() {
-  char buf[1024];
-  DWORD n = GetModuleFileNameA(nullptr, buf, sizeof buf);
-  std::string exe(buf, n);
-  size_t pos = exe.find_last_of("\\/");
-  return pos == std::string::npos ? std::string(".") : exe.substr(0, pos);
-}
-
-bool has_dir(const std::string& p) {
-  DWORD a = GetFileAttributesA(p.c_str());
-  return a != INVALID_FILE_ATTRIBUTES && (a & FILE_ATTRIBUTE_DIRECTORY) != 0;
-}
+using u1c::test::exe_dir;
+using u1c::test::has_dir;
 
 std::string exe_asset_root() {
   // Two-hop probe: bin/.. with rules/ = standalone repo root; otherwise
@@ -125,9 +113,9 @@ std::string document_fixture(const u1c::conv::ThreemfRequest& request) {
   static size_t sequence = 0;
   const auto path = std::filesystem::temp_directory_path() / "u1c_threemf_buffer_test" /
                     ("document-source-" + std::to_string(++sequence) + ".3mf");
-  check(u1c::fsio::write_file(path.string(), std::string(request.source_bytes.begin(), request.source_bytes.end())),
+  check(u1c::fsio::write_file(path.u8string(), std::string(request.source_bytes.begin(), request.source_bytes.end())),
         "document source fixture written");
-  return path.string();
+  return path.u8string();
 }
 
 /** @brief Compare path-based document delivery against ZIP output, preserving warning order and file-input errors. */
@@ -155,53 +143,55 @@ void check_document_parity(const u1c::conv::ThreemfRequest& request,
 }
 
 /** @brief Exercise file and document conversion through the same runtime-loaded engine. */
-void test_document_dll(const std::string& dll_path, const std::string& assets, const std::string& presets,
-                       const std::string& source, const std::string& output, const u1c::conv::ThreemfRequest& request) {
-  HMODULE module = LoadLibraryW(std::filesystem::u8path(dll_path).c_str());
-  check(module != nullptr, "document DLL loads", std::to_string(GetLastError()));
+void test_document_library(const std::string& library_path, const std::string& assets, const std::string& presets,
+                           const std::string& source, const std::string& output,
+                           const u1c::conv::ThreemfRequest& request) {
+  u1c::test::SharedLibrary module(library_path);
+  check(static_cast<bool>(module), "document shared library loads", module.error());
   if (!module) {
     return;
   }
   {
-    using EngineFactory = u1c::ThreemfEngine* (*)();
-    auto factory = reinterpret_cast<EngineFactory>(GetProcAddress(module, "u1c_make_threemf_engine"));
-    check(factory != nullptr, "DLL exports the unified engine factory");
+    using EngineFactory = decltype(&u1c_make_threemf_engine);
+    auto factory = module.symbol<EngineFactory>("u1c_make_threemf_engine");
+    check(factory != nullptr, "shared library exports the unified engine factory");
     if (factory) {
       auto* engine = factory();
       check(!engine->version().empty(), "unified engine exposes version");
       auto probe = engine->probe_3mf(source);
       check(probe.has_value(), "unified engine probes source before initialization");
       auto initialized = engine->init(assets, presets);
-      check(initialized.has_value(), "unified engine initializes DLL state");
+      check(initialized.has_value(), "unified engine initializes shared library state");
       if (initialized) {
         auto old_result = engine->threemf_to_3mf(source, output, request.options.dump());
-        check(old_result.has_value(), "original DLL file API still works",
+        check(old_result.has_value(), "original shared library file API still works",
               old_result ? "" : old_result.error().message);
         auto expected = u1c::conv::threemf_to_document(source, request.options);
         auto result = engine->threemf_to_document(source, request.options.dump());
         auto archive = u1c::ThreemfDoc::load_raw(output);
-        check(expected && result && archive, "DLL document API succeeds");
+        check(expected && result && archive, "shared library document API succeeds");
         if (expected && result && archive) {
           check(same_document_entries(result.value().entries, archive.value()),
-                "DLL document API matches original file output");
+                "shared library document API matches original file output");
           auto report = u1c::Json::parse(result.value().report_json);
-          check(report.value("source", std::string()) == source, "DLL file input preserves source");
-          check(report == expected.value().report, "DLL serialized report preserves source and memory output");
+          check(report.value("source", std::string()) == source, "shared library file input preserves source");
+          check(report == expected.value().report,
+                "shared library serialized report preserves source and memory output");
         }
         auto bad_json = engine->threemf_to_document(source, "{");
         auto bad_options = engine->threemf_to_document(source, "[]");
         auto missing = engine->threemf_to_document("");
         auto expected_missing = u1c::conv::threemf_to_document("");
-        check(!bad_json && bad_json.error().kind == u1c::ErrKind::Parse, "DLL malformed options return Parse");
+        check(!bad_json && bad_json.error().kind == u1c::ErrKind::Parse,
+              "shared library malformed options return Parse");
         check(!bad_options && bad_options.error().kind == u1c::ErrKind::InvalidArgument,
-              "DLL non-object options return InvalidArgument");
+              "shared library non-object options return InvalidArgument");
         check(!missing && !expected_missing && missing.error().kind == expected_missing.error().kind &&
                   missing.error().message == expected_missing.error().message,
-              "DLL empty path preserves file-input error");
+              "shared library empty path preserves file-input error");
       }
     }
   }
-  FreeLibrary(module);
 }
 
 // ---- Minimal pure-model 3MF source (constants mirror generic3mf_e2e.py) ----
@@ -487,7 +477,7 @@ void test_filament_override_validation() {
 
 int main(int argc, char** argv) {
   namespace fs = std::filesystem;
-  std::string tmp = (fs::temp_directory_path() / "u1c_threemf_buffer_test").string();
+  std::string tmp = (fs::temp_directory_path() / "u1c_threemf_buffer_test").u8string();
   u1c::fsio::make_dirs(tmp);
   test_probe(tmp + "/probe.3mf");
   u1c::init(argc > 1 ? argv[1] : exe_asset_root(), argc > 2 ? argv[2] : exe_presets_dir());
@@ -634,8 +624,8 @@ int main(int argc, char** argv) {
       check_document_parity(bad, u1c::conv::threemf_to_3mf_buffer(bad));
     }
     if (argc > 3) {
-      test_document_dll(argv[3], argc > 1 ? argv[1] : exe_asset_root(), argc > 2 ? argv[2] : exe_presets_dir(), src,
-                        tmp + "/dll-file.3mf", br);
+      test_document_library(argv[3], argc > 1 ? argv[1] : exe_asset_root(), argc > 2 ? argv[2] : exe_presets_dir(), src,
+                            tmp + "/library-file.3mf", br);
     }
   }
 

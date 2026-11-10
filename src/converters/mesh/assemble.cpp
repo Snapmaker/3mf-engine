@@ -76,7 +76,6 @@
 // the total input.
 #include <algorithm>
 #include <array>
-#include <charconv>
 #include <cmath>
 #include <cstdint>
 #include <cstdio>
@@ -88,7 +87,7 @@
 #include <string>
 #include <vector>
 
-#ifdef _WIN32
+#if defined(_MSC_VER) && defined(_M_X64)
 #include <intrin.h>  // _umul128 (128-bit multiplication, see umul128 below)
 #endif
 
@@ -168,15 +167,22 @@ std::string fmt_mat16(const double m[12]) {
 
 // ---- Deterministic p:UUID (FNV-1a-128 + version 8/variant bits; stability only, no cryptography) ----
 
-// 128-bit multiplication: MSVC _umul128 / non-MSVC __int128 (both yield the
-// exact 128-bit product, bitwise-identical across platforms)
+/** @return Low product bits; writes high bits using intrinsics or portable 32-bit partial products. */
 inline uint64_t umul128(uint64_t a, uint64_t b, uint64_t* hi) {
-#ifdef _WIN32
+#if defined(_MSC_VER) && defined(_M_X64)
   return _umul128(a, b, hi);
-#else
+#elif defined(__SIZEOF_INT128__)
   const unsigned __int128 r = static_cast<unsigned __int128>(a) * b;
   *hi = static_cast<uint64_t>(r >> 64);
   return static_cast<uint64_t>(r);
+#else
+  const uint64_t a0 = static_cast<uint32_t>(a), a1 = a >> 32;
+  const uint64_t b0 = static_cast<uint32_t>(b), b1 = b >> 32;
+  const uint64_t low = a0 * b0;
+  const uint64_t middle = a1 * b0 + (low >> 32);
+  const uint64_t carry = a0 * b1 + static_cast<uint32_t>(middle);
+  *hi = a1 * b1 + (middle >> 32) + (carry >> 32);
+  return (carry << 32) | static_cast<uint32_t>(low);
 #endif
 }
 
@@ -1074,11 +1080,11 @@ Result<Json> validate_scalar(const Json& v, const OverrideField& f,
         return bad(path, "not a valid number: " + s);
       }
     }
-    double number = 0.0;
-    const auto parsed = std::from_chars(raw.data(), raw.data() + raw.size(), number);
-    if (parsed.ec != std::errc() || parsed.ptr != raw.data() + raw.size()) {
+    const auto parsed = scan::decimal_number(raw);
+    if (!parsed) {
       return bad(path, "not a valid number: " + s);
     }
+    const double number = *parsed;
     if (!std::isfinite(number)) {
       return bad(path, "must be a finite number");
     }

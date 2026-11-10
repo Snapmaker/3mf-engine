@@ -38,7 +38,7 @@ endfunction()
 add_library(u1c_base STATIC ${U1C_SRC_BASE})
 u1c_target(u1c_base)
 target_compile_definitions(u1c_base PRIVATE U1C_VERSION_STRING="${PROJECT_VERSION}")
-target_link_libraries(u1c_base PUBLIC u1c_pugixml u1c_miniz yaml-cpp)
+target_link_libraries(u1c_base PUBLIC u1c_pugixml u1c_miniz yaml-cpp u1c_threads)
 
 # ── preset_reader: YAML rules + preset snapshots (machine/process/filament) + process-key allowlist table
 add_library(u1c_preset_reader STATIC ${U1C_SRC_PRESET_READER})

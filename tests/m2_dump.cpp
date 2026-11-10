@@ -6,12 +6,7 @@
 #include <optional>
 #include <string>
 
-#include <fcntl.h>
-#include <io.h>
-
-#define WIN32_LEAN_AND_MEAN
-#define NOMINMAX
-#include <windows.h>
+#include "platform.h"
 
 #include "base/labels.h"
 #include "components/config_modifier/filament.h"
@@ -30,18 +25,8 @@
 
 namespace {
 
-std::string exe_dir() {
-  char buf[1024];
-  DWORD n = GetModuleFileNameA(nullptr, buf, sizeof buf);
-  std::string exe(buf, n);
-  size_t pos = exe.find_last_of("\\/");
-  return pos == std::string::npos ? std::string(".") : exe.substr(0, pos);
-}
-
-bool has_dir(const std::string& p) {
-  DWORD a = GetFileAttributesA(p.c_str());
-  return a != INVALID_FILE_ATTRIBUTES && (a & FILE_ATTRIBUTE_DIRECTORY) != 0;
-}
+using u1c::test::exe_dir;
+using u1c::test::has_dir;
 
 std::string exe_asset_root() {
   // Two-hop probe: bin/.. with rules/ = standalone repo root; otherwise
@@ -392,7 +377,7 @@ int run(int argc, char** argv) {
 }  // namespace
 
 int main(int argc, char** argv) {
-  _setmode(_fileno(stdout), _O_BINARY);
+  u1c::test::binary_stdout();
   if (argc < 2) return usage();
   try {
     u1c::init(exe_asset_root(), exe_presets_dir());

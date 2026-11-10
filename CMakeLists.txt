@@ -8,6 +8,15 @@ set(U1C_KERNEL_VERSION "${PROJECT_VERSION}" CACHE INTERNAL "u1c kernel version")
 set(CMAKE_CXX_STANDARD 17)
 set(CMAKE_CXX_STANDARD_REQUIRED ON)
 
+# Static layers may also be embedded into a host's shared library.
+add_library(u1c_threads INTERFACE)
+if(NOT CMAKE_SYSTEM_NAME STREQUAL "Emscripten")
+  set(CMAKE_POSITION_INDEPENDENT_CODE ON)
+  set(THREADS_PREFER_PTHREAD_FLAG ON)
+  find_package(Threads REQUIRED)
+  target_link_libraries(u1c_threads INTERFACE Threads::Threads)
+endif()
+
 # ---------------------------------------------------------------- output directory
 # Set only in standalone builds: test exes land in this repo's bin/, static
 # libraries in build/lib. Never set when mounted via add_subdirectory: output
@@ -153,12 +162,13 @@ endif()
 # ---------------------------------------------------------------- 3mf_engine (.dll)
 # C ABI shim (bindings/cabi): dynamic-loading delivery channel for hosts such
 # as Orca (runtime LoadLibrary) and other-language FFI; self-managed target.
-option(U1C_BUILD_DLL "build 3mf_engine.dll (C ABI shim for dynamic-loading hosts)" ON)
+option(U1C_BUILD_DLL "build the native 3mf_engine shared library (.dll/.dylib/.so)" ON)
 if(U1C_BUILD_DLL)
   add_subdirectory(bindings/cabi)
 endif()
 
 # ---------------------------------------------------------------- tests mounting
 if(U1C_BUILD_TESTS)
+  enable_testing()
   add_subdirectory(tests)
 endif()

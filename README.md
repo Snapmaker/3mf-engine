@@ -62,6 +62,8 @@ Result<ThreemfBuffer> threemf_to_3mf_buffer(const ThreemfRequest& req);
 ```
 
 The types and functions above belong to `u1c::conv`. Call `u1c::init` first.
+Native builds expose the same kernel on Windows, macOS and Linux; see
+[BUILD.md](BUILD.md) for static/shared-library builds and CTest commands.
 An empty options object uses defaults. GLB options retain their existing
 flat settings and color/painting options. 3MF options accept:
 
