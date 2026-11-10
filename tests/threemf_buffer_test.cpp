@@ -436,6 +436,53 @@ void test_filament_mapping() {
         "mapping rejects explicitly selected incompatible preset");
 }
 
+/** @brief Checks sparse source indices and atomic category updates. */
+void test_filament_override_validation() {
+  u1c::ConversionContext ctx;
+  ctx.rules.subtype_categories = {{"PLA", "PLA"}, {"PETG", "PETG"}};
+  u1c::fil::SourceSlot slot;
+  slot.subtype = "PLA";
+  slot.category = "PLA";
+  ctx.slots.push_back(slot);
+  slot.index = 2;
+  ctx.slots.push_back(slot);
+  auto applied = u1c::pipe::apply_filament_overrides(ctx, {{" +02 ", "PETG"}});
+  check(applied && ctx.slots[1].category == "PETG", "overrides accept normalized physical source indices");
+  ctx.preset_ids = std::vector<std::string>{"selected"};
+  const auto previous_overrides = ctx.type_overrides;
+  const auto previous_base = ctx.slot_base;
+  const auto previous_presets = ctx.preset_ids;
+  const std::vector<u1c::Json> invalid = {{{"1", "PLA"}},
+                                          {{"-1", "PLA"}},
+                                          {{"4294967296", "PLA"}},
+                                          {{"99999999999999999999999999999", "PLA"}},
+                                          {{"bad", "PLA"}},
+                                          {{"0", "PLA"}, {"00", "PETG"}},
+                                          {{"0", "PETG"}, {"2", "unknown"}},
+                                          {{"0", ""}},
+                                          {{"0", "pla"}},
+                                          {{"0", 1}},
+                                          {{"0", true}},
+                                          {{"0", nullptr}},
+                                          {{"0", u1c::Json::array()}},
+                                          {{"0", u1c::Json::object()}}};
+  for (const auto& value : invalid) {
+    auto result = u1c::pipe::apply_filament_overrides(ctx, value);
+    check(!result && result.error().kind == u1c::ErrKind::InvalidArgument, "overrides reject invalid slot/category",
+          value.dump());
+    check(ctx.type_overrides == previous_overrides && ctx.slot_base == previous_base &&
+              ctx.preset_ids == previous_presets && ctx.slots[0].category == "PLA" && ctx.slots[1].category == "PETG",
+          "rejected overrides preserve all selection state", value.dump());
+  }
+  auto empty = u1c::pipe::apply_filament_overrides(ctx, u1c::Json::object());
+  check(empty && ctx.type_overrides == previous_overrides && ctx.preset_ids == previous_presets,
+        "empty overrides preserve selection state");
+  auto reset = u1c::pipe::apply_filament_overrides(ctx, nullptr);
+  check(reset && !ctx.type_overrides && !ctx.preset_ids && ctx.slot_base.empty() && ctx.slots[0].category == "PLA" &&
+            ctx.slots[1].category == "PLA",
+        "null overrides restore original sparse slots");
+}
+
 }  // namespace
 
 int main(int argc, char** argv) {
@@ -454,6 +501,7 @@ int main(int argc, char** argv) {
     }
   }
   test_filament_mapping();
+  test_filament_override_validation();
 
   std::string src = tmp + "/src.3mf";
   make_3mf(src, wrap_model("<object id=\"1\" type=\"model\">" + cube_mesh() + "</object>",
@@ -737,6 +785,71 @@ int main(int argc, char** argv) {
         check(normalized == migrated.value().report,
               "7.5 project reports equal except output/source");
       }
+    }
+  }
+
+  if (f) {
+    const std::vector<u1c::Json> invalid = {{{"wall_loops", "-1"}},
+                                            {{"wall_loops", "1001"}},
+                                            {{"wall_loops", "1.5"}},
+                                            {{"wall_loops", "2.0"}},
+                                            {{"wall_loops", "2e0"}},
+                                            {{"wall_loops", "2%"}},
+                                            {{"layer_height", "nan"}},
+                                            {{"layer_height", "inf"}},
+                                            {{"layer_height", "-inf"}},
+                                            {{"layer_height", "1e999"}},
+                                            {{"layer_height", "0.2%"}},
+                                            {{"layer_height", "0x1p0"}},
+                                            {{"layer_height", "+-1"}},
+                                            {{"layer_height", ""}},
+                                            {{"layer_height", "0.2x"}},
+                                            {{"sparse_infill_density", "101%"}},
+                                            {{"sparse_infill_density", "10%%"}},
+                                            {{"slow_down_layers", u1c::Json::array({"2", "1.5"})}},
+                                            {{"default_acceleration", u1c::Json::array({"3000", "-1"})}},
+                                            {{"default_acceleration", u1c::Json::array({"3000", "nan"})}}};
+    for (const std::string& input : {src, file_output}) {
+      u1c::conv::ThreemfRequest req;
+      req.source_bytes = file_bytes(input);
+      for (const auto& options : invalid) {
+        req.options = options;
+        auto result = u1c::conv::threemf_to_3mf_buffer(req);
+        check(err_is(result, u1c::ErrKind::InvalidArgument, "settings."),
+              "numeric overrides reject invalid values in both conversion paths", options.dump());
+        check_document_parity(req, result);
+        auto file_result = u1c::conv::threemf_to_3mf(input, tmp + "/invalid_options.3mf", options);
+        check(!file_result && !result && file_result.error().kind == result.error().kind &&
+                  file_result.error().message == result.error().message,
+              "numeric override errors match across file and buffer APIs");
+      }
+      for (const char* boundary : {"0", "1000", "+2"}) {
+        req.options = {{"wall_loops", boundary},
+                       {"sparse_infill_density", "100%"},
+                       {"line_width", "120%"},
+                       {"layer_height", "2e-1"},
+                       {"default_acceleration", u1c::Json::array({"0", "3000"})}};
+        auto result = u1c::conv::threemf_to_3mf_buffer(req);
+        check(result.has_value(), "numeric override boundaries and percent forms are accepted",
+              result ? "" : result.error().message);
+        if (result) {
+          auto doc = u1c::ThreemfDoc::load_raw(result.value().data.data(), result.value().data.size());
+          auto cfg = doc.value().get_json("Metadata/project_settings.config");
+          check(cfg && cfg.value()["wall_loops"] == boundary && cfg.value()["line_width"] == "120%" &&
+                    cfg.value()["layer_height"] == "2e-1",
+                "validated numeric strings are preserved verbatim");
+        }
+      }
+    }
+    u1c::conv::ThreemfRequest project;
+    project.source_bytes = file_bytes(file_output);
+    for (const u1c::Json& overrides : std::vector<u1c::Json>{
+             {{"-1", "PLA"}}, {{"99999", "PLA"}}, {{"0", "unknown"}}, {{"0", 1}}, {{"0", "PLA"}, {"00", "PETG"}}}) {
+      project.options = {{"filament_overrides", overrides}};
+      auto result = u1c::conv::threemf_to_3mf_buffer(project);
+      check(err_is(result, u1c::ErrKind::InvalidArgument, "filament_overrides."),
+            "project API rejects invalid filament overrides", overrides.dump());
+      check_document_parity(project, result);
     }
   }
 

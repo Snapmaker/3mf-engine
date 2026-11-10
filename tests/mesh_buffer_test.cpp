@@ -433,6 +433,13 @@ int main() {
             "7 coEnum miss errors");
     opt_err(u1c::Json{{"layer_height", "abc"}}, "settings.layer_height: not a valid number: abc",
             "7 unparseable numeric key errors");
+    opt_err(u1c::Json{{"wall_loops", "1.5"}}, "settings.wall_loops: must be an integer",
+            "7 fractional integer override rejected");
+    opt_err(u1c::Json{{"sparse_infill_density", "101%"}}, "settings.sparse_infill_density: must be in range",
+            "7 out-of-range percentage override rejected");
+    opt_err(u1c::Json{{"default_acceleration", u1c::Json::array({"3000", "nan"})}},
+            "settings.default_acceleration[1]: must be a finite number",
+            "7 non-finite vector element reports its index");
     opt_err(u1c::Json{{"default_acceleration", u1c::Json::array()}},
             "settings.default_acceleration: array must not be empty", "7 vector key empty array errors");
     opt_err(u1c::Json{{"default_acceleration", u1c::Json::array({"3000", 2000})}},
@@ -588,6 +595,12 @@ int main() {
     prop_err(u1c::Json{{"enable_arc_fitting", "yes"}},
              "manifest nodes[0].property.enable_arc_fitting: must be \"0\" or \"1\"",
              "8 negative: coBool other than 0/1 errors (same validate_scalar source)");
+    prop_err(u1c::Json{{"wall_loops", "-1"}}, "nodes[0].property.wall_loops: must be in range",
+             "8 negative: per-node integer bounds checked");
+    prop_err(u1c::Json{{"wall_loops", "1.5"}}, "nodes[0].property.wall_loops: must be an integer",
+             "8 negative: per-node fractional integer rejected");
+    prop_err(u1c::Json{{"layer_height", "inf"}}, "nodes[0].property.layer_height: must be a finite number",
+             "8 negative: per-node non-finite value rejected");
     {
       // Child node path: in-group leaf property error carries the children[j] anchor
       u1c::conv::MeshRequest req = prop_tree("");

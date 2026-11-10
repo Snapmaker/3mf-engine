@@ -76,6 +76,7 @@
 // the total input.
 #include <algorithm>
 #include <array>
+#include <charconv>
 #include <cmath>
 #include <cstdint>
 #include <cstdio>
@@ -1063,12 +1064,33 @@ Result<Json> validate_scalar(const Json& v, const OverrideField& f,
     return bad(path, "must be one of the following values: " + join(", ", f.enum_values));
   }
   if (is_numeric_type(t)) {
-    // The percent form "80%" is legal as-is (values_differ strips % and
-    // compares numerically, same shape as chain values), but it must be
-    // parseable (py_num_percent strips the trailing % then strtod; precedent
-    // presets.cpp)
-    if (presets::py_num_percent(v).has_value()) return v;
-    return bad(path, "not a valid number: " + s);
+    std::string raw = text::py_strip(s);
+    if (!raw.empty() && raw.back() == '%' && (t == "coPercent" || t == "coFloatOrPercent")) {
+      raw.pop_back();
+    }
+    if (!raw.empty() && raw.front() == '+') {
+      raw.erase(0, 1);
+      if (raw.empty() || raw.front() == '-' || raw.front() == '+') {
+        return bad(path, "not a valid number: " + s);
+      }
+    }
+    double number = 0.0;
+    const auto parsed = std::from_chars(raw.data(), raw.data() + raw.size(), number);
+    if (parsed.ec != std::errc() || parsed.ptr != raw.data() + raw.size()) {
+      return bad(path, "not a valid number: " + s);
+    }
+    if (!std::isfinite(number)) {
+      return bad(path, "must be a finite number");
+    }
+    if (t == "coInt" && (raw.find_first_not_of("-0123456789") != std::string::npos || std::trunc(number) != number)) {
+      return bad(path, "must be an integer");
+    }
+    if ((f.min && number < *f.min) || (f.max && number > *f.max)) {
+      const std::string lower = f.min ? Json(*f.min).dump() : "-inf";
+      const std::string upper = f.max ? Json(*f.max).dump() : "inf";
+      return bad(path, "must be in range [" + lower + ", " + upper + "]");
+    }
+    return v;
   }
   return v;  // coString and unknown types: any string (including the empty string)
 }

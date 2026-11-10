@@ -68,7 +68,9 @@ flat settings and color/painting options. 3MF options accept:
 - `template_path`, `rules_path`: optional asset paths;
 - `machine_id`, `process_preset`: optional machine and process selections;
 - `filament_overrides`: source slot index strings mapped to filament categories
-  (project migration only);
+  (project migration only). Indices must identify existing physical source slots;
+  normalized duplicate indices are rejected. Values must be category strings
+  listed in the rules table's `filament_subtypes` values (case-sensitive);
 - `filament_presets`: an array of output-slot preset IDs (generic models accept
   a single preset);
 - `conversion_mode`: process migration scope for project 3MFs; filaments always
@@ -81,6 +83,12 @@ flat settings and color/painting options. 3MF options accept:
 - flat process keys such as `wall_loops` and `layer_height`, validated by
   `rules/orca_override_fields.json`. Values use their on-disk types, usually
   strings; numeric values are not automatically converted to strings.
+
+Numeric process overrides require finite strings, integer syntax for
+integer fields, and values within the field table's inclusive `min`/`max` bounds.
+Percent suffixes are accepted only for percent-capable fields. Vector elements
+and per-node properties use the same validation. Invalid overrides return
+`InvalidArgument` instead of being skipped.
 
 During process migration, source values are checked against the field table's
 types, enum values and inclusive `min`/`max` bounds. Invalid types, failed numeric

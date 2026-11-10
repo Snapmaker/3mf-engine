@@ -24,11 +24,7 @@ Result<void> apply_machine_selection(ConversionContext& ctx, const std::string& 
 // Re-select process preset: validate it is selectable for the machine → process_preset_id
 Result<void> apply_process_selection(ConversionContext& ctx, const std::string& preset_id);
 
-// Filament category re-selection: null = clear existing overrides (slot
-// rollback + presets restored to automatic); empty object = no-op; non-object
-// shape → InvalidArgument; keys normalized via int() (illegal key →
-// InvalidArgument); slots[].category recomputed in place immediately; preset
-// re-selection is voided
+/** @return InvalidArgument for invalid slots or categories; null resets overrides, empty objects preserve state. */
 Result<void> apply_filament_overrides(ConversionContext& ctx, const Json& type_overrides);
 
 // Filament preset re-selection: null = restore automatic suggestion; non-null

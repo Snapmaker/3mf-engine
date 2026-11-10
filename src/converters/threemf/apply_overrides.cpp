@@ -108,10 +108,30 @@ Result<void> apply_filament_overrides(ConversionContext& ctx, const Json& type_o
     std::map<int, std::string> ov;
     for (auto it = type_overrides.begin(); it != type_overrides.end(); ++it) {
       auto k = py_int(it.key());
-      if (!k)
+      if (!k) {
         return fail(ErrKind::InvalidArgument,
                     "invalid literal for int() with base 10: '" + it.key() + "'");
-      ov[static_cast<int>(*k)] = fmt::py_str(it.value());
+      }
+      const std::string path = "filament_overrides." + it.key();
+      if (*k < 0 || *k > std::numeric_limits<int>::max()) {
+        return fail(ErrKind::InvalidArgument, path + ": source slot index out of range");
+      }
+      const int index = static_cast<int>(*k);
+      if (std::none_of(ctx.slots.begin(), ctx.slots.end(),
+                       [index](const fil::SourceSlot& slot) { return slot.index == index; })) {
+        return fail(ErrKind::InvalidArgument, path + ": unknown source slot");
+      }
+      if (!it->is_string()) {
+        return fail(ErrKind::InvalidArgument, path + ": category must be a string");
+      }
+      const std::string& category = it->get_ref<const std::string&>();
+      if (std::find(ctx.rules.subtype_categories.begin(), ctx.rules.subtype_categories.end(), *it) ==
+          ctx.rules.subtype_categories.end()) {
+        return fail(ErrKind::InvalidArgument, path + ": unknown filament category: " + category);
+      }
+      if (!ov.emplace(index, category).second) {
+        return fail(ErrKind::InvalidArgument, path + ": duplicate source slot index");
+      }
     }
     // Snapshot before the first override (later overwrites do not re-snapshot;
     // a null clear rolls back to the original)
