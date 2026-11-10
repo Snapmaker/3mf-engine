@@ -10,7 +10,7 @@
 //    bytes in memory) + glb_scan
 //  · 3MF → 3MF: threemf_to_3mf (project migration / generic model dual mode) /
 //    threemf_to_3mf_buffer (bytes in and out of memory: source comes via
-//    ThreemfRequest.source_bytes) + probe_3mf
+//    ThreemfRequest.source_bytes) + threemf_to_document (uncompressed entries) + probe_3mf
 //
 // Asset prerequisite: call u1c::init(asset root) first; without init → err(Init). Errors
 // are always returned explicitly via Result: structural/semantic violations →
@@ -28,6 +28,7 @@
 
 #include "u1c/json.hpp"
 #include "u1c/result.hpp"
+#include "u1c/threemf_document.hpp"
 
 namespace u1c::conv {
 
@@ -115,6 +116,12 @@ struct GlbRequest {
   Json options = Json::object();
 };
 
+/** @brief Converted entries in archive order; owns all payloads without packing or writing an output archive. */
+struct ThreemfDocument {
+  Json report;
+  ThreemfEntries entries;
+};
+
 struct ThreemfBuffer {
   Json report;
   std::vector<uint8_t> data;
@@ -141,6 +148,9 @@ Result<Json> threemf_to_3mf(const std::string& source_path, const std::string& o
 
 /** @return Report and generated 3MF bytes; no source or output paths are accepted in options. */
 Result<ThreemfBuffer> threemf_to_3mf_buffer(const ThreemfRequest& req);
+
+/** @return Uncompressed converted document; report output is <memory> and includes the source path. */
+Result<ThreemfDocument> threemf_to_document(const std::string& source_path, const Json& options = Json::object());
 
 /** @return Source form and slicer metadata; legacy identification is heuristic. Requires no init. */
 Result<ThreemfProbe> probe_3mf(const std::string& path);

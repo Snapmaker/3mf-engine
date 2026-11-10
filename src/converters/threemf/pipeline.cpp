@@ -388,12 +388,16 @@ fil::FilamentPlan build_plan(ConversionContext& ctx) {
 // 读取已经准备好的 ConversionContext，以 U1 模板为基础，迁移源项目的配置、模型和附件，最终生成 3MF，并返回转换报告
 Result<Json> convert(ConversionContext& ctx, const std::string& out_path,
                      std::vector<uint8_t>* out_buf) {
+  return convert(ctx, out_buf ? ThreemfOutput(*out_buf) : ThreemfOutput(out_path));
+}
+
+Result<Json> convert(ConversionContext& ctx, const ThreemfOutput& output) {
   const Rules& rules = ctx.rules;
   Json events = Json::array();
   Json report = Json::object();
   if (!ctx.source_path.empty()) report["source"] = ctx.source_path;
   report["template"] = ctx.template_path;
-  report["output"] = out_buf ? "<memory>" : out_path;
+  report["output"] = output.label();
 
   ThreemfDoc out_doc;
   out_doc.entries = ctx.template_doc->entries;  // dict(shallow copy) semantics: entry-table snapshot
@@ -678,15 +682,11 @@ Result<Json> convert(ConversionContext& ctx, const std::string& out_path,
     }
   }
 
-  // (4) Write back the config and package (in-memory pack when out_buf is set --
-  // same artifact bytes as the on-disk save; ThreemfDoc::save = pack + write file)
-  // 打包输出
+  // (4) Write back the config and deliver the completed document.
   out_doc.set_json("Metadata/project_settings.config", out_cfg);
-  if (out_buf) {
-    Result<std::vector<uint8_t>> packed = out_doc.pack();
-    if (!packed) return fail(packed.error());
-    *out_buf = std::move(packed.value());
-  } else if (Result<void> saved = out_doc.save(out_path); !saved) return fail(saved.error());
+  if (auto delivered = output.write(std::move(out_doc)); !delivered) {
+    return fail(delivered.error());
+  }
   report["events"] = std::move(events);
   report["warnings"] = ctx.warnings;
   return report;

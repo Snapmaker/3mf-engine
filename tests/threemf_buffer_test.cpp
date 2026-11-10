@@ -11,11 +11,12 @@
 //   5. negatives through the buffer entry: garbage bytes → Threemf("not a
 //      valid 3mf/zip", no path in message); package without a 3D model → Parse.
 // Both generic assembly and migration of its generated project are covered.
-// Usage: u1c_threemf_tests; the asset root defaults to exe/../.. (= repo root).
+// Usage: u1c_threemf_tests [asset_root [presets_dir [dll_path]]]; DLL checks are optional.
 #include <algorithm>
 #include <cstdio>
 #include <cstring>
 #include <filesystem>
+#include <future>
 #include <string>
 #include <vector>
 
@@ -29,6 +30,7 @@
 #include "components/preset_reader/presets.h"
 #include "u1c/converters.hpp"  // u1c::conv::threemf_to_3mf(_buffer)
 #include "u1c/error.hpp"
+#include "u1c/threemf_engine.hpp"
 #include "u1c/u1c.hpp"  // u1c::init
 #include "util/fsio.h"
 
@@ -103,6 +105,103 @@ std::vector<uint8_t> file_bytes(const std::string& path) {
   std::string raw;
   if (!u1c::fsio::read_file(path, raw)) return {};
   return std::vector<uint8_t>(raw.begin(), raw.end());
+}
+
+/** @return Whether ordered document entries match the decoded archive without copying payloads. */
+bool same_document_entries(const u1c::conv::ThreemfEntries& entries, const u1c::ThreemfDoc& archive) {
+  if (entries.size() != archive.entries.size()) {
+    return false;
+  }
+  for (size_t i = 0; i < entries.size(); ++i) {
+    if (entries[i].path != archive.entries[i].first || entries[i].data != archive.entries[i].second) {
+      return false;
+    }
+  }
+  return true;
+}
+
+/** @return Temporary path for a synthesized source archive; called before concurrent readers start. */
+std::string document_fixture(const u1c::conv::ThreemfRequest& request) {
+  static size_t sequence = 0;
+  const auto path = std::filesystem::temp_directory_path() / "u1c_threemf_buffer_test" /
+                    ("document-source-" + std::to_string(++sequence) + ".3mf");
+  check(u1c::fsio::write_file(path.string(), std::string(request.source_bytes.begin(), request.source_bytes.end())),
+        "document source fixture written");
+  return path.string();
+}
+
+/** @brief Compare path-based document delivery against ZIP output, preserving warning order and file-input errors. */
+void check_document_parity(const u1c::conv::ThreemfRequest& request,
+                           const u1c::Result<u1c::conv::ThreemfBuffer>& packed) {
+  const std::string source = document_fixture(request);
+  auto document = u1c::conv::threemf_to_document(source, request.options);
+  if (!packed) {
+    auto file_result = u1c::conv::threemf_to_3mf(source, source + ".out", request.options);
+    check(!document && !file_result && document.error().kind == file_result.error().kind &&
+              document.error().message == file_result.error().message,
+          "document and file-input failures match");
+    return;
+  }
+  check(document.has_value(), "document conversion succeeds", document ? "" : document.error().message);
+  if (!document) {
+    return;
+  }
+  auto archive = u1c::ThreemfDoc::load_raw(packed.value().data.data(), packed.value().data.size());
+  check(archive && same_document_entries(document.value().entries, archive.value()),
+        "document entries match packed output in order and bytes");
+  check(document.value().report.value("source", std::string()) == source, "document report preserves source path");
+  document.value().report.erase("source");
+  check(document.value().report == packed.value().report, "document report matches buffer report except source");
+}
+
+/** @brief Exercise file and document conversion through the same runtime-loaded engine. */
+void test_document_dll(const std::string& dll_path, const std::string& assets, const std::string& presets,
+                       const std::string& source, const std::string& output, const u1c::conv::ThreemfRequest& request) {
+  HMODULE module = LoadLibraryW(std::filesystem::u8path(dll_path).c_str());
+  check(module != nullptr, "document DLL loads", std::to_string(GetLastError()));
+  if (!module) {
+    return;
+  }
+  {
+    using EngineFactory = u1c::ThreemfEngine* (*)();
+    auto factory = reinterpret_cast<EngineFactory>(GetProcAddress(module, "u1c_make_threemf_engine"));
+    check(factory != nullptr, "DLL exports the unified engine factory");
+    if (factory) {
+      auto* engine = factory();
+      check(!engine->version().empty(), "unified engine exposes version");
+      auto probe = engine->probe_3mf(source);
+      check(probe.has_value(), "unified engine probes source before initialization");
+      auto initialized = engine->init(assets, presets);
+      check(initialized.has_value(), "unified engine initializes DLL state");
+      if (initialized) {
+        auto old_result = engine->threemf_to_3mf(source, output, request.options.dump());
+        check(old_result.has_value(), "original DLL file API still works",
+              old_result ? "" : old_result.error().message);
+        auto expected = u1c::conv::threemf_to_document(source, request.options);
+        auto result = engine->threemf_to_document(source, request.options.dump());
+        auto archive = u1c::ThreemfDoc::load_raw(output);
+        check(expected && result && archive, "DLL document API succeeds");
+        if (expected && result && archive) {
+          check(same_document_entries(result.value().entries, archive.value()),
+                "DLL document API matches original file output");
+          auto report = u1c::Json::parse(result.value().report_json);
+          check(report.value("source", std::string()) == source, "DLL file input preserves source");
+          check(report == expected.value().report, "DLL serialized report preserves source and memory output");
+        }
+        auto bad_json = engine->threemf_to_document(source, "{");
+        auto bad_options = engine->threemf_to_document(source, "[]");
+        auto missing = engine->threemf_to_document("");
+        auto expected_missing = u1c::conv::threemf_to_document("");
+        check(!bad_json && bad_json.error().kind == u1c::ErrKind::Parse, "DLL malformed options return Parse");
+        check(!bad_options && bad_options.error().kind == u1c::ErrKind::InvalidArgument,
+              "DLL non-object options return InvalidArgument");
+        check(!missing && !expected_missing && missing.error().kind == expected_missing.error().kind &&
+                  missing.error().message == expected_missing.error().message,
+              "DLL empty path preserves file-input error");
+      }
+    }
+  }
+  FreeLibrary(module);
 }
 
 // ---- Minimal pure-model 3MF source (constants mirror generic3mf_e2e.py) ----
@@ -381,6 +480,117 @@ int main(int argc, char** argv) {
     check(frn == b.value().report, "1.5 reports equal except output/source");
   }
 
+  {
+    check_document_parity(br, b);
+    auto from_path = u1c::conv::threemf_to_document(src);
+    check(from_path.has_value(), "document file-input API succeeds");
+    if (from_path && f) {
+      auto expected = f.value();
+      expected["output"] = "<memory>";
+      check(from_path.value().report == expected, "document file-input report preserves source");
+    }
+
+    auto source_doc = u1c::ThreemfDoc::load_raw(br.source_bytes.data(), br.source_bytes.size());
+    if (source_doc) {
+      const std::string binary("PNG\0\xfftail", 9);
+      source_doc.value().set_text("Metadata/thumbnail.png", binary);
+      source_doc.value().set_text("3D/Objects/part.model",
+                                  wrap_model("<object id=\"7\" type=\"model\">" + cube_mesh() + "</object>", ""));
+      source_doc.value().set_text(
+          "3D/3dmodel.model",
+          wrap_model("<object id=\"1\" type=\"model\"><components>"
+                     "<component objectid=\"7\" path=\"/3D/Objects/part.model\"/>"
+                     "</components></object>",
+                     "<item objectid=\"1\"/><item objectid=\"1\" transform=\"1 0 0 0 1 0 0 0 1 20 0 0\"/>"));
+      u1c::conv::ThreemfRequest complex;
+      complex.source_bytes = source_doc.value().pack().value();
+      complex.options = {{"conversion_mode", "full"}, {"wall_loops", "4"}};
+      auto packed = u1c::conv::threemf_to_3mf_buffer(complex);
+      check_document_parity(complex, packed);
+      const std::string complex_source = document_fixture(complex);
+      auto document = u1c::conv::threemf_to_document(complex_source, complex.options);
+      if (document) {
+        complex.source_bytes.clear();
+        fs::remove(complex_source);
+        const auto thumbnail = std::find_if(document.value().entries.begin(), document.value().entries.end(),
+                                            [](const auto& e) { return e.path == "Metadata/plate_1.png"; });
+        check(thumbnail != document.value().entries.end() && thumbnail->data == binary,
+              "document owns binary thumbnail after source release");
+      }
+      if (packed) {
+        auto project_doc = u1c::ThreemfDoc::load_raw(packed.value().data.data(), packed.value().data.size());
+        if (project_doc) {
+          project_doc.value().set_text("Auxiliaries/document.bin", binary);
+          u1c::conv::ThreemfRequest project;
+          project.source_bytes = project_doc.value().pack().value();
+          auto migrated = u1c::conv::threemf_to_3mf_buffer(project);
+          check_document_parity(project, migrated);
+          auto expected = migrated
+                              ? u1c::ThreemfDoc::load_raw(migrated.value().data.data(), migrated.value().data.size())
+                              : u1c::Result<u1c::ThreemfDoc>(u1c::fail(migrated.error()));
+          const std::string project_source = document_fixture(project);
+          std::vector<std::future<u1c::Result<u1c::conv::ThreemfDocument>>> jobs;
+          for (int i = 0; i < 4; ++i) {
+            jobs.push_back(std::async(std::launch::async, [&project_source, &project] {
+              return u1c::conv::threemf_to_document(project_source, project.options);
+            }));
+          }
+          for (auto& job : jobs) {
+            auto concurrent = job.get();
+            if (concurrent) {
+              check(concurrent.value().report.value("source", std::string()) == project_source,
+                    "concurrent document report preserves source path");
+              concurrent.value().report.erase("source");
+            }
+            check(concurrent && expected && same_document_entries(concurrent.value().entries, expected.value()) &&
+                      concurrent.value().report == migrated.value().report,
+                  "concurrent document conversion preserves entries and report");
+          }
+        }
+      }
+    }
+
+    const auto previous = fs::current_path();
+    const auto isolated = fs::path(tmp) / "document-no-output";
+    fs::create_directories(isolated);
+    std::vector<fs::path> before;
+    for (const auto& file : fs::directory_iterator(isolated)) {
+      before.push_back(file.path());
+    }
+    fs::current_path(isolated);
+    auto unwritten = u1c::conv::threemf_to_document(src);
+    std::vector<fs::path> after;
+    for (const auto& file : fs::directory_iterator(isolated)) {
+      after.push_back(file.path());
+    }
+    fs::current_path(previous);
+    check(unwritten && before == after, "document API does not create default output files");
+
+    u1c::ThreemfDoc filtered;
+    filtered.set_text("3D/model.model", "model");
+    filtered.set_text("/absolute", "skip");
+    filtered.set_text("Auxiliaries/../escape", "skip");
+    filtered.set_text("Auxiliaries\\..\\escape", "skip");
+    filtered.set_text("Auxiliaries/..", "skip");
+    filtered.set_text("Auxiliaries/binary", std::string("a\0b", 3));
+    filtered.set_text("Auxiliaries/empty", "");
+    auto packed = filtered.pack();
+    auto entries = std::move(filtered).release_entries();
+    check(entries.size() == 3, "document output filters archive-escaping paths");
+    if (packed) {
+      auto archive = u1c::ThreemfDoc::load_raw(packed.value().data(), packed.value().size());
+      check(archive && same_document_entries(entries, archive.value()),
+            "document and ZIP output share path filtering and binary handling");
+    }
+    for (auto bad : {u1c::conv::ThreemfRequest{}, u1c::conv::ThreemfRequest{{1, 2, 3}}}) {
+      check_document_parity(bad, u1c::conv::threemf_to_3mf_buffer(bad));
+    }
+    if (argc > 3) {
+      test_document_dll(argv[3], argc > 1 ? argv[1] : exe_asset_root(), argc > 2 ? argv[2] : exe_presets_dir(), src,
+                        tmp + "/dll-file.3mf", br);
+    }
+  }
+
   // ---- 2. determinism -----------------------------------------------------------------
   {
     u1c::Result<u1c::conv::ThreemfBuffer> b2 = u1c::conv::threemf_to_3mf_buffer(br);
@@ -399,6 +609,7 @@ int main(int argc, char** argv) {
       u1c::conv::ThreemfRequest bad = br;
       bad.options = options;
       auto buffer_error = u1c::conv::threemf_to_3mf_buffer(bad);
+      check_document_parity(bad, buffer_error);
       auto file_error = u1c::conv::threemf_to_3mf(src, tmp + "/x.3mf", options);
       check(err_is(buffer_error, u1c::ErrKind::InvalidArgument, needle) &&
                 !file_error && file_error.error().kind == buffer_error.error().kind &&
@@ -778,7 +989,9 @@ int main(int argc, char** argv) {
       for (const auto& [name, data] : fx.extra) doc.value().set_text(name, data);
       u1c::conv::ThreemfRequest req;
       req.source_bytes = doc.value().pack().value();
-      return u1c::conv::threemf_to_3mf_buffer(req);
+      auto packed = u1c::conv::threemf_to_3mf_buffer(req);
+      check_document_parity(req, packed);
+      return packed;
     };
     auto load_output = [](const u1c::conv::ThreemfBuffer& out) {
       return u1c::ThreemfDoc::load_raw(out.data.data(), out.data.size()).value();
@@ -939,7 +1152,9 @@ int main(int argc, char** argv) {
       u1c::conv::ThreemfRequest req;
       req.options = options;
       req.source_bytes = doc.value().pack().value();
-      return u1c::conv::threemf_to_3mf_buffer(req);
+      auto packed = u1c::conv::threemf_to_3mf_buffer(req);
+      check_document_parity(req, packed);
+      return packed;
     };
     auto output_doc = [](const u1c::conv::ThreemfBuffer& out) {
       return u1c::ThreemfDoc::load_raw(out.data.data(), out.data.size()).value();

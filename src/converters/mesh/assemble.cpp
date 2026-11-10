@@ -1242,6 +1242,13 @@ Result<Json> assemble(const Scene& sc, const std::string& out,
                       const std::function<Result<ParsedStl>(size_t i)>& load_mesh,
                       const std::string& source_path, std::vector<uint8_t>* out_buf,
                       const std::string& template_path, const std::string& rules_path) {
+  return assemble(sc, out_buf ? ThreemfOutput(*out_buf) : ThreemfOutput(out), load_mesh, source_path, template_path,
+                  rules_path);
+}
+
+Result<Json> assemble(const Scene& sc, const ThreemfOutput& output,
+                      const std::function<Result<ParsedStl>(size_t i)>& load_mesh, const std::string& source_path,
+                      const std::string& template_path, const std::string& rules_path) {
   std::vector<std::string> warnings;
   Result<TreeInfo> info_r = check_scene(sc, warnings);
   if (!info_r) return fail(info_r.error());
@@ -1516,9 +1523,6 @@ Result<Json> assemble(const Scene& sc, const std::string& out,
 
   // 8. Packaging (fixed entry order; the OPC skeleton as generated
   //    constants, zero template zip entries carried directly);
-  //    non-empty out_buf = in-memory output version (packed into the
-  //    buffer, not written to disk -- for hosts without a filesystem such
-  //    as wasm)
   ThreemfDoc doc;
   doc.set_text("[Content_Types].xml", kContentTypesXml);
   // Source thumbnail migrated directly (generic 3MF path; always empty for
@@ -1537,16 +1541,14 @@ Result<Json> assemble(const Scene& sc, const std::string& out,
   // object); entry position at the end of the template's Metadata section
   if (sc.settings.space_info) doc.set_json(SPACE_INFO, *sc.settings.space_info);
   doc.set_text("_rels/.rels", kRootRelsXml);
-  if (out_buf) {  // in-memory output version: the same pack artifact as on-disk (ThreemfDoc::save = pack + write file)
-    Result<std::vector<uint8_t>> packed = doc.pack();
-    if (!packed) return fail(packed.error());
-    *out_buf = std::move(packed.value());
-  } else if (Result<void> saved = doc.save(out); !saved) return fail(saved.error());
+  if (auto delivered = output.write(std::move(doc)); !delivered) {
+    return fail(delivered.error());
+  }
 
   // 9. Report
   Json rep = Json::object();
   if (!source_path.empty()) rep["source"] = source_path;  // source key name aligned with glb/generic
-  rep["output"] = out_buf ? "<memory>" : out;
+  rep["output"] = output.label();
   rep["unit"] = sc.unit;
   {
     Json sj = Json::object();

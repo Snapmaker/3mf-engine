@@ -793,8 +793,7 @@ Result<Layout> build_layout(const SrcScene& scene, const std::vector<FlatItem>& 
 
 }  // namespace
 
-Result<Json> convert_generic(const ThreemfOptions& req, const ThreemfDoc& doc, const std::string& out_path,
-                             std::vector<uint8_t>* out_buf) {
+Result<Json> convert_generic(const ThreemfOptions& req, const ThreemfDoc& doc, const ThreemfOutput& output) {
   std::vector<std::string> warnings;
   if (req.conversion_mode != CraftMode::System)
     warnings.push_back("conversion_mode has no effect on a generic 3MF (source has no process settings)");
@@ -838,9 +837,7 @@ Result<Json> convert_generic(const ThreemfOptions& req, const ThreemfDoc& doc, c
     p.dropped_degenerate = lay.dropped[i];
     return p;
   };
-  Result<Json> rep =
-      assemble(lay.sc, out_path, load_mesh, std::string(), out_buf,
-               req.template_path, req.rules_path);
+  Result<Json> rep = assemble(lay.sc, output, load_mesh, std::string(), req.template_path, req.rules_path);
   if (!rep) return fail(rep.error());
   // Appended at the tail: parse warnings merged in + mode marker (the host
   // discriminates on the mode key; the migration report lacks this key; the

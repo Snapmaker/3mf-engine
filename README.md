@@ -27,6 +27,7 @@ enum_guard / fix_zero / fix_negative / collapse_then_copy / skip) are defined in
   entry point with dual modes — project 3MF process migration / model-only 3MF
   assembly; the buffer variant is bytes in and out: source via
   `ThreemfRequest.source_bytes`, artifact in `ThreemfBuffer.data`;
+  `threemf_to_document` returns uncompressed entries without an output archive;
   `probe_3mf` probes the source form) + session engine `u1c::engine` (12
   session functions).
 
@@ -153,6 +154,71 @@ An empty output path uses `converted_u1.3mf`. C++ callers of the former
 request-based file interface pass paths as arguments, move selections into
 `options`, and flatten `overrides` into it. There is no separate public file
 request type. The DLL file-conversion JSON contract is unchanged.
+
+## Uncompressed 3MF Documents
+
+`threemf_to_document` runs the same conversion as the file and ZIP-buffer APIs,
+but returns owned, uncompressed entries without packing or writing an output
+archive. Both project migration and generic-model assembly are supported.
+
+```cpp
+// After u1c::init(asset_root, presets_dir):
+auto result = u1c::conv::threemf_to_document(
+    source_path, u1c::Json{{"conversion_mode", "modified"}});
+if (!result) {
+  return u1c::fail(result.error());
+}
+auto document = std::move(result.value());
+for (const auto& entry : document.entries) {
+  // entry.path is package-relative UTF-8; entry.data may contain NUL bytes.
+  consume_entry(entry.path, entry.data.data(), entry.data.size());
+}
+```
+
+The document interface accepts a source file path and options:
+
+```cpp
+Result<ThreemfDocument> threemf_to_document(const std::string& source_path,
+                                          const Json& options = Json::object());
+```
+
+`ThreemfDocument` contains `Json report` and `ThreemfEntries entries`. Each
+`ThreemfEntry` owns `std::string path` and binary-safe `std::string data`; the
+carrier is declared in `include/u1c/threemf_document.hpp` without a JSON dependency.
+Entry order and bytes match the corresponding ZIP output, including its existing
+path filtering. The report uses `output: "<memory>"` and includes the source path
+in `source`. Existing options validation, carry lists, warnings,
+and events are unchanged. Keep the document alive while a host parser uses views
+into its entries. The source ZIP still needs decompression and the host still
+needs to parse model/configuration content.
+
+### Dynamic-loading C++ hosts
+
+Include `u1c/threemf_engine.hpp` and resolve the existing
+`u1c_make_threemf_engine` factory. The returned `ThreemfEngine` exposes version,
+initialization, probing, file conversion, and path-based document conversion.
+Call its `init` before conversion. The instance is DLL-owned and must not be deleted.
+
+`ThreemfEngine::threemf_to_document` accepts a source file path
+plus serialized JSON options (empty string uses defaults). It returns
+`Result<ThreemfDocumentResult>` with `report_json` and owned `entries`. Malformed
+JSON options return `Parse`; conversion failures preserve their error kind and
+message. No vendored JSON value crosses the document interface.
+
+The document method is appended to the existing vtable; no separate document
+engine or factory is needed. Rebuild and deploy the host and DLL together before
+using this method. An older DLL exposes the same factory symbol but lacks the
+new method, so symbol lookup alone cannot establish compatibility. Calling the
+new method against that DLL is unsupported. Existing method order is retained;
+this is not a general cross-version C++ ABI guarantee.
+
+Host and DLL must use compatible toolsets, standard libraries, CRTs, and build
+settings. Keep the module loaded until all returned values are destroyed.
+
+This API supplies the kernel side of direct import. Orca must add an entry reader
+and import route before it can consume these documents without an intermediate
+archive. The [design](docs/design/3mf-document-import.md) and
+[Chinese translation](docs/design/3mf-document-import.zh-CN.md) describe that work.
 
 ## Asset Contract and init
 

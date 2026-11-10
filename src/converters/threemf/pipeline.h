@@ -37,4 +37,7 @@ fil::FilamentPlan build_plan(ConversionContext& ctx);
 Result<Json> convert(ConversionContext& ctx, const std::string& out_path,
                      std::vector<uint8_t>* out_buf = nullptr);
 
+/** @return Migration report after delivery to the selected output destination. */
+Result<Json> convert(ConversionContext& ctx, const ThreemfOutput& output);
+
 }  // namespace u1c::pipe

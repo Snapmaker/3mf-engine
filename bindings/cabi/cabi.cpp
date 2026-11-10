@@ -156,6 +156,26 @@ class ThreemfEngineImpl final : public u1c::ThreemfEngine {
       return rep.value().dump(2, ' ', false, u1c::Json::error_handler_t::replace);
     });
   }
+
+  u1c::Result<u1c::ThreemfDocumentResult> threemf_to_document(const std::string& source_path,
+                                                              const std::string& options_json) override {
+    return u1c::guarded([&]() -> u1c::Result<u1c::ThreemfDocumentResult> {
+      u1c::Json options = u1c::Json::object();
+      if (!options_json.empty()) {
+        try {
+          options = u1c::Json::parse(options_json);
+        } catch (const u1c::Json::exception& e) {
+          return u1c::fail(u1c::ErrKind::Parse, std::string("options_json: ") + e.what());
+        }
+      }
+      auto result = u1c::conv::threemf_to_document(source_path, options);
+      if (!result) {
+        return u1c::fail(result.error());
+      }
+      return u1c::ThreemfDocumentResult{result.value().report.dump(2, ' ', false, u1c::Json::error_handler_t::replace),
+                                        std::move(result.value().entries)};
+    });
+  }
 };
 }  // namespace
 #endif  // U1C_FEATURE_CONVERT

@@ -11,10 +11,8 @@
 // category -> filament preset — a machine re-selection resets the process
 // suggestion and per-slot presets, and a category re-selection resets
 // per-slot presets and changes the output slot count, so preset validation
-// must come last. Two public exits share this body: threemf_to_3mf reads a
-// source path and writes to disk (default output converted_u1.3mf),
-// threemf_to_3mf_buffer reads source_bytes/options and packs in memory
-// (report output = "<memory>", no source key).
+// must come last. File, packed-buffer, and uncompressed-document outputs
+// share this body and differ only in final delivery.
 #include "base/threemf.h"
 #include "converters/mesh/assemble.h"  // detail::parse_settings_field (table-driven single-key parsing)
 #include "converters/threemf/apply_overrides.h"
@@ -80,9 +78,7 @@ Result<ThreemfOptions> parse_options(const Json& options) {
 }
 
 /** @param source_bytes Null for file input; otherwise reads the supplied bytes directly. */
-Result<Json> run_threemf(const ThreemfOptions& req, const std::string& source_path,
-                         const std::string& out_path,
-                         std::vector<uint8_t>* out_buf,
+Result<Json> run_threemf(const ThreemfOptions& req, const std::string& source_path, const ThreemfOutput& output,
                          const std::vector<uint8_t>* source_bytes = nullptr) {
   ConversionContext ctx;
   ctx.source_path = source_path;
@@ -99,7 +95,7 @@ Result<Json> run_threemf(const ThreemfOptions& req, const std::string& source_pa
 
   // 源文件没有 project_settings.config
   if (!doc.value().has(PROJECT_SETTINGS)) {
-    auto report = detail::convert_generic(req, doc.value(), out_path, out_buf);
+    auto report = detail::convert_generic(req, doc.value(), output);
     if (report && !source_path.empty()) report.value()["source"] = source_path;
     return report;
   }
@@ -157,8 +153,8 @@ Result<Json> run_threemf(const ThreemfOptions& req, const std::string& source_pa
                         "filament_presets); override keys are not supported");
     }
   }
-  
-  Result<Json> report = pipe::convert(ctx, out_path, out_buf);
+
+  Result<Json> report = pipe::convert(ctx, output);
   if (report)
     report.value()["conversion_mode"] = req.conversion_mode == CraftMode::Full       ? "full"
                                         : req.conversion_mode == CraftMode::Modified ? "modified"
@@ -173,8 +169,7 @@ Result<Json> threemf_to_3mf(const std::string& source_path, const std::string& o
   return guarded([&]() -> Result<Json> {
     auto parsed = parse_options(options);
     if (!parsed) return fail(parsed.error());
-    return run_threemf(parsed.value(), source_path,
-                       out_path.empty() ? "converted_u1.3mf" : out_path, nullptr);
+    return run_threemf(parsed.value(), source_path, ThreemfOutput(out_path.empty() ? "converted_u1.3mf" : out_path));
   });
 }
 
@@ -186,10 +181,24 @@ Result<ThreemfBuffer> threemf_to_3mf_buffer(const ThreemfRequest& req) {
     auto options = parse_options(req.options);
     if (!options) return fail(options.error());
     std::vector<uint8_t> data;
-    Result<Json> rep = run_threemf(options.value(), std::string(), std::string(), &data,
-                                   &req.source_bytes);
+    Result<Json> rep = run_threemf(options.value(), std::string(), ThreemfOutput(data), &req.source_bytes);
     if (!rep) return fail(rep.error());
     return ThreemfBuffer{std::move(rep.value()), std::move(data)};
+  });
+}
+
+Result<ThreemfDocument> threemf_to_document(const std::string& source_path, const Json& options) {
+  return guarded([&]() -> Result<ThreemfDocument> {
+    auto parsed = parse_options(options);
+    if (!parsed) {
+      return fail(parsed.error());
+    }
+    ThreemfEntries entries;
+    auto report = run_threemf(parsed.value(), source_path, ThreemfOutput(entries));
+    if (!report) {
+      return fail(report.error());
+    }
+    return ThreemfDocument{std::move(report.value()), std::move(entries)};
   });
 }
 

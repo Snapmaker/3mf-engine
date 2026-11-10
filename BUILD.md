@@ -86,7 +86,7 @@ repo snapmaker-3mf-agent.
 
 ## C++ Host Integration
 
-Take three things: `include/u1c/` (7 public headers), the kernel static
+Take three things: `include/u1c/` (public headers), the kernel static
 library, and `third_party/nlohmann/json.hpp` (dependency of the public header
 `u1c/json.hpp`, keeping the headers self-contained). Link order (dependencies
 first):
@@ -112,12 +112,25 @@ layout); presets are probed at `bin/../presets/snapmaker`. m2_dump
 by the host repo's `tests/replay.py` (this repo's exes land in the host's
 `bin/`).
 
+The 3MF executable also checks uncompressed document output against ZIP output,
+including binary entries, path filtering, migration fixtures, and concurrent calls.
+To exercise file and document APIs through the runtime-loaded `ThreemfEngine`, pass the
+asset root, preset root, and DLL path explicitly:
+
+```powershell
+bin\u1c_threemf_tests.exe "$PWD" "$PWD\presets\snapmaker" "$PWD\bin\3mf_engine.dll"
+```
+
+The DLL is optional for the regular test invocation. Build it with
+`cmake --build build --config Release --target 3mf_engine` before running the
+engine checks.
+
 ## Directory
 
 ```
 u1c-kernel/
 ├─ CMakeLists.txt        Root build (standalone detection / feature toggles / third_party mounting)
-├─ include/u1c/          Public headers (the only outward-facing surface; 7)
+├─ include/u1c/          Public headers (the only outward-facing surface)
 ├─ src/                  Pure C++ kernel (zero binding code; 9 self-managed targets, see src/CMakeLists.txt)
 │  ├─ base/              Asset surface (init/version) + 3mf container + labels
 │  ├─ util/              et/fmt/fsio/html/scan/text

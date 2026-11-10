@@ -55,6 +55,24 @@ Result<Json> ThreemfDoc::get_json(const std::string& name) const {
 
 namespace {
 
+/** @return Whether the entry passes the existing output archive path filter. */
+bool output_entry_allowed(const std::string& name) {
+  if (!name.empty() && name[0] == '/') {
+    return false;
+  }
+  size_t seg = 0;
+  for (size_t i = 0; i <= name.size(); ++i) {
+    const char c = i < name.size() ? name[i] : '/';
+    if (c == '/' || c == '\\') {
+      if (i - seg == 2 && name.compare(seg, 2, "..") == 0) {
+        return false;
+      }
+      seg = i + 1;
+    }
+  }
+  return true;
+}
+
 // Shared body of load_raw's two overloads; non-empty label = the source path,
 // carried by failure messages (empty = in-memory source, no path context)
 Result<ThreemfDoc> extract_zip(const char* bytes, size_t size, const std::string& label) {
@@ -131,18 +149,9 @@ Result<std::vector<uint8_t>> ThreemfDoc::pack() const {
   }
   bool ok = true;
   for (const auto& [name, data] : entries) {
-    // zip-slip guard: entries escaping the archive root are not written
-    if (!name.empty() && name[0] == '/') continue;
-    bool dotdot = false;
-    size_t seg = 0;
-    for (size_t i = 0; i <= name.size(); ++i) {
-      char c = i < name.size() ? name[i] : '/';
-      if (c == '/' || c == '\\') {
-        if (name.compare(seg, i - seg, "..") == 0 && i - seg == 2) { dotdot = true; break; }
-        seg = i + 1;
-      }
+    if (!output_entry_allowed(name)) {
+      continue;
     }
-    if (dotdot) continue;
     if (!mz_zip_writer_add_mem(&zip, name.c_str(), data.data(), data.size(),
                                static_cast<mz_uint>(MZ_DEFAULT_COMPRESSION))) {
       ok = false;
@@ -170,6 +179,38 @@ Result<void> ThreemfDoc::save(const std::string& path) const {
       path, std::string_view(reinterpret_cast<const char*>(packed.value().data()),
                              packed.value().size()));
   if (!written) return fail(ErrKind::Io, "unable to write file: " + text::py_path_str(path));
+  return {};
+}
+
+conv::ThreemfEntries ThreemfDoc::release_entries() && {
+  conv::ThreemfEntries result;
+  result.reserve(entries.size());
+  for (auto& [name, data] : entries) {
+    if (output_entry_allowed(name)) {
+      result.push_back({std::move(name), std::move(data)});
+    }
+  }
+  return result;
+}
+
+std::string ThreemfOutput::label() const {
+  const auto* path = std::get_if<std::string>(&target_);
+  return path ? *path : "<memory>";
+}
+
+Result<void> ThreemfOutput::write(ThreemfDoc&& doc) const {
+  if (const auto* path = std::get_if<std::string>(&target_)) {
+    return doc.save(*path);
+  }
+  if (const auto* entries = std::get_if<conv::ThreemfEntries*>(&target_)) {
+    **entries = std::move(doc).release_entries();
+    return {};
+  }
+  auto packed = doc.pack();
+  if (!packed) {
+    return fail(packed.error());
+  }
+  *std::get<std::vector<uint8_t>*>(target_) = std::move(packed.value());
   return {};
 }
 

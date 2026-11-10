@@ -30,6 +30,7 @@
 #include <unordered_map>
 #include <vector>
 
+#include "base/threemf.h"
 #include "u1c/converters.hpp"
 #include "u1c/error.hpp"
 #include "u1c/json.hpp"
@@ -338,6 +339,11 @@ inline Result<void> scene_from_nodes(Scene& sc, const std::vector<SceneNode>& no
                         "]: referenced by both a group node and a top-level node");
   return {};
 }
+
+/** @return Assembly report after delivery to the selected output destination. */
+Result<Json> assemble(const Scene& sc, const ThreemfOutput& output,
+                      const std::function<Result<ParsedStl>(size_t i)>& load_mesh, const std::string& source_path,
+                      const std::string& template_path = "", const std::string& rules_path = "");
 
 Result<Json> assemble(const Scene& sc, const std::string& out,
                       const std::function<Result<ParsedStl>(size_t i)>& load_mesh,

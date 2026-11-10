@@ -8,6 +8,8 @@
 // DLL must share one toolset and CRT (both are built in one tree). Options
 // and report stay serialized JSON strings, so no vendored-Json layout
 // crosses the edge and hosts never need this repo's nlohmann.
+// Document methods extend the vtable: rebuild and deploy the host and DLL together.
+// The unchanged factory symbol alone does not detect an older interface.
 #pragma once
 
 #include <string>
@@ -16,6 +18,12 @@
 #include "u1c/result.hpp"
 
 namespace u1c {
+
+/** @brief Owned uncompressed entries and a serialized report for DLL hosts. */
+struct ThreemfDocumentResult {
+  std::string report_json;
+  conv::ThreemfEntries entries;
+};
 
 /** @brief Vtable interface over the 3MF→3MF capability; the instance is DLL-owned static storage. */
 struct ThreemfEngine {
@@ -35,7 +43,11 @@ struct ThreemfEngine {
                                              const std::string& out_path = "",
                                              const std::string& options_json = "") = 0;
 
-protected:
+  /** @return Owned uncompressed entries and serialized report; requires a DLL built with this interface. */
+  virtual Result<ThreemfDocumentResult> threemf_to_document(const std::string& source_path,
+                                                            const std::string& options_json = "") = 0;
+
+ protected:
   ~ThreemfEngine() = default;  // DLL-owned instance; never deleted through this interface
 };
 

@@ -5,7 +5,7 @@
 #   u1c_tests      - migrate/geometry layer comparison dump (needs CONVERT; golden
 #                    replay is driven by the consumer repo - snapmaker-3mf-agent's
 #                    tests/replay.py)
-#   u1c_threemf_tests - threemf_to_3mf_buffer comparison (needs CONVERT; generic
+#   u1c_threemf_tests - document/buffer/file comparison (needs CONVERT; generic
 #                    mode: buffer ≡ file entries + report alignment / determinism /
 #                    exit mutual exclusion / negatives)
 #   u1c_mesh_tests - mesh_to_3mf_buffer in-memory output comparison (needs MESH;
