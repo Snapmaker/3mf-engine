@@ -335,6 +335,7 @@ void test_filament_mapping() {
         .front();
   };
   auto slot = analyze("ABS", "Bambu ABS-XXX @BBL");
+  check(slot.source_name == "Bambu ABS-XXX @BBL", "mapping retains the original display name");
   check(slot.match_name == "abs-xxx" && slot.category == "ABS", "mapping preserves unlisted subtype");
   auto custom = analyze("ABS", "Bambu Custom-Grade @BBL");
   check(custom.match_name == "custom-grade" && custom.category == "ABS",
@@ -1644,6 +1645,10 @@ int main(int argc, char** argv) {
               "mapping integration selects only base families", cfg["filament_settings_id"].dump());
         check(cfg["filament_colour"] == materials["filament_colour"], "mapping integration preserves source colors");
         const auto& report_slots = converted.value().report["filament_slots"];
+        for (size_t i = 0; i < report_slots.size(); ++i) {
+          check(report_slots[i]["source_name"] == materials["filament_settings_id"][i],
+                "mapping report preserves original preset names");
+        }
         check(report_slots[0]["mapping_tier"] == 2 && report_slots[1]["mapping_tier"] == 3 &&
                   report_slots[2]["mapping_tier"] == 4 && report_slots[0]["selection"] == "automatic",
               "mapping integration reports per-slot selection tiers");

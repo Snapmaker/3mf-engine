@@ -222,6 +222,7 @@ std::vector<SourceSlot> analyze_source(const Json& cfg, const Rules& rules) {
                                   i < nn ? fmt::py_str((*names)[i]) : "");
     const std::string raw_name = material_name(s.type_raw);
     const std::string source_name = i < nn ? fmt::py_str((*names)[i]) : "";
+    s.source_name = source_name;
     s.source_preset = preset_identity(source_name);
     std::string preset_name = material_name(source_name);
     if (!raw_name.empty() && source_category(preset_name, rules).empty() && preset_name.rfind(raw_name, 0) != 0) {

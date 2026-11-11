@@ -36,6 +36,7 @@ struct SourceSlot {
   std::string match_name;       // source identity retained for exact matching
   std::string source_category;  // detected category before user overrides
   std::string source_preset;  // source preset identity including its brand
+  std::string source_name;    // original preset name for display
 };
 
 // 耗材槽位分配方案

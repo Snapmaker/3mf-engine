@@ -471,7 +471,8 @@ Result<Json> convert(ConversionContext& ctx, const ThreemfOutput& output) {
       j["source_indices"] = std::move(si);
       j["preset"] = eff_preset_ids[static_cast<size_t>(i)];
       j["source_type"] = plan.slots[static_cast<size_t>(i)].type_raw;
-      j["source_name"] = plan.slots[static_cast<size_t>(i)].match_name;
+      const auto& source_slot = plan.slots[static_cast<size_t>(i)];
+      j["source_name"] = source_slot.source_name.empty() ? source_slot.type_raw : source_slot.source_name;
       j["mapping_tier"] = mapping_tiers[static_cast<size_t>(i)];
       j["selection"] = preset_ids ? "manual" : "automatic";
       slots.push_back(std::move(j));
