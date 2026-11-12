@@ -37,8 +37,8 @@
 //     the two lists never drift); an unknown part name → InvalidArgument
 //     (stale configs must not be silently dropped).
 //  7. Texture face painting (Bambu Studio "Multi-Color" texture conversion
-//     equivalent): per kept triangle a representative color = bilinear
-//     texture samples (3 corner UVs + the UV centroid) × baseColorFactor ×
+//     path): varying texture regions are subdivided to texel scale.
+//     Each triangle samples its UV centroid × baseColorFactor ×
 //     COLOR_0 in linear space → one scene-wide palette: distinct colors at
 //     or below max_colors pass through unmerged, above it the greedy-ΔE
 //     merge kicks in → AssetEntry.tri_paint → per-triangle
@@ -100,6 +100,7 @@
 #include "components/config_modifier/filament.h"
 #include "converters/glb/image.h"
 #include "converters/glb/paint.h"
+#include "converters/glb/refine.h"
 #include "converters/mesh/assemble.h"
 
 #include "u1c/converters.hpp"
@@ -901,13 +902,12 @@ Result<void> parse_glb_scene(const uint8_t* bytes, size_t size, GltfFile& gf,
 
 // ---- 5.5 Texture face painting ------------------------------------------------
 //
-// Per kept triangle of every paintable primitive a representative color:
-// bilinear texture samples at the 3 corner UVs + the UV centroid (v1 samples
-// the centroid as the plain average — wrong across UV seams, acceptable once
-// quantized), each × baseColorFactor × interpolated COLOR_0, in linear space;
-// the mean goes back out as #RRGGBB. One scene-wide palette collects all
+// After conforming texture subdivision, sample the UV centroid, multiplied
+// by baseColorFactor and interpolated COLOR_0 in linear space. Untextured
+// vertex colors retain their four-point mean. One scene-wide palette collects all
 // triangles: distinct colors ≤ max_colors pass through 1:1, above it the
-// greedy-ΔE merge (threshold kPaintDeltaE) applies; AssetEntry
+// greedy-ΔE merge (threshold kPaintDeltaE) applies, ranked by surface area
+// when geometry was refined; AssetEntry
 // tri_paint then carries the palette index per kept triangle (mirrored
 // variants share it — the winding-order flip keeps the triangle order).
 // Returns the (mesh, decoded-prim) pairs whose baseColorTexture was actually
@@ -932,7 +932,8 @@ int dominant_index(const std::vector<uint8_t>& tp, size_t palette_size) {
 // slot colors to fall back on).
 std::set<std::pair<size_t, size_t>> compute_texture_paint(GlbScene& s, size_t cap,
                                                           bool textures_enabled,
-                                                          bool paint_flat) {
+                                                          bool paint_flat,
+                                                          std::vector<std::string>& warns) {
   std::set<std::pair<size_t, size_t>> consumed;
   std::map<const cgltf_image*, std::optional<DecodedImage>> images;  // decode cache (failures cached)
   std::map<const cgltf_texture*, TexSampler> samplers;               // w=0 marks unusable
@@ -961,7 +962,27 @@ std::set<std::pair<size_t, size_t>> compute_texture_paint(GlbScene& s, size_t ca
     return it->second.w > 0 ? &it->second : nullptr;
   };
 
+  size_t refinement_budget = 500000;
+  bool refined = false;
+  for (size_t mi = 0; mi < s.decoded.size(); ++mi) {
+    if (!s.signs[mi].has_pos && !s.signs[mi].has_neg) continue;
+    std::vector<TextureMesh> inputs;
+    for (auto& pr : s.decoded[mi].prims) {
+      const TexSampler* ts = nullptr;
+      if (textures_enabled && pr.base_tex && pr.base_tex->texcoord == 0 && !pr.uv.empty())
+        ts = sampler_for(pr.base_tex->texture);
+      inputs.push_back({&pr.mesh, &pr.uv, &pr.vcolor, ts});
+    }
+    auto result = refine_texture_meshes(inputs, refinement_budget);
+    refinement_budget -= result.added;
+    refined = refined || result.added != 0;
+    if (result.limited)
+      warns.push_back(s.decoded[mi].base_name +
+                      ": texture subdivision limit reached; some texture detail may be lost");
+  }
+
   std::vector<std::string> tri_colors;  // concatenated per-prim (mesh, prim) in fixed order
+  std::vector<double> tri_areas;
   std::vector<std::pair<size_t, std::pair<size_t, size_t>>> prim_order;
   for (size_t mi = 0; mi < s.decoded.size(); ++mi)
     for (size_t pi = 0; pi < s.decoded[mi].prims.size(); ++pi) {
@@ -978,11 +999,21 @@ std::set<std::pair<size_t, size_t>> compute_texture_paint(GlbScene& s, size_t ca
       const float* uv = pr.uv.empty() ? nullptr : pr.uv.data();  // null = vcolor-only
       const float* vc = pr.vcolor.empty() ? nullptr : pr.vcolor.data();
       for (size_t k = 0; k < nt; ++k) {
+        const uint32_t* ix = &pr.mesh.idx[3 * k];
+        if (refined) {
+          double a[3], b[3];
+          for (int c = 0; c < 3; ++c) {
+            a[c] = double(pr.mesh.pos[3 * ix[1] + c]) - pr.mesh.pos[3 * ix[0] + c];
+            b[c] = double(pr.mesh.pos[3 * ix[2] + c]) - pr.mesh.pos[3 * ix[0] + c];
+          }
+          double x = a[1] * b[2] - a[2] * b[1], y = a[2] * b[0] - a[0] * b[2],
+                 z = a[0] * b[1] - a[1] * b[0];
+          tri_areas.push_back(std::sqrt(x * x + y * y + z * z));
+        }
         if (!ts && !vc) {  // flat prim: the factor color verbatim (#808080 without a material)
           tri_colors.push_back(pr.color);
           continue;
         }
-        const uint32_t* ix = &pr.mesh.idx[3 * k];
         double acc[3] = {0, 0, 0};
         // 4 sample points: 3 corners + the centroid (UV and vertex color alike)
         double uvs[4][2] = {{0, 0}, {0, 0}, {0, 0}, {0, 0}};
@@ -1000,14 +1031,15 @@ std::set<std::pair<size_t, size_t>> compute_texture_paint(GlbScene& s, size_t ca
         if (vc)
           for (int c = 0; c < 3; ++c)
             vcs[3][c] = (vcs[0][c] + vcs[1][c] + vcs[2][c]) / 3;
-        for (int q = 0; q < 4; ++q) {
+        for (int q = ts ? 3 : 0; q < 4; ++q) {
           double tex[3] = {1, 1, 1};
           if (ts) sample_uv(*ts, uvs[q][0], uvs[q][1], tex);
           for (int c = 0; c < 3; ++c) acc[c] += tex[c] * pr.factor[c] * vcs[q][c];
         }
+        const double divisor = ts ? 1.0 : 4.0;
         char hex[8];
-        std::snprintf(hex, sizeof hex, "#%02X%02X%02X", linear_to_srgb_byte(acc[0] / 4),
-                      linear_to_srgb_byte(acc[1] / 4), linear_to_srgb_byte(acc[2] / 4));
+        std::snprintf(hex, sizeof hex, "#%02X%02X%02X", linear_to_srgb_byte(acc[0] / divisor),
+                      linear_to_srgb_byte(acc[1] / divisor), linear_to_srgb_byte(acc[2] / divisor));
         tri_colors.push_back(hex);
       }
     }
@@ -1015,7 +1047,10 @@ std::set<std::pair<size_t, size_t>> compute_texture_paint(GlbScene& s, size_t ca
 
   std::vector<std::string> palette;
   std::vector<uint8_t> mapping;
-  quantize_palette(tri_colors, cap, kPaintDeltaE, palette, mapping);
+  if (refined)
+    quantize_texture_palette(tri_colors, tri_areas, cap, kPaintDeltaE, palette, mapping);
+  else
+    quantize_palette(tri_colors, cap, kPaintDeltaE, palette, mapping);
   s.sc.paint_palette = std::move(palette);
   // Slice the global mapping per prim and wire it into every asset
   // referencing that prim (positive and mirrored variants share it)
@@ -1485,7 +1520,7 @@ Result<Json> run_glb(const uint8_t* bytes, size_t size, const std::string& out,
   std::set<std::pair<size_t, size_t>> painted_prims;
   if (opt.paint_textures || merge_mode)
     painted_prims = compute_texture_paint(s, static_cast<size_t>(s.sc.max_colors),
-                                          opt.paint_textures, merge_mode);
+                                          opt.paint_textures, merge_mode, warns);
   if (!s.tex_warns.empty()) {
     std::map<const cgltf_material*, std::pair<int, int>> tex_stat;  // (textured, painted)
     for (size_t mi = 0; mi < s.decoded.size(); ++mi)

@@ -1,6 +1,7 @@
 // GLB face-paint computation leaves: texture sampling (bilinear, linear
 // space) and the palette quantization feeding AssetEntry.tri_paint (distinct
-// colors pass through up to the cap, greedy ΔE merge above it). The color
+// colors pass through up to the cap, greedy ΔE merge above it; refined
+// textures rank colors by surface area first). The color
 // space is shared with the filament clustering (CIE76 ΔE over the same
 // sRGB->linear->Lab chain), so quantized paint colors and mesh material
 // colors land in one slot planning pass.
@@ -45,5 +46,10 @@ void sample_uv(const TexSampler& s, double u, double v, double out[3]);
  */
 void quantize_palette(const std::vector<std::string>& tri_colors, size_t cap, double max_de,
                       std::vector<std::string>& palette, std::vector<uint8_t>& mapping);
+
+/** @brief Rank texture colors by surface area before quantization so boundary blends cannot displace primary colors. */
+void quantize_texture_palette(const std::vector<std::string>& colors, const std::vector<double>& areas,
+                              size_t cap, double max_de, std::vector<std::string>& palette,
+                              std::vector<uint8_t>& mapping);
 
 }  // namespace u1c::conv::detail

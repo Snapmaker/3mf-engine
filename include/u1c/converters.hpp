@@ -92,6 +92,9 @@ struct StlRequest {
  * @brief In-memory GLB conversion. options.target_size_mm sets the longest edge
  * (uniform scale); without it, models over the printable volume fit to 100 mm.
  * Models are always grounded at Z=0; the report carries source_size_mm/size_mm.
+ * options.paint_textures (default true) adaptively subdivides textured meshes;
+ * options.max_colors (1-32, default 32) caps the shared paint palette.
+ * Subdivision limits are reported in warnings; paint_textures=false skips refinement.
  */
 struct GlbRequest {
   std::vector<uint8_t> glb_bytes;

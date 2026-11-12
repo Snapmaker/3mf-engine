@@ -41,6 +41,8 @@
 //      single-mesh regression, buffer ≡ file, cap 1, naming edges);
 //  12. model sizing: meter size kept under the bed, auto-fit over it,
 //      target_size_mm, grounding, merged scenes, scan/report sizes, errors.
+//  13. texture refinement: interior detail, seam conformity, interpolation,
+//      budgets, palette preservation, exported color coverage and determinism.
 // Usage: u1c_glb_tests; the asset root defaults to exe/../.. (= repo root).
 #include <algorithm>
 #include <array>
@@ -51,6 +53,7 @@
 #include <cstring>
 #include <filesystem>
 #include <limits>
+#include <map>
 #include <set>
 #include <string>
 #include <vector>
@@ -63,6 +66,7 @@
 
 #include "base/threemf.h"
 #include "converters/mesh/assemble.h"  // detail::paint_color_of/parse_paint_color
+#include "converters/glb/refine.h"
 #include "u1c/converters.hpp"  // u1c::conv::glb_to_3mf(_buffer)
 #include "u1c/error.hpp"
 #include "u1c/json.hpp"
@@ -2561,6 +2565,130 @@ int main() {
                    u1c::ErrKind::InvalidArgument, "scaling exceeds the numeric range"),
             "12.9 finite target that overflows scaling is rejected");
     }
+  }
+
+  // ---- 13. Adaptive texture subdivision --------------------------------------
+  {
+    using namespace u1c::conv::detail;
+    std::vector<uint8_t> rgb(32 * 32 * 3, 255);
+    for (int y = 11; y < 14; ++y)
+      for (int x = 7; x < 10; ++x) {
+        rgb[3 * (y * 32 + x) + 1] = 0;
+        rgb[3 * (y * 32 + x) + 2] = 0;
+      }
+    TexSampler sampler;
+    sampler.w = sampler.h = 32;
+    sampler.rgb = rgb.data();
+    sampler.srgb_lut = paint_srgb_lut();
+    Mesh a, b;
+    a.pos = {0, 0, 0, 1, 0, 0, 0, 1, 0}; a.idx = {0, 1, 2};
+    b.pos = {1, 0, 0, 1, 1, 0, 0, 1, 0}; b.idx = {0, 1, 2};
+    std::vector<float> uv = {5, 0, 6, 0, 5, 1}, empty_uv, empty_colors;
+    std::vector<float> vc = {0, 0, 0.5f, 1, 0, 0.5f, 0, 1, 0.5f};
+    auto original = a;
+    auto stopped = refine_texture_meshes({{&a, &uv, &vc, &sampler}}, 0);
+    check(stopped.limited && stopped.added == 0 && a.idx == original.idx && a.pos == original.pos,
+          "13.1 subdivision budget leaves complete triangles unchanged");
+    auto result = refine_texture_meshes({{&a, &uv, &vc, &sampler}, {&b, &empty_uv, &empty_colors, nullptr}});
+    check(result.added > 0 && result.added < 2046 && !result.limited,
+          "13.2 interior color island found despite identical corner/centroid samples; adaptive below uniform grid");
+    using P = std::array<float, 3>;
+    std::map<std::pair<P, P>, int> edges;
+    double area = 0;
+    bool winding = true, interpolated = true;
+    for (const auto* m : {&a, &b}) {
+      for (size_t t = 0; t < m->idx.size(); t += 3) {
+        P p[3];
+        for (int c = 0; c < 3; ++c) {
+          uint32_t ix = m->idx[t + c];
+          p[c] = {m->pos[3 * ix], m->pos[3 * ix + 1], m->pos[3 * ix + 2]};
+        }
+        double cross = (p[1][0] - p[0][0]) * (p[2][1] - p[0][1]) -
+                       (p[1][1] - p[0][1]) * (p[2][0] - p[0][0]);
+        winding = winding && cross > 0;
+        area += cross / 2;
+        for (int c = 0; c < 3; ++c) {
+          P x = p[c], y = p[(c + 1) % 3];
+          if (y < x) std::swap(x, y);
+          ++edges[{x, y}];
+        }
+      }
+    }
+    bool conforming = true;
+    for (const auto& entry : edges) {
+      const P& p = entry.first.first;
+      const P& q = entry.first.second;
+      bool boundary = (p[0] == q[0] && (p[0] == 0 || p[0] == 1)) ||
+                      (p[1] == q[1] && (p[1] == 0 || p[1] == 1));
+      conforming = conforming && entry.second == (boundary ? 1 : 2);
+    }
+    for (size_t i = 0; i < a.pos.size() / 3; ++i)
+      interpolated = interpolated && uv[2 * i] == 5 + a.pos[3 * i] && uv[2 * i + 1] == a.pos[3 * i + 1] &&
+                     vc[3 * i] == a.pos[3 * i] && vc[3 * i + 1] == a.pos[3 * i + 1] && vc[3 * i + 2] == 0.5f;
+    check(conforming && winding && std::fabs(area - 1) < 1e-9,
+          "13.3 material/UV seam edges conform, positive winding and area preserved");
+    check(interpolated, "13.4 midpoint UV and linear vertex colors interpolate with positions");
+
+    std::fill(rgb.begin(), rgb.end(), uint8_t{255});
+    auto flat = original;
+    std::vector<float> flat_uv = {0, 0, 1, 0, 0, 1};
+    auto uniform = refine_texture_meshes({{&flat, &flat_uv, &empty_colors, &sampler}});
+    check(uniform.added == 0 && !uniform.limited && flat.idx == original.idx,
+          "13.5 constant texture does not inflate geometry");
+
+    // A coarse square with a four-color image exercises palette ranking and exported painting.
+    std::vector<uint8_t> quadrant(32 * 32 * 3);
+    const uint8_t colors[4][3] = {{255, 0, 0}, {0, 255, 0}, {0, 0, 255}, {255, 255, 255}};
+    for (int y = 0; y < 32; ++y)
+      for (int x = 0; x < 32; ++x)
+        for (int c = 0; c < 3; ++c)
+          quadrant[3 * (y * 32 + x) + c] = colors[(y / 16) * 2 + x / 16][c];
+    GlbBuilder g;
+    int pa = g.pos_acc({0, 0, 0, 0.1f, 0, 0, 0, 0.1f, 0, 0.1f, 0.1f, 0});
+    int ua = g.uv_acc({5, 0, 6, 0, 5, 1, 6, 1});
+    int ia = g.idx_acc({0, 1, 2, 1, 3, 2});
+    int tx = g.texture(g.image(make_png(32, 32, quadrant)));
+    int mt = g.mat_texture(1, 1, 1, 1, tx);
+    g.add_mesh("[{\"attributes\":{\"POSITION\":" + std::to_string(pa) +
+               ",\"TEXCOORD_0\":" + std::to_string(ua) + "},\"indices\":" +
+               std::to_string(ia) + ",\"material\":" + std::to_string(mt) + "}]", "detail");
+    auto glb = g.build(node_leaf(0), "[0]");
+    auto converted = run_glb(glb, u1c::Json{{"max_colors", 4}});
+    check(converted.has_value(), "13.6 coarse textured square converts", converted ? "" : converted.error().message);
+    if (converted) {
+      const auto& rep = converted.value().report;
+      std::set<std::string> palette;
+      for (const auto& slot : rep["filament_slots"]) palette.insert(slot["color"].get<std::string>());
+      check(rep["total_triangles"].get<int>() > 2 &&
+                palette == std::set<std::string>{"#FF0000", "#00FF00", "#0000FF", "#FFFFFF"},
+            "13.7 four primary colors survive boundary blends at max_colors=4");
+      auto doc = load_buffer(tmp + "/detail.3mf", converted.value().data);
+      if (doc) {
+        auto verts = object_vertices(doc.value(), "3D/Objects/detail.model");
+        auto tris = object_triangles(doc.value(), "3D/Objects/detail.model");
+        auto paint = object_paint_colors(doc.value(), "3D/Objects/detail.model");
+        int default_slot = std::stoi(object_extruder(doc.value()));
+        double correct = 0, total = 0;
+        const char* expected[4] = {"#FF0000", "#00FF00", "#0000FF", "#FFFFFF"};
+        for (size_t i = 0; i < tris.size(); ++i) {
+          auto p = verts[tris[i].v[0]], q = verts[tris[i].v[1]], r = verts[tris[i].v[2]];
+          double x = (p[0] + q[0] + r[0]) / 3, y = (p[1] + q[1] + r[1]) / 3;
+          double weight = std::fabs((q[0] - p[0]) * (r[1] - p[1]) - (q[1] - p[1]) * (r[0] - p[0]));
+          int slot = paint[i].empty() ? default_slot : parse_paint_color(paint[i]);
+          int region = (y >= 0.05 ? 2 : 0) + (x >= 0.05 ? 1 : 0);
+          total += weight;
+          if (rep["filament_slots"][slot - 1]["color"] == expected[region]) correct += weight;
+        }
+        check(total > 0 && correct / total > 0.97, "13.8 exported triangle colors match texture positions over 97% of area");
+        auto again = run_glb(glb, u1c::Json{{"max_colors", 4}});
+        auto doc2 = again ? load_buffer(tmp + "/detail_again.3mf", again.value().data) :
+                           u1c::Result<u1c::ThreemfDoc>(u1c::fail(u1c::ErrKind::Internal, "conversion failed"));
+        check(doc2 && same_entries(doc.value(), doc2.value()), "13.9 subdivision and palette are deterministic");
+      } else check(false, "13.8 exported geometry loads", doc.error().message);
+    }
+    auto disabled = run_glb(glb, u1c::Json{{"paint_textures", false}});
+    check(disabled && disabled.value().report["total_triangles"] == 2,
+          "13.10 disabled texture painting preserves coarse geometry");
   }
 
   if (g_failed) {

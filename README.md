@@ -62,7 +62,22 @@ Result<ThreemfBuffer> threemf_to_3mf_buffer(const ThreemfRequest& req);
 
 The types and functions above belong to `u1c::conv`. Call `u1c::init` first.
 An empty options object uses defaults. GLB options retain their existing
-flat settings and color/painting options. 3MF options accept:
+flat settings and color/painting options. With `paint_textures: true` (the
+default), textured meshes are adaptively subdivided where the image varies,
+down to approximately one texel per triangle edge. Shared edges within a
+mesh are split consistently across UV and material seams. UVs and vertex
+colors are interpolated; each resulting triangle samples its texture at
+the centroid. After refinement, palette selection prioritizes colors by
+surface area so edge blends do not displace the main colors.
+
+`max_colors` still caps the shared palette (1–32, default 32); for a four-color
+output, pass `{"max_colors": 4}`. Refinement allows at most 16 passes per mesh
+and 500,000 additional triangles across decoded meshes; reaching a limit
+adds a warning that some texture detail may be lost. `paint_textures: false`
+disables texture sampling and refinement. The file, buffer and DLL entry
+points share this behavior without a signature change.
+
+3MF options accept:
 
 - `template_path`, `rules_path`: optional asset paths;
 - `machine_id`, `process_preset`: optional machine and process selections;

@@ -1,6 +1,7 @@
 #include "converters/glb/paint.h"
 
 #include <array>
+#include <algorithm>
 #include <cmath>
 #include <map>
 
@@ -86,7 +87,7 @@ void quantize_palette(const std::vector<std::string>& tri_colors, size_t cap, do
       if (index.emplace(c, uniq.size()).second) uniq.push_back(c);
     if (uniq.size() <= cap) {
       palette = std::move(uniq);
-      for (const std::string& c : tri_colors) mapping.push_back(index[c]);
+      for (const std::string& c : tri_colors) mapping.push_back(static_cast<uint8_t>(index[c]));
       return;
     }
   }
@@ -113,6 +114,26 @@ void quantize_palette(const std::vector<std::string>& tri_colors, size_t cap, do
     } else
       mapping.push_back(static_cast<uint8_t>(near_k));
   }
+}
+
+void quantize_texture_palette(const std::vector<std::string>& colors, const std::vector<double>& areas,
+                              size_t cap, double max_de, std::vector<std::string>& palette,
+                              std::vector<uint8_t>& mapping) {
+  std::map<std::string, double> weights;
+  for (size_t i = 0; i < colors.size(); ++i) weights[colors[i]] += areas[i];
+  std::vector<std::pair<std::string, double>> ranked(weights.begin(), weights.end());
+  std::stable_sort(ranked.begin(), ranked.end(), [](const auto& a, const auto& b) {
+    return a.second > b.second;
+  });
+  std::vector<std::string> ordered;
+  for (const auto& entry : ranked) ordered.push_back(entry.first);
+  std::vector<uint8_t> indices;
+  quantize_palette(ordered, cap, max_de, palette, indices);
+  std::map<std::string, uint8_t> lookup;
+  for (size_t i = 0; i < ordered.size(); ++i) lookup.emplace(ordered[i], indices[i]);
+  mapping.clear();
+  mapping.reserve(colors.size());
+  for (const auto& color : colors) mapping.push_back(lookup.at(color));
 }
 
 }  // namespace u1c::conv::detail
