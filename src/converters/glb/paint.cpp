@@ -73,67 +73,26 @@ void sample_uv(const TexSampler& s, double u, double v, double out[3]) {
   }
 }
 
-void quantize_palette(const std::vector<std::string>& tri_colors, size_t cap, double max_de,
-                      std::vector<std::string>& palette, std::vector<uint8_t>& mapping) {
+void select_palette(const std::vector<std::string>& tri_colors, size_t cap,
+                    std::vector<std::string>& palette, std::vector<uint8_t>& mapping) {
+  std::map<std::string, size_t> index;
+  std::vector<fil::SourceSlot> slots;
+  for (const auto& color : tri_colors)
+    if (index.emplace(color, slots.size()).second) {
+      fil::SourceSlot slot;
+      slot.index = static_cast<int>(slots.size());
+      slot.color = color;
+      slots.push_back(std::move(slot));
+    }
+  const auto plan = fil::select_count(slots, static_cast<int>(cap));
   palette.clear();
+  for (const auto& slot : plan.slots) palette.push_back(slot.color);
+  std::vector<uint8_t> lookup(slots.size());
+  for (size_t k = 0; k < plan.groups.size(); ++k)
+    for (int source : plan.groups[k]) lookup[static_cast<size_t>(source)] = static_cast<uint8_t>(k);
   mapping.clear();
   mapping.reserve(tri_colors.size());
-  // At or below the cap every distinct color passes through as its own entry
-  // (no merging); dedup in first-seen order decides which regime applies.
-  {
-    std::vector<std::string> uniq;
-    std::map<std::string, size_t> index;
-    for (const std::string& c : tri_colors)
-      if (index.emplace(c, uniq.size()).second) uniq.push_back(c);
-    if (uniq.size() <= cap) {
-      palette = std::move(uniq);
-      for (const std::string& c : tri_colors) mapping.push_back(static_cast<uint8_t>(index[c]));
-      return;
-    }
-  }
-  for (const std::string& c : tri_colors) {
-    long hit = -1;            // first palette entry within max_de
-    size_t near_k = 0;        // nearest entry otherwise (cap reached)
-    double nearest = -1;
-    for (size_t k = 0; k < palette.size(); ++k) {
-      double d = fil::delta_e(c, palette[k]);
-      if (d <= max_de) {
-        hit = static_cast<long>(k);
-        break;
-      }
-      if (nearest < 0 || d < nearest) {
-        nearest = d;
-        near_k = k;
-      }
-    }
-    if (hit >= 0)
-      mapping.push_back(static_cast<uint8_t>(hit));
-    else if (palette.empty() || palette.size() < cap) {
-      mapping.push_back(static_cast<uint8_t>(palette.size()));
-      palette.push_back(c);
-    } else
-      mapping.push_back(static_cast<uint8_t>(near_k));
-  }
-}
-
-void quantize_texture_palette(const std::vector<std::string>& colors, const std::vector<double>& areas,
-                              size_t cap, double max_de, std::vector<std::string>& palette,
-                              std::vector<uint8_t>& mapping) {
-  std::map<std::string, double> weights;
-  for (size_t i = 0; i < colors.size(); ++i) weights[colors[i]] += areas[i];
-  std::vector<std::pair<std::string, double>> ranked(weights.begin(), weights.end());
-  std::stable_sort(ranked.begin(), ranked.end(), [](const auto& a, const auto& b) {
-    return a.second > b.second;
-  });
-  std::vector<std::string> ordered;
-  for (const auto& entry : ranked) ordered.push_back(entry.first);
-  std::vector<uint8_t> indices;
-  quantize_palette(ordered, cap, max_de, palette, indices);
-  std::map<std::string, uint8_t> lookup;
-  for (size_t i = 0; i < ordered.size(); ++i) lookup.emplace(ordered[i], indices[i]);
-  mapping.clear();
-  mapping.reserve(colors.size());
-  for (const auto& color : colors) mapping.push_back(lookup.at(color));
+  for (const auto& color : tri_colors) mapping.push_back(lookup[index.at(color)]);
 }
 
 }  // namespace u1c::conv::detail

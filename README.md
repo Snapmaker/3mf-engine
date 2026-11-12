@@ -67,11 +67,18 @@ default), textured meshes are adaptively subdivided where the image varies,
 down to approximately one texel per triangle edge. Shared edges within a
 mesh are split consistently across UV and material seams. UVs and vertex
 colors are interpolated; each resulting triangle samples its texture at
-the centroid. After refinement, palette selection prioritizes colors by
-surface area so edge blends do not displace the main colors.
+the centroid. All GLB models select distinct colors in first-seen
+mesh/primitive/triangle traversal order, whether or not refinement occurs.
+Color coverage area does not affect selection.
 
-`max_colors` still caps the shared palette (1–32, default 32); for a four-color
-output, pass `{"max_colors": 4}`. Refinement allows at most 16 passes per mesh
+`max_colors` caps the shared palette (1–32, default 32). Exact duplicate
+colors share an entry; similar colors are not merged by a color-difference
+threshold. Keep all distinct colors up to the cap; above it, retain the
+first `max_colors` entries in the order above and map remaining colors to
+the nearest retained color (CIE76). For a four-color limit, pass
+`{"max_colors": 4}`. GLB filament assembly uses the same selection policy;
+other conversion formats retain their existing clustering behavior.
+Refinement allows at most 16 passes per mesh
 and 500,000 additional triangles across decoded meshes; reaching a limit
 adds a warning that some texture detail may be lost. `paint_textures: false`
 disables texture sampling and refinement. The file, buffer and DLL entry

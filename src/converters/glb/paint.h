@@ -1,10 +1,3 @@
-// GLB face-paint computation leaves: texture sampling (bilinear, linear
-// space) and the palette quantization feeding AssetEntry.tri_paint (distinct
-// colors pass through up to the cap, greedy ΔE merge above it; refined
-// textures rank colors by surface area first). The color
-// space is shared with the filament clustering (CIE76 ΔE over the same
-// sRGB->linear->Lab chain), so quantized paint colors and mesh material
-// colors land in one slot planning pass.
 #pragma once
 
 #include <cstddef>
@@ -35,21 +28,10 @@ const double* paint_srgb_lut();
 void sample_uv(const TexSampler& s, double u, double v, double out[3]);
 
 /**
- * Two-regime palette quantization: at or below cap every distinct color
- * passes through unmerged; above cap the first-seen greedy merge applies (a
- * color within max_de of an entry joins the first such entry, new entries
- * open until cap, past cap the nearest entry wins).
- * @param tri_colors per-triangle #RRGGBB representatives
- * @param cap        palette size cap (>=1)
- * @param palette    out: first-seen palette colors (size <= cap)
- * @param mapping    out: tri_colors index -> palette index
+ * @brief Retain the first distinct colors up to cap; map overflow to the nearest retained color.
+ * @param cap Palette size cap, from 1 to 32.
  */
-void quantize_palette(const std::vector<std::string>& tri_colors, size_t cap, double max_de,
-                      std::vector<std::string>& palette, std::vector<uint8_t>& mapping);
-
-/** @brief Rank texture colors by surface area before quantization so boundary blends cannot displace primary colors. */
-void quantize_texture_palette(const std::vector<std::string>& colors, const std::vector<double>& areas,
-                              size_t cap, double max_de, std::vector<std::string>& palette,
-                              std::vector<uint8_t>& mapping);
+void select_palette(const std::vector<std::string>& tri_colors, size_t cap,
+                    std::vector<std::string>& palette, std::vector<uint8_t>& mapping);
 
 }  // namespace u1c::conv::detail

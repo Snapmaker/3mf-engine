@@ -40,8 +40,8 @@
 //     path): varying texture regions are subdivided to texel scale.
 //     Each triangle samples its UV centroid × baseColorFactor ×
 //     COLOR_0 in linear space → one scene-wide palette: distinct colors at
-//     or below max_colors pass through unmerged, above it the greedy-ΔE
-//     merge kicks in → AssetEntry.tri_paint → per-triangle
+//     or below max_colors pass through unchanged; overflow maps to the
+//     nearest retained color → AssetEntry.tri_paint → per-triangle
 //     paint_color attributes. Fallbacks (undecodable/uri/basisu image, no or
 //     mismatched TEXCOORD_0, non-finite values, paint_textures off) keep the
 //     flat factor color and the legacy per-material warning verbatim;
@@ -900,19 +900,25 @@ Result<void> parse_glb_scene(const uint8_t* bytes, size_t size, GltfFile& gf,
   return {};
 }
 
+// One variant occurrence: asset + accumulated edge matrix (row-vector
+// p'=p*M, glTF meter space; the root assembly xf stays out — it remains the
+// sole component transform of the merged part).
+struct PartPlacement {
+  size_t asset = 0;
+  double m[12] = {1, 0, 0, 0, 1, 0, 0, 0, 1, 0, 0, 0};
+};
+
 // ---- 5.5 Texture face painting ------------------------------------------------
 //
 // After conforming texture subdivision, sample the UV centroid, multiplied
 // by baseColorFactor and interpolated COLOR_0 in linear space. Untextured
 // vertex colors retain their four-point mean. One scene-wide palette collects all
-// triangles: distinct colors ≤ max_colors pass through 1:1, above it the
-// greedy-ΔE merge (threshold kPaintDeltaE) applies, ranked by surface area
-// when geometry was refined; AssetEntry
+// triangles: retain up to max_colors distinct entries, in first-seen traversal order;
+// map overflow to the nearest retained color. AssetEntry
 // tri_paint then carries the palette index per kept triangle (mirrored
 // variants share it — the winding-order flip keeps the triangle order).
 // Returns the (mesh, decoded-prim) pairs whose baseColorTexture was actually
 // consumed (their parse-time warnings get erased by the caller).
-constexpr double kPaintDeltaE = 10.0;  // over-cap greedy merge threshold (CIE76)
 
 /** Dominant palette index (most frequent; smallest index wins ties); -1 = empty. */
 int dominant_index(const std::vector<uint8_t>& tp, size_t palette_size) {
@@ -963,7 +969,6 @@ std::set<std::pair<size_t, size_t>> compute_texture_paint(GlbScene& s, size_t ca
   };
 
   size_t refinement_budget = 500000;
-  bool refined = false;
   for (size_t mi = 0; mi < s.decoded.size(); ++mi) {
     if (!s.signs[mi].has_pos && !s.signs[mi].has_neg) continue;
     std::vector<TextureMesh> inputs;
@@ -975,17 +980,16 @@ std::set<std::pair<size_t, size_t>> compute_texture_paint(GlbScene& s, size_t ca
     }
     auto result = refine_texture_meshes(inputs, refinement_budget);
     refinement_budget -= result.added;
-    refined = refined || result.added != 0;
     if (result.limited)
       warns.push_back(s.decoded[mi].base_name +
                       ": texture subdivision limit reached; some texture detail may be lost");
   }
 
   std::vector<std::string> tri_colors;  // concatenated per-prim (mesh, prim) in fixed order
-  std::vector<double> tri_areas;
   std::vector<std::pair<size_t, std::pair<size_t, size_t>>> prim_order;
   for (size_t mi = 0; mi < s.decoded.size(); ++mi)
     for (size_t pi = 0; pi < s.decoded[mi].prims.size(); ++pi) {
+      if (!s.signs[mi].has_pos && !s.signs[mi].has_neg) continue;
       const DecodedPrim& pr = s.decoded[mi].prims[pi];
       const TexSampler* ts = nullptr;
       if (textures_enabled && pr.base_tex && pr.base_tex->texcoord == 0 &&
@@ -1000,16 +1004,6 @@ std::set<std::pair<size_t, size_t>> compute_texture_paint(GlbScene& s, size_t ca
       const float* vc = pr.vcolor.empty() ? nullptr : pr.vcolor.data();
       for (size_t k = 0; k < nt; ++k) {
         const uint32_t* ix = &pr.mesh.idx[3 * k];
-        if (refined) {
-          double a[3], b[3];
-          for (int c = 0; c < 3; ++c) {
-            a[c] = double(pr.mesh.pos[3 * ix[1] + c]) - pr.mesh.pos[3 * ix[0] + c];
-            b[c] = double(pr.mesh.pos[3 * ix[2] + c]) - pr.mesh.pos[3 * ix[0] + c];
-          }
-          double x = a[1] * b[2] - a[2] * b[1], y = a[2] * b[0] - a[0] * b[2],
-                 z = a[0] * b[1] - a[1] * b[0];
-          tri_areas.push_back(std::sqrt(x * x + y * y + z * z));
-        }
         if (!ts && !vc) {  // flat prim: the factor color verbatim (#808080 without a material)
           tri_colors.push_back(pr.color);
           continue;
@@ -1047,10 +1041,7 @@ std::set<std::pair<size_t, size_t>> compute_texture_paint(GlbScene& s, size_t ca
 
   std::vector<std::string> palette;
   std::vector<uint8_t> mapping;
-  if (refined)
-    quantize_texture_palette(tri_colors, tri_areas, cap, kPaintDeltaE, palette, mapping);
-  else
-    quantize_palette(tri_colors, cap, kPaintDeltaE, palette, mapping);
+  select_palette(tri_colors, cap, palette, mapping);
   s.sc.paint_palette = std::move(palette);
   // Slice the global mapping per prim and wire it into every asset
   // referencing that prim (positive and mirrored variants share it)
@@ -1081,14 +1072,6 @@ std::set<std::pair<size_t, size_t>> compute_texture_paint(GlbScene& s, size_t ca
 // multi-part layout untouched.
 
 constexpr size_t kPaintPaletteMax = 256;  // tri_paint index carrier is uint8_t
-
-// One variant occurrence: asset + accumulated edge matrix (row-vector
-// p'=p*M, glTF meter space; the root assembly xf stays out — it remains the
-// sole component transform of the merged part).
-struct PartPlacement {
-  size_t asset = 0;
-  double m[12] = {1, 0, 0, 0, 1, 0, 0, 0, 1, 0, 0, 0};
-};
 
 // Merge product + per-occurrence provenance (color_overrides region keying).
 struct MergeOut {
@@ -1413,7 +1396,7 @@ void compact_palette(Scene& sc) {
 // fully table-driven, slot keys + direct-write process keys in any flat
 // layout) + GLB-specific color_overrides (part name → #RRGGBB, key domain =
 // the glb_scan list — final model names), max_colors (cap on the
-// color-clustering target slot count, 1-32, default 32), paint_textures
+// retained color count, 1-32, default 32), paint_textures
 // (face-paint from textures/vertex colors, default on) and target_size_mm
 // (longest edge after uniform scaling, > 0).
 struct GlbOptions {
@@ -1496,8 +1479,7 @@ Result<Json> run_glb(const uint8_t* bytes, size_t size, const std::string& out,
   // 11.5 Options landing: settings enter Scene; color_overrides override
   // material colors by final part name (an unknown name = config drift,
   // InvalidArgument prevents silent dropping); max_colors is the
-  // color-clustering target (default 32 — clustering only beyond 32 colors,
-  // ≤32 passes through 1:1)
+  // retained color limit (default 32; overflow maps to the nearest retained color)
   s.sc.settings = opt.settings;
   s.sc.max_colors = opt.max_colors.value_or(32);
 
