@@ -22,7 +22,7 @@
 //   7. error surface, 12 cases (classification + message text);
 //   8. options parameter surface (settings four keys + color_overrides) +
 //      glb_scan;
-//   9. max_colors selection (1-32, default 32): retain distinct colors up to
+//   9. max_colors selection (1-64, default 64): retain distinct colors up to
 //      the cap, including similar shades; map only overflow to nearest.
 //  10. texture face painting (paint_color): encode/decode gold table,
 //      checkerboard painted GLB (slots/extruder/report/warning erasure),
@@ -1367,7 +1367,7 @@ int main() {
       return g.build(nodes, "[" + roots + "]");  // roots needs the brackets (see the §1 case)
     };
 
-    // 9.1 Retain the first 32 distinct colors, including nearby shades.
+    // 9.1 Retain the all 40 distinct colors, including nearby shades.
     {
       std::vector<uint8_t> glb = build_n(NFAR, true);
       auto r = run_glb(glb);
@@ -1375,15 +1375,15 @@ int main() {
       if (r) {
         const auto& ca = r.value().report["count_align"];
         const auto& slots = r.value().report["filament_slots"];
-        check(ca.value("n_source", -1) == 32 && ca.value("m_template", -1) == 32 &&
-                  ca.value("k_out", -1) == 32 && ca.value("status", std::string()) == "direct" &&
+        check(ca.value("n_source", -1) == 40 && ca.value("m_template", -1) == 64 &&
+                  ca.value("k_out", -1) == 40 && ca.value("status", std::string()) == "trim" &&
                   !ca.value("forced", true) && ca["merges"].empty(),
-              "9.1 all 32 selected colors pass through assembly unchanged");
+              "9.1 all 40 selected colors pass through assembly unchanged");
         std::set<std::string> got, want;
         for (const auto& slot : slots) got.insert(slot.value("color", std::string()));
         for (const auto& color : far21) want.insert(color.hex);
-        for (int i = 0; i < 32 - NFAR; ++i) want.insert(dup19[i].hex);
-        check(slots.size() == 32 && got == want, "9.1 retains the first 32 distinct source colors");
+        for (int i = 0; i < NDUP; ++i) want.insert(dup19[i].hex);
+        check(slots.size() == 40 && got == want, "9.1 retains the all 40 distinct source colors");
         auto again = run_glb(glb);
         check(again && again.value().report["filament_slots"] == slots,
               "9.1 retained colors and slot order are deterministic");
@@ -1419,7 +1419,7 @@ int main() {
       }
     }
 
-    // 9.3 ≤N direct pass-through: 12 colors default → trim (k=12, m=32 — the
+    // 9.3 ≤N direct pass-through: 12 colors default → trim (k=12, m=64 — the
     //     old template 8-slot limit is lifted); 3 colors max_colors=3 →
     //     direct (n == m, no clustering)
     {
@@ -1429,10 +1429,10 @@ int main() {
       if (r12) {
         const u1c::Json& ca = r12.value().report["count_align"];
         const u1c::Json& slots = r12.value().report["filament_slots"];
-        check(ca.value("n_source", -1) == 12 && ca.value("m_template", -1) == 32 &&
+        check(ca.value("n_source", -1) == 12 && ca.value("m_template", -1) == 64 &&
                   ca.value("k_out", -1) == 12 &&
                   ca.value("status", std::string()) == "trim" && slots.size() == 12,
-              "9.3 12 colors ≤ 32 → trim 1:1 pass-through (no longer bound by the template 8-slot limit)");
+              "9.3 12 colors ≤ 64 → trim 1:1 pass-through (no longer bound by the template 8-slot limit)");
       }
       std::vector<uint8_t> glb3 = build_n(3, false);
       u1c::Json opt3 = u1c::Json{{"max_colors", 3}};
@@ -1468,7 +1468,7 @@ int main() {
       }
       auto glb = g.build(nodes, "[" + roots + "]");
       for (bool textures : {true, false}) {
-        auto r = run_glb(glb, u1c::Json{{"paint_textures", textures}});
+        auto r = run_glb(glb, u1c::Json{{"paint_textures", textures}, {"max_colors", 32}});
         check(r.has_value(), "9.3 nearby shades convert with painting on or off", r ? "" : r.error().message);
         if (r) {
           std::set<std::string> got;
@@ -1523,7 +1523,7 @@ int main() {
       }
       auto glb = g.build(nodes, "[" + roots + "]");
       for (bool textures : {true, false}) {
-        auto r = run_glb(glb, u1c::Json{{"paint_textures", textures}});
+        auto r = run_glb(glb, u1c::Json{{"paint_textures", textures}, {"max_colors", 32}});
         check(r.has_value(), "9.3 first-seen selection converts", r ? "" : r.error().message);
         if (r) {
           std::set<std::string> got;
@@ -1531,20 +1531,67 @@ int main() {
             got.insert(slot.value("color", std::string()));
           check(got == expected && r.value().report["total_triangles"] == 40,
                 "9.3 retain the first 32 colors regardless of area without adding triangles, with textures on or off");
-          auto again = run_glb(glb, u1c::Json{{"paint_textures", textures}});
+          auto again = run_glb(glb, u1c::Json{{"paint_textures", textures}, {"max_colors", 32}});
           check(again && again.value().report["filament_slots"] == r.value().report["filament_slots"],
                 "9.3 first-seen palette is deterministic");
         }
       }
     }
 
-    // 9.4 Error surface: 0 / -1 / 33 / 1.5 / "16" / true → InvalidArgument "1-32"
+    // Reject input overflow before reducing the requested output palette.
+    {
+      auto build_colors = [](int count) {
+        GlbBuilder g;
+        int pa = g.pos_acc({0, 0, 0, 0.125f, 0, 0, 0, 0.125f, 0});
+        std::string nodes, roots;
+        for (int i = 0; i < count; ++i) {
+          double u = (32 + i) / 255.0;
+          double linear = std::pow((u + 0.055) / 1.055, 2.4);
+          int mt = g.mat_factor(linear, linear, linear, 1);
+          g.add_mesh("[{\"attributes\":{\"POSITION\":" + std::to_string(pa) +
+                     "},\"material\":" + std::to_string(mt) + "}]");
+          if (i) { nodes += ","; roots += ","; }
+          nodes += node_leaf(i);
+          roots += std::to_string(i);
+        }
+        return g.build(nodes, "[" + roots + "]");
+      };
+      for (auto opt : {u1c::Json::object(), u1c::Json{{"max_colors", 64}}}) {
+        auto accepted = run_glb(build_colors(64), opt);
+        check(accepted && accepted.value().report["filament_slots"].size() == 64,
+              "9.4 default and explicit cap 64 preserve all 64 colors");
+        check(err_is(run_glb(build_colors(65), opt), u1c::ErrKind::GlbColorLimitExceeded,
+                     "exceeds 64 distinct sampled colors"),
+              "9.4 input limit remains 64 with the new output default");
+      }
+      for (bool textures : {true, false}) {
+        auto opt = u1c::Json{{"paint_textures", textures}, {"max_colors", 1}};
+        auto accepted = run_glb(build_colors(64), opt);
+        check(accepted && accepted.value().report["filament_slots"].size() == 1,
+              "9.4 exactly 64 input colors accepted with a smaller output cap");
+        check(err_is(run_glb(build_colors(65), opt), u1c::ErrKind::GlbColorLimitExceeded,
+                     "exceeds 64 distinct sampled colors"),
+              "9.4 65 input colors rejected before output palette reduction");
+      }
+      const std::string input = tmp + "/too_many_colors.glb";
+      const std::string output = tmp + "/too_many_colors.3mf";
+      const auto glb = build_colors(65);
+      { FILE* f = std::fopen(input.c_str(), "wb");
+        if (f) { std::fwrite(glb.data(), 1, glb.size(), f); std::fclose(f); } }
+      std::filesystem::remove(output);
+      auto rejected = u1c::conv::glb_to_3mf(input, output);
+      check(!rejected && rejected.error().kind == u1c::ErrKind::GlbColorLimitExceeded &&
+                !std::filesystem::exists(output),
+            "9.4 rejected input does not create an output file");
+    }
+
+    // 9.4 Error surface: 0 / -1 / 65 / 1.5 / "16" / true → InvalidArgument "1-64"
     {
       std::vector<uint8_t> glb = build_n(2, false);
       const std::pair<u1c::Json, const char*> bads[] = {
           {u1c::Json{{"max_colors", 0}}, "0"},
           {u1c::Json{{"max_colors", -1}}, "-1"},
-          {u1c::Json{{"max_colors", 33}}, "33"},
+          {u1c::Json{{"max_colors", 65}}, "65"},
           {u1c::Json{{"max_colors", 1.5}}, "1.5"},
           {u1c::Json{{"max_colors", "16"}}, "\"16\""},
           {u1c::Json{{"max_colors", true}}, "true"},
@@ -1552,7 +1599,7 @@ int main() {
       for (const auto& [opt, tag] : bads) {
         std::string what = std::string("9.4 max_colors=") + tag + " → InvalidArgument";
         check(err_is(run_glb(glb, opt), u1c::ErrKind::InvalidArgument,
-                     "1-32"),
+                     "1-64"),
               what.c_str(), "");
       }
     }

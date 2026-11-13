@@ -71,7 +71,16 @@ the centroid. All GLB models select distinct colors in first-seen
 mesh/primitive/triangle traversal order, whether or not refinement occurs.
 Color coverage area does not affect selection.
 
-`max_colors` caps the shared palette (1–32, default 32). Exact duplicate
+GLB conversion returns `ErrKind::GlbColorLimitExceeded` when more than 64 distinct RGB
+colors are sampled, before limiting the palette or applying color overrides.
+The count uses per-triangle colors after conversion to 8-bit RGB, including
+material and vertex colors and enabled texture sampling. No 3MF is written
+on this error; an existing output file is left unchanged. C++ consumers can
+branch on `error().kind`; legacy DLL text errors and the current JS bridge
+only expose the message, so those adapters must forward the kind to expose
+it to a frontend.
+
+`max_colors` caps the shared palette (1–64, default 64). Exact duplicate
 colors share an entry; similar colors are not merged by a color-difference
 threshold. Keep all distinct colors up to the cap; above it, retain the
 first `max_colors` entries in the order above and map remaining colors to

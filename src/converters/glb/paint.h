@@ -29,7 +29,7 @@ void sample_uv(const TexSampler& s, double u, double v, double out[3]);
 
 /**
  * @brief Retain the first distinct colors up to cap; map overflow to the nearest retained color.
- * @param cap Palette size cap, from 1 to 32.
+ * @param cap Palette size cap, from 1 to 64.
  */
 void select_palette(const std::vector<std::string>& tri_colors, size_t cap,
                     std::vector<std::string>& palette, std::vector<uint8_t>& mapping);

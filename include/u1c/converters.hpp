@@ -93,8 +93,9 @@ struct StlRequest {
  * (uniform scale); without it, models over the printable volume fit to 100 mm.
  * Models are always grounded at Z=0; the report carries source_size_mm/size_mm.
  * options.paint_textures (default true) adaptively subdivides textured meshes;
- * options.max_colors (1-32, default 32) retains distinct colors without threshold clustering;
+ * options.max_colors (1-64, default 64) retains distinct colors without threshold clustering;
  * overflow maps to the nearest retained color, selecting in first-seen traversal order.
+ * More than 64 distinct sampled RGB colors returns GlbColorLimitExceeded before palette selection.
  * Subdivision limits are reported in warnings; paint_textures=false skips refinement.
  */
 struct GlbRequest {

@@ -936,7 +936,7 @@ int dominant_index(const std::vector<uint8_t>& tp, size_t palette_size) {
 // sampling stay on — merging needs every triangle painted); paint_flat=true
 // paints flat-factor primitives too (the merged single part has no per-part
 // slot colors to fall back on).
-std::set<std::pair<size_t, size_t>> compute_texture_paint(GlbScene& s, size_t cap,
+Result<std::set<std::pair<size_t, size_t>>> compute_texture_paint(GlbScene& s, size_t cap,
                                                           bool textures_enabled,
                                                           bool paint_flat,
                                                           std::vector<std::string>& warns) {
@@ -985,6 +985,11 @@ std::set<std::pair<size_t, size_t>> compute_texture_paint(GlbScene& s, size_t ca
                       ": texture subdivision limit reached; some texture detail may be lost");
   }
 
+  std::set<std::string> input_colors;
+  auto record_color = [&](const std::string& color) {
+    input_colors.insert(color);
+    return input_colors.size() <= 64;
+  };
   std::vector<std::string> tri_colors;  // concatenated per-prim (mesh, prim) in fixed order
   std::vector<std::pair<size_t, std::pair<size_t, size_t>>> prim_order;
   for (size_t mi = 0; mi < s.decoded.size(); ++mi)
@@ -1005,6 +1010,8 @@ std::set<std::pair<size_t, size_t>> compute_texture_paint(GlbScene& s, size_t ca
       for (size_t k = 0; k < nt; ++k) {
         const uint32_t* ix = &pr.mesh.idx[3 * k];
         if (!ts && !vc) {  // flat prim: the factor color verbatim (#808080 without a material)
+          if (!record_color(pr.color))
+            return fail(ErrKind::GlbColorLimitExceeded, "GLB input exceeds 64 distinct sampled colors");
           tri_colors.push_back(pr.color);
           continue;
         }
@@ -1034,6 +1041,8 @@ std::set<std::pair<size_t, size_t>> compute_texture_paint(GlbScene& s, size_t ca
         char hex[8];
         std::snprintf(hex, sizeof hex, "#%02X%02X%02X", linear_to_srgb_byte(acc[0] / divisor),
                       linear_to_srgb_byte(acc[1] / divisor), linear_to_srgb_byte(acc[2] / divisor));
+        if (!record_color(hex))
+          return fail(ErrKind::GlbColorLimitExceeded, "GLB input exceeds 64 distinct sampled colors");
         tri_colors.push_back(hex);
       }
     }
@@ -1396,7 +1405,7 @@ void compact_palette(Scene& sc) {
 // fully table-driven, slot keys + direct-write process keys in any flat
 // layout) + GLB-specific color_overrides (part name → #RRGGBB, key domain =
 // the glb_scan list — final model names), max_colors (cap on the
-// retained color count, 1-32, default 32), paint_textures
+// retained color count, 1-64, default 64), paint_textures
 // (face-paint from textures/vertex colors, default on) and target_size_mm
 // (longest edge after uniform scaling, > 0).
 struct GlbOptions {
@@ -1439,8 +1448,8 @@ Result<GlbOptions> parse_glb_options(const Json& options) {
   if (options.contains("max_colors")) {
     const Json& v = options.at("max_colors");
     if (!v.is_number_integer() || v.is_boolean() ||
-        v.get<long long>() < 1 || v.get<long long>() > 32)
-      return fail(ErrKind::InvalidArgument, "options.max_colors: must be an integer in 1-32");
+        v.get<long long>() < 1 || v.get<long long>() > 64)
+      return fail(ErrKind::InvalidArgument, "options.max_colors: must be an integer in 1-64");
     o.max_colors = static_cast<int>(v.get<long long>());
   }
   if (options.contains("paint_textures")) {
@@ -1479,9 +1488,9 @@ Result<Json> run_glb(const uint8_t* bytes, size_t size, const std::string& out,
   // 11.5 Options landing: settings enter Scene; color_overrides override
   // material colors by final part name (an unknown name = config drift,
   // InvalidArgument prevents silent dropping); max_colors is the
-  // retained color limit (default 32; overflow maps to the nearest retained color)
+  // retained color limit (default 64; overflow maps to the nearest retained color)
   s.sc.settings = opt.settings;
-  s.sc.max_colors = opt.max_colors.value_or(32);
+  s.sc.max_colors = opt.max_colors.value_or(64);
 
   // 11.6 Merge decision: more than one placement (several meshes/primitives/
   // instances/mirrors) collapses into a single painted model; one placement
@@ -1500,9 +1509,12 @@ Result<Json> run_glb(const uint8_t* bytes, size_t size, const std::string& out,
   // afterwards (a material counts as consumed only when painted prims ==
   // textured prims; the surviving warnings keep their text and relative order)
   std::set<std::pair<size_t, size_t>> painted_prims;
-  if (opt.paint_textures || merge_mode)
-    painted_prims = compute_texture_paint(s, static_cast<size_t>(s.sc.max_colors),
-                                          opt.paint_textures, merge_mode, warns);
+  if (opt.paint_textures || merge_mode) {
+    auto paint = compute_texture_paint(s, static_cast<size_t>(s.sc.max_colors),
+                                      opt.paint_textures, merge_mode, warns);
+    if (!paint) return fail(paint.error());
+    painted_prims = std::move(paint.value());
+  }
   if (!s.tex_warns.empty()) {
     std::map<const cgltf_material*, std::pair<int, int>> tex_stat;  // (textured, painted)
     for (size_t mi = 0; mi < s.decoded.size(); ++mi)
