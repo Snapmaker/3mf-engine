@@ -80,6 +80,11 @@ branch on `error().kind`; legacy DLL text errors and the current JS bridge
 only expose the message, so those adapters must forward the kind to expose
 it to a frontend.
 
+Texture painting uses nearest-neighbor sampling at each refined triangle's
+UV centroid, preserving source texel colors without interpolation blends.
+Adaptive texture subdivision is unchanged. Material factors and vertex
+colors still multiply the sampled color and may change the final RGB.
+
 `max_colors` caps the shared palette (1–64, default 64). Exact duplicate
 colors share an entry; similar colors are not merged by a color-difference
 threshold. Keep all distinct colors up to the cap; above it, retain the

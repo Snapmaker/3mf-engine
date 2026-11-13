@@ -38,15 +38,6 @@ double wrap_coord(int mode, double t) {
   }
 }
 
-// Integer lattice wrap. After the coordinate fold the bilinear footprint only
-// ever reaches one texel outside [0,n): REPEAT wraps around, mirror/clamp
-// reflect/pin back to the edge texel.
-int wrap_ix(int mode, int ix, int n) {
-  if (ix < 0) return mode == 10497 ? n - 1 : 0;
-  if (ix >= n) return mode == 10497 ? 0 : n - 1;
-  return ix;
-}
-
 }  // namespace
 
 void sample_uv(const TexSampler& s, double u, double v, double out[3]) {
@@ -55,22 +46,11 @@ void sample_uv(const TexSampler& s, double u, double v, double out[3]) {
     return;
   }
   double uu = wrap_coord(s.wrap_s, u), vv = wrap_coord(s.wrap_t, v);
-  // texel centers at (i+0.5)/n: u*n-0.5 lands in [-0.5, n-0.5)
-  double x = uu * s.w - 0.5, y = vv * s.h - 0.5;
-  double fx = x - std::floor(x), fy = y - std::floor(y);
-  int x0 = static_cast<int>(std::floor(x)), y0 = static_cast<int>(std::floor(y));
-  int x1 = wrap_ix(s.wrap_s, x0 + 1, s.w), y1 = wrap_ix(s.wrap_t, y0 + 1, s.h);
-  x0 = wrap_ix(s.wrap_s, x0, s.w);
-  y0 = wrap_ix(s.wrap_t, y0, s.h);
-  const uint8_t* t00 = s.rgb + (static_cast<size_t>(y0) * s.w + x0) * 3;
-  const uint8_t* t10 = s.rgb + (static_cast<size_t>(y0) * s.w + x1) * 3;
-  const uint8_t* t01 = s.rgb + (static_cast<size_t>(y1) * s.w + x0) * 3;
-  const uint8_t* t11 = s.rgb + (static_cast<size_t>(y1) * s.w + x1) * 3;
-  for (int c = 0; c < 3; ++c) {
-    double top = s.srgb_lut[t00[c]] * (1 - fx) + s.srgb_lut[t10[c]] * fx;
-    double bot = s.srgb_lut[t01[c]] * (1 - fx) + s.srgb_lut[t11[c]] * fx;
-    out[c] = top * (1 - fy) + bot * fy;
-  }
+  // Select one texel; clamp folded endpoints to the last texel.
+  const int x = std::min(static_cast<int>(std::floor(uu * s.w)), s.w - 1);
+  const int y = std::min(static_cast<int>(std::floor(vv * s.h)), s.h - 1);
+  const uint8_t* texel = s.rgb + (static_cast<size_t>(y) * s.w + x) * 3;
+  for (int c = 0; c < 3; ++c) out[c] = s.srgb_lut[texel[c]];
 }
 
 void select_palette(const std::vector<std::string>& tri_colors, size_t cap,

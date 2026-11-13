@@ -22,8 +22,8 @@ struct TexSampler {
 const double* paint_srgb_lut();
 
 /**
- * Bilinear sample at (u,v) honoring the wrap modes.
- * @param out linear-space RGB (the sRGB lut is applied to every texel)
+ * @brief Sample the nearest texel at (u,v), honoring wrap modes.
+ * @param out Linear-space RGB of the selected texel.
  */
 void sample_uv(const TexSampler& s, double u, double v, double out[3]);
 

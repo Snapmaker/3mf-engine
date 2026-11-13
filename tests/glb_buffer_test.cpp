@@ -1946,7 +1946,7 @@ int main() {
     }
 
     // 10.7 Wrap modes at u=1.25 on a 2×1 red|green image: REPEAT folds to
-    // texel 0 (red), CLAMP pins both taps to texel 1 (green), MIRRORED folds
+    // texel 0 (red), CLAMP pins to texel 1 (green), MIRRORED folds
     // 0.75 onto texel 1 (green)
     {
       GlbBuilder g;
@@ -2682,6 +2682,37 @@ int main() {
     }
   }
 
+  // Nearest sampling must not blend texels, including wrapped UV boundaries.
+  {
+    using namespace u1c::conv::detail;
+    const std::array<uint8_t, 12> rgb = {255, 0, 0, 0, 255, 0,
+                                         0, 0, 255, 255, 255, 255};
+    TexSampler sampler;
+    sampler.w = sampler.h = 2;
+    sampler.rgb = rgb.data();
+    sampler.srgb_lut = paint_srgb_lut();
+    auto is_texel = [&](double u, double v, size_t index) {
+      double color[3];
+      sample_uv(sampler, u, v, color);
+      for (int c = 0; c < 3; ++c)
+        if (color[c] != sampler.srgb_lut[rgb[3 * index + c]]) return false;
+      return true;
+    };
+    check(is_texel(0.49, 0.49, 0) && is_texel(0.5, 0.49, 1) &&
+              is_texel(0.49, 0.5, 2) && is_texel(0.5, 0.5, 3),
+          "nearest sampling preserves source colors at texel boundaries");
+    check(is_texel(1, 1, 0) && is_texel(-0.01, -0.01, 3),
+          "nearest REPEAT wraps positive and negative UVs");
+    sampler.wrap_s = sampler.wrap_t = 33071;
+    check(is_texel(1, 1, 3) && is_texel(-0.1, -0.1, 0),
+          "nearest CLAMP pins UVs to edge texels");
+    sampler.wrap_s = sampler.wrap_t = 33648;
+    check(is_texel(1, 1, 3) && is_texel(1.75, -0.25, 0),
+          "nearest MIRRORED_REPEAT reflects UVs and keeps endpoints");
+    sampler.w = sampler.h = 1;
+    check(is_texel(1, 1, 0), "nearest sampling supports a one-pixel texture");
+  }
+
   // ---- 13. Adaptive texture subdivision --------------------------------------
   {
     using namespace u1c::conv::detail;
@@ -2751,7 +2782,7 @@ int main() {
     check(uniform.added == 0 && !uniform.limited && flat.idx == original.idx,
           "13.5 constant texture does not inflate geometry");
 
-    // A coarse square exercises refinement, capped selection and exported painting.
+    // A coarse square exercises refinement and exact source-color preservation.
     std::vector<uint8_t> quadrant(32 * 32 * 3);
     const uint8_t colors[4][3] = {{255, 0, 0}, {0, 255, 0}, {0, 0, 255}, {255, 255, 255}};
     for (int y = 0; y < 32; ++y)
@@ -2768,15 +2799,15 @@ int main() {
                ",\"TEXCOORD_0\":" + std::to_string(ua) + "},\"indices\":" +
                std::to_string(ia) + ",\"material\":" + std::to_string(mt) + "}]", "detail");
     auto glb = g.build(node_leaf(0), "[0]");
-    auto converted = run_glb(glb, u1c::Json{{"max_colors", 4}});
+    auto converted = run_glb(glb);
     check(converted.has_value(), "13.6 coarse textured square converts", converted ? "" : converted.error().message);
     if (converted) {
       const auto& rep = converted.value().report;
       std::set<std::string> palette;
       for (const auto& slot : rep["filament_slots"]) palette.insert(slot["color"].get<std::string>());
       check(rep["total_triangles"].get<int>() > 2 &&
-                !palette.empty() && palette.size() <= 4,
-            "13.7 refinement retains at most four colors at max_colors=4");
+                palette == std::set<std::string>{"#FF0000", "#00FF00", "#0000FF", "#FFFFFF"},
+            "13.7 refinement preserves exactly the four source colors without a palette cap");
       auto doc = load_buffer(tmp + "/detail.3mf", converted.value().data);
       if (doc) {
         auto tris = object_triangles(doc.value(), "3D/Objects/detail.model");
@@ -2788,7 +2819,7 @@ int main() {
           valid = valid && slot >= 1 && static_cast<size_t>(slot) <= rep["filament_slots"].size();
         }
         check(valid, "13.8 exported triangles reference valid retained color slots");
-        auto again = run_glb(glb, u1c::Json{{"max_colors", 4}});
+        auto again = run_glb(glb);
         auto doc2 = again ? load_buffer(tmp + "/detail_again.3mf", again.value().data) :
                            u1c::Result<u1c::ThreemfDoc>(u1c::fail(u1c::ErrKind::Internal, "conversion failed"));
         check(doc2 && same_entries(doc.value(), doc2.value()), "13.9 subdivision and palette are deterministic");
