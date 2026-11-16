@@ -87,16 +87,24 @@ std::string Rules::refine_type(const std::string& subtype, const std::string& pr
 }
 
 Result<Rules> load_rules(const std::string& path) {
-  std::string p = path.empty() ? assets::root() + "/rules/u1_craft_migration.yaml" : path;
+  std::string p = path;
+  if (p.empty()) {
+    auto root = assets::root();
+    if (!root) {
+      return fail(root.error());
+    }
+    p = root.value() + "/rules/u1_craft_migration.yaml";
+  }
   std::string text;
   if (!fsio::read_file(p, text)) {
-    return fail(ErrKind::Io, "unable to read rules file: " + text::py_path_str(p));
+    return fail(fsio::exists(p) ? ErrorCode::RequiredAssetReadFailed : ErrorCode::RequiredAssetMissing,
+                "unable to read rules file: " + text::py_path_str(p));
   }
   YAML::Node raw;
   try {
     raw = YAML::Load(text);
   } catch (const YAML::Exception&) {
-    return fail(ErrKind::Parse, "rules file is not valid YAML: " + text::py_path_str(p));
+    return fail(u1c::ErrorCode::RequiredAssetInvalid, "rules file is not valid YAML: " + text::py_path_str(p));
   }
   if (!raw || raw.IsNull()) raw = YAML::Node(YAML::NodeType::Map);
 
@@ -169,7 +177,7 @@ Result<Rules> load_rules(const std::string& path) {
     // .as<T>() conversion failure (scalar/structure type mismatch in the table) — same
     // message as YAML::Load to keep one surface; this path previously let exceptions escape
     // with no external message (latent defect fix)
-    return fail(ErrKind::Parse, "rules file is not valid YAML: " + text::py_path_str(p));
+    return fail(u1c::ErrorCode::RequiredAssetInvalid, "rules file is not valid YAML: " + text::py_path_str(p));
   }
   return rules;
 }

@@ -4,7 +4,7 @@
 // + kernel slot keys (nozzle/filament_preset/process_preset, role marks the destination) —
 // "every key is table-controlled": zero key names hardcoded in kernel code, editing the table changes the surface.
 // Loading semantics (unlike labels.cpp, which swallows errors for a display table — this is the user-input
-// validation surface): missing/bad JSON/key count mismatch → Io (precedent load_rules, message
+// validation surface): missing/bad JSON/key count mismatch → Init (precedent load_rules, message
 // includes the path); failure is cached as fail with no disk re-read. Any settings/options
 // key triggers the table (the key domain is fully in the table; empty objects don't load it).
 // Lazy-loaded static local (C++11 thread-safe, built once, same style as presets.cpp).
@@ -32,7 +32,7 @@ struct OverrideField {
 };
 
 // Key present → entry; not in the table → nullopt (InvalidArgument decided by the caller);
-// table not loaded or corrupted → err (Io). Thread-safe (concurrent use allowed after init).
+// table not loaded or corrupted → err (Init). Thread-safe (concurrent use allowed after init).
 Result<std::optional<OverrideField>> override_field(const std::string& key);
 
 // Whether the key is a process-domain flow variant whitelist key (speed/acceleration family

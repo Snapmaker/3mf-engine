@@ -437,9 +437,9 @@ bool same_entries(const u1c::ThreemfDoc& a, const u1c::ThreemfDoc& b) {
 // Buffer output written to disk then loaded
 u1c::Result<u1c::ThreemfDoc> load_buffer(const std::string& path,
                                          const std::vector<uint8_t>& bytes) {
-  if (!u1c::fsio::write_file(
-          path, std::string_view(reinterpret_cast<const char*>(bytes.data()), bytes.size())))
-    return u1c::fail(u1c::ErrKind::Io, "failed to write buffer: " + path);
+  if (!u1c::fsio::write_file(path, std::string_view(reinterpret_cast<const char*>(bytes.data()), bytes.size()))) {
+    return u1c::fail(u1c::ErrorCode::OutputWriteFailed, "failed to write buffer: " + path);
+  }
   return u1c::ThreemfDoc::load(path);
 }
 
@@ -533,7 +533,7 @@ std::string object_extruder(const u1c::ThreemfDoc& doc) {
 // Error assertion: kind + message substring
 template <typename T>
 bool err_is(const u1c::Result<T>& r, u1c::ErrKind k, const char* needle) {
-  return !r && r.error().kind == k && r.error().message.find(needle) != std::string::npos;
+  return !r && r.error().kind() == k && r.error().message().find(needle) != std::string::npos;
 }
 
 // GLB of a single-triangle mesh (non-indexed); q/s/t assemble the leaf node (nullptr q = identity node)
@@ -571,11 +571,10 @@ int main(int argc, char** argv) {
     g.add_mesh("[{\"attributes\":{\"POSITION\":" + std::to_string(spa) + "}}]");
     std::vector<uint8_t> glb = g.build(node_leaf(0), "[0]");
     u1c::Result<u1c::conv::ThreemfBuffer> r = run_glb(glb);
-    check(r.has_value(), "0.1 sparse POSITION converts",
-          r.has_value() ? "" : r.error().message);
+    check(r.has_value(), "0.1 sparse POSITION converts", r.has_value() ? "" : r.error().message());
     if (r) {
       u1c::Result<u1c::ThreemfDoc> doc = load_buffer(tmp + "/sparse.3mf", r.value().data);
-      check(doc.has_value(), "0.1 sparse output opens", doc.has_value() ? "" : doc.error().message);
+      check(doc.has_value(), "0.1 sparse output opens", doc.has_value() ? "" : doc.error().message());
       if (doc) {
         std::vector<std::array<double, 3>> v = object_vertices(doc.value(), "3D/Objects/mesh_1.model");
         check(v.size() == 3 &&
@@ -591,8 +590,7 @@ int main(int argc, char** argv) {
   {
     std::vector<uint8_t> glb = tri_glb(nullptr, nullptr, nullptr);
     u1c::Result<u1c::conv::ThreemfBuffer> r = run_glb(glb);
-    check(r.has_value(), "1.1 identity node converts",
-          r.has_value() ? "" : r.error().message);
+    check(r.has_value(), "1.1 identity node converts", r.has_value() ? "" : r.error().message());
     if (r) {
       const u1c::Json& rep = r.value().report;
       check(rep.value("output", std::string()) == "<memory>", "1.1 report output = <memory>");
@@ -647,9 +645,9 @@ int main(int argc, char** argv) {
                       static_cast<float>(c.t[2])};
       u1c::Result<u1c::conv::ThreemfBuffer> r =
           run_glb(tri_glb(qf, sf, tf3));
-      check(r.has_value(), std::string("2.").append(std::to_string(ci + 1)).append(" ")
-                    .append(c.name).append(" converts").c_str(),
-            r.has_value() ? "" : r.error().message);
+      check(r.has_value(),
+            std::string("2.").append(std::to_string(ci + 1)).append(" ").append(c.name).append(" converts").c_str(),
+            r.has_value() ? "" : r.error().message());
       if (!r.has_value()) continue;
       u1c::Result<u1c::ThreemfDoc> doc = load_buffer(tmp + "/euler.3mf", r.value().data);
       std::vector<std::vector<double>> tfs = component_transforms(doc.value());
@@ -698,8 +696,7 @@ int main(int argc, char** argv) {
     u1c::Result<u1c::conv::ThreemfBuffer> r_mat =
         run_glb(gb.build(node_matrix(nullptr, 0, m), "[0]"));
     check(r_trs.has_value() && r_mat.has_value(), "3.1 matrix/TRS dual path converts",
-          r_trs.has_value() || r_mat.has_value() ? ""
-                                                 : r_trs.error().message);
+          r_trs.has_value() || r_mat.has_value() ? "" : r_trs.error().message());
     if (r_trs && r_mat) {
       u1c::Result<u1c::ThreemfDoc> d1 =
           load_buffer(tmp + "/trs.3mf", r_trs.value().data);
@@ -717,8 +714,8 @@ int main(int argc, char** argv) {
       sh[0] = 1; sh[1] = 1; sh[5] = 1; sh[10] = 1; sh[15] = 1;
       u1c::Result<u1c::conv::ThreemfBuffer> e =
           run_glb(g.build(node_matrix(nullptr, 0, sh), "[0]"));
-      check(err_is(e, u1c::ErrKind::InvalidArgument, "contains shear"),
-            "3.2 shear matrix → InvalidArgument", e.has_value() ? "" : e.error().message);
+      check(err_is(e, u1c::ErrKind::Parse, "contains shear"), "3.2 shear matrix → Parse",
+            e.has_value() ? "" : e.error().message());
     }
     // Zero scale: all-zero matrix / TRS scale(0,1,1)
     {
@@ -728,13 +725,13 @@ int main(int argc, char** argv) {
       float zero[16] = {};
       u1c::Result<u1c::conv::ThreemfBuffer> e1 =
           run_glb(g.build(node_matrix(nullptr, 0, zero), "[0]"));
-      check(err_is(e1, u1c::ErrKind::InvalidArgument, "zero scale"),
-            "3.3 all-zero matrix → InvalidArgument", e1.has_value() ? "" : e1.error().message);
+      check(err_is(e1, u1c::ErrKind::Parse, "zero scale"), "3.3 all-zero matrix → Parse",
+            e1.has_value() ? "" : e1.error().message());
       float zs[3] = {0, 1, 1};
       u1c::Result<u1c::conv::ThreemfBuffer> e2 = run_glb(
           g.build(node_trs(nullptr, 0, t, q, zs), "[0]"));
-      check(err_is(e2, u1c::ErrKind::InvalidArgument, "zero scale"),
-            "3.4 TRS zero scale → InvalidArgument", e2.has_value() ? "" : e2.error().message);
+      check(err_is(e2, u1c::ErrKind::Parse, "zero scale"), "3.4 TRS zero scale → Parse",
+            e2.has_value() ? "" : e2.error().message());
     }
   }
 
@@ -752,7 +749,7 @@ int main(int argc, char** argv) {
                         node_trs("b", 0, tz, qi, sn) + "]";
     u1c::Result<u1c::conv::ThreemfBuffer> r =
         run_glb(g.build(nodes, "[0,1]"));
-    check(r.has_value(), "4.1 mixed mirroring converts", r.has_value() ? "" : r.error().message);
+    check(r.has_value(), "4.1 mixed mirroring converts", r.has_value() ? "" : r.error().message());
     if (r) {
       const u1c::Json& rep = r.value().report;
       check(rep["models"].size() == 1 &&
@@ -783,8 +780,7 @@ int main(int argc, char** argv) {
         g2.build(node_trs(nullptr, 0, tz, qi, sn), "[0]"));
     check(r2.has_value() && r2.value().report["models"].size() == 1 &&
               r2.value().report["models"][0].value("name", std::string()) == "box",
-          "4.5 pure negative single model adds no _mirrored suffix",
-          r2.has_value() ? "" : r2.error().message);
+          "4.5 pure negative single model adds no _mirrored suffix", r2.has_value() ? "" : r2.error().message());
     if (r2) {
       u1c::Result<u1c::ThreemfDoc> doc = load_buffer(tmp + "/pureneg.3mf", r2.value().data);
       std::vector<Tri> t = object_triangles(doc.value(), "3D/Objects/box.model");
@@ -802,7 +798,7 @@ int main(int argc, char** argv) {
                "},\"indices\":" + std::to_string(ia) + ",\"mode\":5}]");
     u1c::Result<u1c::conv::ThreemfBuffer> r =
         run_glb(g.build(node_leaf(0), "[0]"));
-    check(r.has_value(), "5.1 strip converts", r.has_value() ? "" : r.error().message);
+    check(r.has_value(), "5.1 strip converts", r.has_value() ? "" : r.error().message());
     if (r) {
       u1c::Result<u1c::ThreemfDoc> doc = load_buffer(tmp + "/strip.3mf", r.value().data);
       std::vector<Tri> t = object_triangles(doc.value(), "3D/Objects/mesh_1.model");
@@ -819,7 +815,7 @@ int main(int argc, char** argv) {
                "},\"indices\":" + std::to_string(ia) + ",\"mode\":6}]");
     u1c::Result<u1c::conv::ThreemfBuffer> r =
         run_glb(g.build(node_leaf(0), "[0]"));
-    check(r.has_value(), "5.2 fan converts", r.has_value() ? "" : r.error().message);
+    check(r.has_value(), "5.2 fan converts", r.has_value() ? "" : r.error().message());
     if (r) {
       u1c::Result<u1c::ThreemfDoc> doc = load_buffer(tmp + "/fan.3mf", r.value().data);
       std::vector<Tri> t = object_triangles(doc.value(), "3D/Objects/mesh_1.model");
@@ -838,7 +834,7 @@ int main(int argc, char** argv) {
         run_glb(g.build(node_leaf(0), "[0]"));
     check(r.has_value() && r.value().report["models"][0].value("dropped_degenerate", -1) == 1 &&
               r.value().report["models"][0].value("triangles", -1) == 1,
-          "5.3 degenerate triangle filtering + counting", r.has_value() ? "" : r.error().message);
+          "5.3 degenerate triangle filtering + counting", r.has_value() ? "" : r.error().message());
   }
   {
     // Material colors: 0.5 linear gray → #BCBCBC; no material → #808080 (filament slot color)
@@ -852,7 +848,7 @@ int main(int argc, char** argv) {
     std::string nodes = "[{\"name\":\"gray\",\"mesh\":0},{\"name\":\"plain\",\"mesh\":1}]";
     u1c::Result<u1c::conv::ThreemfBuffer> r =
         run_glb(g.build(nodes, "[0,1]"));
-    check(r.has_value(), "5.4 materials convert", r.has_value() ? "" : r.error().message);
+    check(r.has_value(), "5.4 materials convert", r.has_value() ? "" : r.error().message());
     if (r) {
       auto has_color = [&](const char* hex) {
         for (const auto& s : r.value().report["filament_slots"])
@@ -880,7 +876,7 @@ int main(int argc, char** argv) {
     u1c::Result<u1c::Json> fr = u1c::conv::glb_to_3mf(glb_path, out_path);
     u1c::Result<u1c::conv::ThreemfBuffer> br = run_glb(glb);
     check(fr.has_value() && br.has_value(), "6.1 file/buffer dual path converts",
-          fr.has_value() || br.has_value() ? "" : fr.error().message);
+          fr.has_value() || br.has_value() ? "" : fr.error().message());
     if (fr && br) {
       u1c::Result<u1c::ThreemfDoc> fd = u1c::ThreemfDoc::load(out_path);
       u1c::Result<u1c::ThreemfDoc> bd = load_buffer(tmp + "/case_buf.3mf", br.value().data);
@@ -919,17 +915,16 @@ int main(int argc, char** argv) {
       u1c::Result<u1c::conv::ThreemfBuffer> e = run_glb(
           g2.build(node_leaf(0), "[0]",
                    ",\"extensionsRequired\":[\"KHR_draco_mesh_compression\"]"));
-      check(err_is(e, u1c::ErrKind::InvalidArgument, "unsupported required extension"),
-            "7.3 required draco → InvalidArgument", e.has_value() ? "" : e.error().message);
+      check(err_is(e, u1c::ErrKind::Parse, "unsupported required extension"), "7.3 required draco → Parse",
+            e.has_value() ? "" : e.error().message());
     }
 
     {
       GlbBuilder g2;
       int p = g2.pos_acc({0, 0, 0, 0.1f, 0, 0, 0, 0.1f, 0});
       g2.add_mesh("[{\"attributes\":{\"POSITION\":" + std::to_string(p) + "}}]");
-      check(err_is(run_glb(g2.build(node_leaf(0), "[0]", "", true)),
-                    u1c::ErrKind::InvalidArgument, "uri buffer"),
-            "7.4 uri buffer → InvalidArgument", "");
+      check(err_is(run_glb(g2.build(node_leaf(0), "[0]", "", true)), u1c::ErrKind::Parse, "uri buffer"),
+            "7.4 uri buffer → Parse", "");
     }
     {
       GlbBuilder g2;
@@ -937,9 +932,8 @@ int main(int argc, char** argv) {
       int i = g2.idx_acc({0, 1, 2});
       g2.add_mesh("[{\"attributes\":{\"POSITION\":" + std::to_string(p) +
                   "},\"indices\":" + std::to_string(i) + "}]");
-      check(err_is(run_glb(g2.build(node_leaf(0), "[0]")),
-                    u1c::ErrKind::InvalidArgument, "POSITION must be"),
-            "7.5 POSITION 5122 → InvalidArgument", "");
+      check(err_is(run_glb(g2.build(node_leaf(0), "[0]")), u1c::ErrKind::Parse, "POSITION must be"),
+            "7.5 POSITION 5122 → Parse", "");
     }
     {
       GlbBuilder g2;
@@ -971,7 +965,7 @@ int main(int argc, char** argv) {
       u1c::Result<u1c::conv::ThreemfBuffer> e =
           run_glb(g2.build(nodes, "[0]"));
       check(err_is(e, u1c::ErrKind::Parse, "GLB parse failed"),
-            "7.8 node cycle → rejected at parse time (no hang, no crash)", e.has_value() ? "" : e.error().message);
+            "7.8 node cycle → rejected at parse time (no hang, no crash)", e.has_value() ? "" : e.error().message());
     }
     {  // Depth-34 chain (root = depth 0, leaf at depth 33)
       GlbBuilder g2;
@@ -981,24 +975,21 @@ int main(int argc, char** argv) {
       for (int i = 0; i < 33; ++i)
         nodes += (i ? "," : "") + std::string("{\"children\":[") + std::to_string(i + 1) + "]}";
       nodes += ",{\"mesh\":0}]";
-      check(err_is(run_glb(g2.build(nodes, "[0]")),
-                    u1c::ErrKind::InvalidArgument, "hierarchy too deep"),
-            "7.9 depth 34 → InvalidArgument", "");
+      check(err_is(run_glb(g2.build(nodes, "[0]")), u1c::ErrKind::Parse, "hierarchy too deep"),
+            "7.9 depth 34 → Parse", "");
     }
     {
       GlbBuilder g2;
       int p = g2.pos_acc({0, 0, 0, 0.1f, 0, 0, 0, 0.1f, 0});
       g2.add_mesh("[{\"attributes\":{\"POSITION\":" + std::to_string(p) + "}}]");
-      check(err_is(run_glb(g2.build("[]", "[]")),
-                    u1c::ErrKind::InvalidArgument, "scene is empty"),
-            "7.10 empty scene → InvalidArgument", "");
+      check(err_is(run_glb(g2.build("[]", "[]")), u1c::ErrKind::Parse, "scene is empty"),
+            "7.10 empty scene → Parse", "");
     }
     {
       GlbBuilder g2;  // point primitives only → all skipped → scene is empty (no valid geometry)
       int p = g2.pos_acc({0, 0, 0, 0.1f, 0, 0, 0, 0.1f, 0});
       g2.add_mesh("[{\"attributes\":{\"POSITION\":" + std::to_string(p) + "},\"mode\":0}]");
-      check(err_is(run_glb(g2.build(node_leaf(0), "[0]")),
-                    u1c::ErrKind::InvalidArgument, "no valid geometry"),
+      check(err_is(run_glb(g2.build(node_leaf(0), "[0]")), u1c::ErrKind::Parse, "no valid geometry"),
             "7.11 point primitives only → no valid geometry", "");
     }
     {
@@ -1034,8 +1025,7 @@ int main(int argc, char** argv) {
       u1c::Json opt = u1c::Json{{"nozzle", "0.6"}};
       u1c::Result<u1c::conv::ThreemfBuffer> r =
           run_glb(build_two(), opt);
-      check(r.has_value(), "8.1 options settings convert",
-            r.has_value() ? "" : r.error().message);
+      check(r.has_value(), "8.1 options settings convert", r.has_value() ? "" : r.error().message());
       if (r) {
         const u1c::Json& st = r.value().report["settings"];
         check(st.value("nozzle", std::string()) == "0.6" &&
@@ -1050,7 +1040,7 @@ int main(int argc, char** argv) {
       u1c::Json both = u1c::Json{{"color_overrides",
                                   u1c::Json{{"gray", "#112233"}, {"plain", "#112233"}}}};
       u1c::Result<u1c::conv::ThreemfBuffer> r = run_glb(build_two(), both);
-      check(r.has_value(), "8.2 full override converts", r.has_value() ? "" : r.error().message);
+      check(r.has_value(), "8.2 full override converts", r.has_value() ? "" : r.error().message());
       if (r) {
         const u1c::Json& rep = r.value().report;
         check(rep["filament_slots"].size() == 1 && slot_of(rep, "#112233") != nullptr &&
@@ -1061,7 +1051,7 @@ int main(int argc, char** argv) {
       }
       u1c::Json part = u1c::Json{{"color_overrides", u1c::Json{{"plain", "#445566"}}}};
       u1c::Result<u1c::conv::ThreemfBuffer> r2 = run_glb(build_two(), part);
-      check(r2.has_value(), "8.2 partial override converts", r2.has_value() ? "" : r2.error().message);
+      check(r2.has_value(), "8.2 partial override converts", r2.has_value() ? "" : r2.error().message());
       if (r2) {
         const u1c::Json& rep = r2.value().report;
         const u1c::Json& slots = rep["filament_slots"];
@@ -1076,7 +1066,7 @@ int main(int argc, char** argv) {
           ok = pc.size() == 2 && pc[0].empty() && pc[1] == "8";
         }
         check(ok, "8.2 partial override paints the plain region, gray stays the default slot",
-              doc.has_value() ? "" : doc.error().message);
+              doc.has_value() ? "" : doc.error().message());
       }
     }
 
@@ -1094,7 +1084,7 @@ int main(int argc, char** argv) {
           const std::string expected = override_height ? "0.12" : height;
           auto result = run_glb(glb, options);
           check(result.has_value(), "8.3 selected process layer height converts",
-                result ? "" : result.error().message);
+                result ? "" : result.error().message());
           if (!result) continue;
           check(result.value().report["settings"]["layer_height"] == expected,
                 "8.3 layer height report follows preset or explicit override");
@@ -1113,8 +1103,7 @@ int main(int argc, char** argv) {
                                    {"ironing_type", "top"},
                                    {"initial_layer_speed", "35"}};
       u1c::Result<u1c::conv::ThreemfBuffer> ok_r = run_glb(glb, craft);
-      check(ok_r.has_value(), "8.3 full-table process keys convert",
-            ok_r.has_value() ? "" : ok_r.error().message);
+      check(ok_r.has_value(), "8.3 full-table process keys convert", ok_r.has_value() ? "" : ok_r.error().message());
       if (ok_r) {
         const u1c::Json& st = ok_r.value().report["settings"];
         check(st["nozzle"] == "0.6" && st["layer_height"] == "0.12" &&
@@ -1133,8 +1122,9 @@ int main(int argc, char** argv) {
                    cfg["printer_settings_id"] == "Snapmaker U1 (0.6 nozzle)";
           }
         }
-        check(land, "8.3 process keys written directly into project_settings (slot keys carried in via the machine chain)",
-              doc.has_value() ? "" : doc.error().message);
+        check(land,
+              "8.3 process keys written directly into project_settings (slot keys carried in via the machine chain)",
+              doc.has_value() ? "" : doc.error().message());
       }
       u1c::Json arr = u1c::Json::array();
       arr.push_back("nozzle");
@@ -1169,10 +1159,12 @@ int main(int argc, char** argv) {
       u1c::Result<u1c::conv::ThreemfBuffer> a = run_glb(glb);
       u1c::Result<u1c::conv::ThreemfBuffer> b =
           run_glb(glb, u1c::Json::object());
-      u1c::Result<u1c::ThreemfDoc> da = a ? load_buffer(tmp + "/opt_a.3mf", a.value().data)
-                                          : u1c::Result<u1c::ThreemfDoc>(u1c::fail(u1c::ErrKind::Internal, "conversion failed"));
-      u1c::Result<u1c::ThreemfDoc> db = b ? load_buffer(tmp + "/opt_b.3mf", b.value().data)
-                                          : u1c::Result<u1c::ThreemfDoc>(u1c::fail(u1c::ErrKind::Internal, "conversion failed"));
+      u1c::Result<u1c::ThreemfDoc> da =
+          a ? load_buffer(tmp + "/opt_a.3mf", a.value().data)
+            : u1c::Result<u1c::ThreemfDoc>(u1c::fail(u1c::ErrorCode::InvariantViolation, "conversion failed"));
+      u1c::Result<u1c::ThreemfDoc> db =
+          b ? load_buffer(tmp + "/opt_b.3mf", b.value().data)
+            : u1c::Result<u1c::ThreemfDoc>(u1c::fail(u1c::ErrorCode::InvariantViolation, "conversion failed"));
       check(a.has_value() && b.has_value() && da.has_value() && db.has_value() &&
                 same_entries(da.value(), db.value()),
             "8.4 empty object and omitted argument produce identical outputs per entry");
@@ -1198,7 +1190,7 @@ int main(int argc, char** argv) {
           std::string_view(reinterpret_cast<const char*>(glb.data()), glb.size()));
 
       u1c::Result<u1c::Json> sc = u1c::conv::glb_scan(glb_path);
-      check(sc.has_value(), "8.5 glb_scan succeeds", sc.has_value() ? "" : sc.error().message);
+      check(sc.has_value(), "8.5 glb_scan succeeds", sc.has_value() ? "" : sc.error().message());
       bool names_ok = false, colors_ok = false, warn_ok = false;
       if (sc) {
         const u1c::Json& ms = sc.value()["models"];
@@ -1363,7 +1355,7 @@ int main(int argc, char** argv) {
     {
       std::vector<uint8_t> glb = build_n(NFAR, true);
       u1c::Result<u1c::conv::ThreemfBuffer> r = run_glb(glb);
-      check(r.has_value(), "9.1 40-color default converts", r.has_value() ? "" : r.error().message);
+      check(r.has_value(), "9.1 40-color default converts", r.has_value() ? "" : r.error().message());
       if (r) {
         const u1c::Json& ca = r.value().report["count_align"];
         check(ca.value("n_source", -1) == NFAR && ca.value("m_template", -1) == 32 &&
@@ -1404,7 +1396,7 @@ int main(int argc, char** argv) {
       std::vector<uint8_t> glb = build_n(NFAR, true);
       u1c::Json opt = u1c::Json{{"max_colors", 16}};
       u1c::Result<u1c::conv::ThreemfBuffer> r = run_glb(glb, opt);
-      check(r.has_value(), "9.2 max_colors=16 converts", r.has_value() ? "" : r.error().message);
+      check(r.has_value(), "9.2 max_colors=16 converts", r.has_value() ? "" : r.error().message());
       if (r) {
         const u1c::Json& ca = r.value().report["count_align"];
         const u1c::Json& slots = r.value().report["filament_slots"];
@@ -1433,7 +1425,7 @@ int main(int argc, char** argv) {
     {
       std::vector<uint8_t> glb12 = build_n(12, false);
       u1c::Result<u1c::conv::ThreemfBuffer> r12 = run_glb(glb12);
-      check(r12.has_value(), "9.3 12-color default converts", r12.has_value() ? "" : r12.error().message);
+      check(r12.has_value(), "9.3 12-color default converts", r12.has_value() ? "" : r12.error().message());
       if (r12) {
         const u1c::Json& ca = r12.value().report["count_align"];
         const u1c::Json& slots = r12.value().report["filament_slots"];
@@ -1445,7 +1437,7 @@ int main(int argc, char** argv) {
       std::vector<uint8_t> glb3 = build_n(3, false);
       u1c::Json opt3 = u1c::Json{{"max_colors", 3}};
       u1c::Result<u1c::conv::ThreemfBuffer> r3 = run_glb(glb3, opt3);
-      check(r3.has_value(), "9.3 3-color max_colors=3 converts", r3.has_value() ? "" : r3.error().message);
+      check(r3.has_value(), "9.3 3-color max_colors=3 converts", r3.has_value() ? "" : r3.error().message());
       if (r3) {
         const u1c::Json& ca = r3.value().report["count_align"];
         check(ca.value("k_out", -1) == 3 && ca.value("status", std::string()) == "direct",
@@ -1523,8 +1515,7 @@ int main(int argc, char** argv) {
                  "},\"material\":" + std::to_string(mt) + "}]", "paint_board");
       std::vector<uint8_t> glb = g.build("{\"name\":\"paint_board\",\"mesh\":0}", "[0]");
       u1c::Result<u1c::conv::ThreemfBuffer> r = run_glb(glb);
-      check(r.has_value(), "10.2 checkerboard textured GLB converts",
-            r.has_value() ? "" : r.error().message);
+      check(r.has_value(), "10.2 checkerboard textured GLB converts", r.has_value() ? "" : r.error().message());
       if (r) {
         const u1c::Json& rep = r.value().report;
         check(!warns_has(rep, "baseColorTexture"),
@@ -1537,8 +1528,7 @@ int main(int argc, char** argv) {
                   rep["models"][0].value("extruder", -2) == 0,
               "10.2 models row: paint_colors 2, extruder 0 (report is 0-based)");
         u1c::Result<u1c::ThreemfDoc> doc = load_buffer(tmp + "/paint.3mf", r.value().data);
-        check(doc.has_value(), "10.2 painted output opens",
-              doc.has_value() ? "" : doc.error().message);
+        check(doc.has_value(), "10.2 painted output opens", doc.has_value() ? "" : doc.error().message());
         if (doc) {
           std::vector<std::string> pc =
               object_paint_colors(doc.value(), "3D/Objects/paint_board.model");
@@ -1601,8 +1591,7 @@ int main(int argc, char** argv) {
       std::vector<uint8_t> glb = g.build("{\"name\":\"hues\",\"mesh\":0}", "[0]");
       u1c::Json opt = u1c::Json{{"max_colors", 8}};
       u1c::Result<u1c::conv::ThreemfBuffer> r = run_glb(glb, opt);
-      check(r.has_value(), "10.3 16-hue GLB max_colors=8 converts",
-            r.has_value() ? "" : r.error().message);
+      check(r.has_value(), "10.3 16-hue GLB max_colors=8 converts", r.has_value() ? "" : r.error().message());
       if (r) {
         const u1c::Json& rep = r.value().report;
         const u1c::Json& pnt = rep["paint"];
@@ -1631,7 +1620,7 @@ int main(int argc, char** argv) {
           paint_ok = paint_ok && seen_empty;  // dominant slot triangles omit the attribute
         }
         check(paint_ok, "10.3 16 triangles: values ⊆ slots 1..8 encodings, default slot omitted",
-              doc.has_value() ? "" : doc.error().message);
+              doc.has_value() ? "" : doc.error().message());
         u1c::Result<u1c::conv::ThreemfBuffer> again = run_glb(glb, opt);
         bool det = again.has_value();
         if (det) {
@@ -1669,8 +1658,7 @@ int main(int argc, char** argv) {
       };
       std::vector<uint8_t> glb = build_red(true);
       u1c::Result<u1c::conv::ThreemfBuffer> r = run_glb(glb);
-      check(r.has_value(), "10.4 single-color texture converts",
-            r.has_value() ? "" : r.error().message);
+      check(r.has_value(), "10.4 single-color texture converts", r.has_value() ? "" : r.error().message());
       if (r) {
         const u1c::Json& pnt = r.value().report["paint"];
         check(pnt.value("palette", -1) == 1 && pnt["used_slots"].size() == 1,
@@ -1687,8 +1675,7 @@ int main(int argc, char** argv) {
       }
       u1c::Json off = u1c::Json{{"paint_textures", false}};
       u1c::Result<u1c::conv::ThreemfBuffer> r2 = run_glb(glb, off);
-      check(r2.has_value(), "10.4 paint_textures=false converts",
-            r2.has_value() ? "" : r2.error().message);
+      check(r2.has_value(), "10.4 paint_textures=false converts", r2.has_value() ? "" : r2.error().message());
       if (r2) {
         const u1c::Json& rep = r2.value().report;
         check(warns_has(rep, "uses a baseColorTexture, approximated by the flat baseColorFactor color"),
@@ -1753,8 +1740,7 @@ int main(int argc, char** argv) {
         std::string tag = std::string("10.5 ") + mode;
         u1c::Result<u1c::conv::ThreemfBuffer> rr =
             run_glb(fb_build(mode));
-        check(rr.has_value(), (tag + " converts").c_str(),
-              rr.has_value() ? "" : rr.error().message);
+        check(rr.has_value(), (tag + " converts").c_str(), rr.has_value() ? "" : rr.error().message());
         if (rr) {
           const u1c::Json& rep = rr.value().report;
           check(warns_has(rep, "uses a baseColorTexture, approximated by the flat baseColorFactor color"),
@@ -1789,8 +1775,7 @@ int main(int argc, char** argv) {
                  std::to_string(mb) + "}]", "vc4");
       u1c::Result<u1c::conv::ThreemfBuffer> r = run_glb(
           g.build("[{\"name\":\"vc3\",\"mesh\":0},{\"name\":\"vc4\",\"mesh\":1}]", "[0,1]"));
-      check(r.has_value(), "10.6 vertex-colored GLB converts",
-            r.has_value() ? "" : r.error().message);
+      check(r.has_value(), "10.6 vertex-colored GLB converts", r.has_value() ? "" : r.error().message());
       if (r) {
         const u1c::Json& rep = r.value().report;
         check(rep["paint"].value("palette", -1) == 2 &&
@@ -1809,7 +1794,7 @@ int main(int argc, char** argv) {
                pc.size() == 2 && pc[0].empty() && pc[1] == "8";
         }
         check(ok, "10.6 filament_colour = [#BC0000, #00FF00] (linear multiply, alpha ignored)",
-              doc.has_value() ? "" : doc.error().message);
+              doc.has_value() ? "" : doc.error().message());
       }
     }
 
@@ -1837,8 +1822,7 @@ int main(int argc, char** argv) {
       }
       u1c::Result<u1c::conv::ThreemfBuffer> r =
           run_glb(g.build(nodes, "[0,1,2]"));
-      check(r.has_value(), "10.7 wrap-mode GLB converts",
-            r.has_value() ? "" : r.error().message);
+      check(r.has_value(), "10.7 wrap-mode GLB converts", r.has_value() ? "" : r.error().message());
       if (r) {
         const u1c::Json& rep = r.value().report;
         const u1c::Json& slots = rep["filament_slots"];
@@ -1869,8 +1853,7 @@ int main(int argc, char** argv) {
       u1c::Json ov = u1c::Json{{"color_overrides", u1c::Json{{"paint_board", "#123456"}}}};
       u1c::Result<u1c::conv::ThreemfBuffer> r = run_glb(
           g.build("{\"name\":\"paint_board\",\"mesh\":0}", "[0]"), ov);
-      check(r.has_value(), "10.8 override over painting converts",
-            r.has_value() ? "" : r.error().message);
+      check(r.has_value(), "10.8 override over painting converts", r.has_value() ? "" : r.error().message());
       if (r) {
         const u1c::Json& rep = r.value().report;
         check(warns_has(rep, "texture painting dropped in favor of the explicit color") &&
@@ -1907,8 +1890,7 @@ int main(int argc, char** argv) {
           "{\"name\":\"tm\",\"mesh\":0,\"scale\":[-1,1,1]}]";
       u1c::Result<u1c::conv::ThreemfBuffer> r =
           run_glb(g.build(nodes, "[0,1]"));
-      check(r.has_value(), "10.9 mirrored textured GLB converts",
-            r.has_value() ? "" : r.error().message);
+      check(r.has_value(), "10.9 mirrored textured GLB converts", r.has_value() ? "" : r.error().message());
       if (r) {
         check(r.value().report["paint"].value("assets", -1) == 1,
               "10.9 mirrored instances painted inside the single merged model");
@@ -1922,7 +1904,7 @@ int main(int argc, char** argv) {
                t.size() == 4 && t[2] == Tri{{6, 8, 7}} && t[3] == Tri{{9, 11, 10}};
         }
         check(ok, "10.9 merged tm: paint {\"\", \"8\", \"\", \"8\"}, mirrored copy flips winding",
-              doc.has_value() ? "" : doc.error().message);
+              doc.has_value() ? "" : doc.error().message());
       }
     }
 
@@ -1942,8 +1924,7 @@ int main(int argc, char** argv) {
                  "},\"material\":" + std::to_string(mt) + "}]", "close_reds");
       u1c::Result<u1c::conv::ThreemfBuffer> r =
           run_glb(g.build("{\"name\":\"close_reds\",\"mesh\":0}", "[0]"));
-      check(r.has_value(), "10.10 close-red GLB converts",
-            r.has_value() ? "" : r.error().message);
+      check(r.has_value(), "10.10 close-red GLB converts", r.has_value() ? "" : r.error().message());
       if (r) {
         const u1c::Json& pnt = r.value().report["paint"];
         check(pnt.value("palette", -1) == 2 && pnt["used_slots"].size() == 2,
@@ -1960,7 +1941,7 @@ int main(int argc, char** argv) {
                ps.value()["filament_colour"][1] == "#F80000";
         }
         check(ok, "10.10 colors pass through unmerged (#FF0000 / #F80000), pc {\"\", \"8\"}",
-              doc.has_value() ? "" : doc.error().message);
+              doc.has_value() ? "" : doc.error().message());
       }
     }
   }
@@ -1999,7 +1980,7 @@ int main(int argc, char** argv) {
     // + one build item; both mesh colors land in the paint palette
     {
       u1c::Result<u1c::conv::ThreemfBuffer> r = run_glb(build_two());
-      check(r.has_value(), "11.1 two-mesh GLB converts", r.has_value() ? "" : r.error().message);
+      check(r.has_value(), "11.1 two-mesh GLB converts", r.has_value() ? "" : r.error().message());
       if (r) {
         const u1c::Json& rep = r.value().report;
         const u1c::Json& m0 = rep["models"];
@@ -2027,7 +2008,7 @@ int main(int argc, char** argv) {
                count_substr(*xml, "<item ") == 1;
         }
         check(ok, "11.1 one part file, one component with the root anchor, one build item",
-              doc.has_value() ? "" : doc.error().message);
+              doc.has_value() ? "" : doc.error().message());
       }
     }
 
@@ -2044,7 +2025,7 @@ int main(int argc, char** argv) {
                           node_trs("b", 1, t2, q, s) + "]";
       u1c::Result<u1c::conv::ThreemfBuffer> r =
           run_glb(g.build(nodes, "[0,1]"));
-      check(r.has_value(), "11.2 translated pair converts", r.has_value() ? "" : r.error().message);
+      check(r.has_value(), "11.2 translated pair converts", r.has_value() ? "" : r.error().message());
       if (r) {
         u1c::Result<u1c::ThreemfDoc> doc = load_buffer(tmp + "/bake.3mf", r.value().data);
         std::vector<std::array<double, 3>> v = object_vertices(doc.value(), "3D/Objects/one.model");
@@ -2073,7 +2054,7 @@ int main(int argc, char** argv) {
                           node_trs("b", 0, t2, q, s) + "]";
       u1c::Result<u1c::conv::ThreemfBuffer> r =
           run_glb(g.build(nodes, "[0,1]"));
-      check(r.has_value(), "11.3 instanced mesh converts", r.has_value() ? "" : r.error().message);
+      check(r.has_value(), "11.3 instanced mesh converts", r.has_value() ? "" : r.error().message());
       if (r) {
         check(r.value().report["models"][0].value("triangles", -1) == 2 &&
                   r.value().report["models"][0].value("vertices", -1) == 6,
@@ -2099,7 +2080,7 @@ int main(int argc, char** argv) {
     // keeps the legacy slot path (no paint keys)
     {
       u1c::Result<u1c::conv::ThreemfBuffer> r = run_glb(build_two());
-      check(r.has_value(), "11.4 flat pair converts", r.has_value() ? "" : r.error().message);
+      check(r.has_value(), "11.4 flat pair converts", r.has_value() ? "" : r.error().message());
       if (r) {
         u1c::Result<u1c::ThreemfDoc> doc = load_buffer(tmp + "/fp.3mf", r.value().data);
         bool ok = doc.has_value();
@@ -2112,7 +2093,7 @@ int main(int argc, char** argv) {
                ps.value()["filament_colour"][1] == "#808080";
         }
         check(ok, "11.4 flat mesh colors ride the palette (dominant omitted, other = \"8\")",
-              doc.has_value() ? "" : doc.error().message);
+              doc.has_value() ? "" : doc.error().message());
       }
       GlbBuilder g;
       int pa = g.pos_acc({0, 0, 0, 0.1f, 0, 0, 0, 0.1f, 0});
@@ -2121,11 +2102,9 @@ int main(int argc, char** argv) {
                  "},\"material\":" + std::to_string(mt) + "}]", "solo");
       u1c::Result<u1c::conv::ThreemfBuffer> r2 =
           run_glb(g.build("{\"name\":\"solo\",\"mesh\":0}", "[0]"));
-      check(r2.has_value() && r2.value().report["models"].size() == 1 &&
-                !r2.value().report.contains("paint") &&
+      check(r2.has_value() && r2.value().report["models"].size() == 1 && !r2.value().report.contains("paint") &&
                 r2.value().report["filament_slots"].size() == 1,
-            "11.4 single flat mesh: no merge, no paint keys, one slot",
-            r2.has_value() ? "" : r2.error().message);
+            "11.4 single flat mesh: no merge, no paint keys, one slot", r2.has_value() ? "" : r2.error().message());
     }
 
     // 11.5 override = region repaint: the named variant's triangles switch
@@ -2133,7 +2112,7 @@ int main(int argc, char** argv) {
     {
       u1c::Json ov = u1c::Json{{"color_overrides", u1c::Json{{"plain", "#445566"}}}};
       u1c::Result<u1c::conv::ThreemfBuffer> r = run_glb(build_two(), ov);
-      check(r.has_value(), "11.5 region override converts", r.has_value() ? "" : r.error().message);
+      check(r.has_value(), "11.5 region override converts", r.has_value() ? "" : r.error().message());
       if (r) {
         const u1c::Json& slots = r.value().report["filament_slots"];
         check(slots.size() == 2 &&
@@ -2148,7 +2127,7 @@ int main(int argc, char** argv) {
           ok = pc.size() == 2 && pc[0].empty() && pc[1] == "8";
         }
         check(ok, "11.5 gray keeps the default slot, plain triangle = \"8\"",
-              doc.has_value() ? "" : doc.error().message);
+              doc.has_value() ? "" : doc.error().message());
       }
     }
 
@@ -2167,8 +2146,7 @@ int main(int argc, char** argv) {
                                 u1c::Json{{"box", "#AA0000"}, {"box_mirrored", "#00AA00"}}}};
       u1c::Result<u1c::conv::ThreemfBuffer> r =
           run_glb(g.build(nodes, "[0,1]"), ov);
-      check(r.has_value(), "11.6 mirror-suffix overrides convert",
-            r.has_value() ? "" : r.error().message);
+      check(r.has_value(), "11.6 mirror-suffix overrides convert", r.has_value() ? "" : r.error().message());
       if (r) {
         const u1c::Json& slots = r.value().report["filament_slots"];
         check(r.value().report["models"].size() == 1 && slots.size() == 2 &&
@@ -2181,8 +2159,7 @@ int main(int argc, char** argv) {
           std::vector<std::string> pc = object_paint_colors(doc.value(), "3D/Objects/box.model");
           ok = pc.size() == 2 && pc[0].empty() && pc[1] == "8";
         }
-        check(ok, "11.6 first half default slot, mirrored half = \"8\"",
-              doc.has_value() ? "" : doc.error().message);
+        check(ok, "11.6 first half default slot, mirrored half = \"8\"", doc.has_value() ? "" : doc.error().message());
       }
     }
 
@@ -2206,7 +2183,7 @@ int main(int argc, char** argv) {
                           node_trs("q", 0, tz, qi, sp) + "]";
       u1c::Result<u1c::conv::ThreemfBuffer> r =
           run_glb(g.build(nodes, "[0,1,2]"));
-      check(r.has_value(), "11.7 pos/mirrored/pos converts", r.has_value() ? "" : r.error().message);
+      check(r.has_value(), "11.7 pos/mirrored/pos converts", r.has_value() ? "" : r.error().message());
       if (r) {
         u1c::Result<u1c::ThreemfDoc> doc = load_buffer(tmp + "/mix.3mf", r.value().data);
         std::vector<Tri> t = object_triangles(doc.value(), "3D/Objects/mix.model");
@@ -2222,8 +2199,7 @@ int main(int argc, char** argv) {
     {
       u1c::Json off = u1c::Json{{"paint_textures", false}};
       u1c::Result<u1c::conv::ThreemfBuffer> r = run_glb(build_two(), off);
-      check(r.has_value(), "11.8 paint-off flat pair converts",
-            r.has_value() ? "" : r.error().message);
+      check(r.has_value(), "11.8 paint-off flat pair converts", r.has_value() ? "" : r.error().message());
       if (r)
         check(r.value().report["models"].size() == 1 &&
                   r.value().report["paint"].value("palette", -1) == 2,
@@ -2248,8 +2224,7 @@ int main(int argc, char** argv) {
       std::string nodes = "[{\"name\":\"t1\",\"mesh\":0},{\"name\":\"t2\",\"mesh\":1}]";
       u1c::Result<u1c::conv::ThreemfBuffer> r2 =
           run_glb(g.build(nodes, "[0,1]"), off);
-      check(r2.has_value(), "11.8 paint-off textured pair converts",
-            r2.has_value() ? "" : r2.error().message);
+      check(r2.has_value(), "11.8 paint-off textured pair converts", r2.has_value() ? "" : r2.error().message());
       if (r2) {
         u1c::Result<u1c::ThreemfDoc> doc = load_buffer(tmp + "/toff.3mf", r2.value().data);
         bool ok = doc.has_value();
@@ -2262,7 +2237,7 @@ int main(int argc, char** argv) {
         }
         check(ok && r2.value().report["paint"].value("palette", -1) == 1,
               "11.8 paint off: textures not sampled, factor white paints every triangle",
-              doc.has_value() ? "" : doc.error().message);
+              doc.has_value() ? "" : doc.error().message());
       }
     }
 
@@ -2275,7 +2250,7 @@ int main(int argc, char** argv) {
                  "},\"indices\":" + std::to_string(ia) + "}]", "box");
       u1c::Result<u1c::conv::ThreemfBuffer> r =
           run_glb(g.build("{\"name\":\"box\",\"mesh\":0}", "[0]"));
-      check(r.has_value(), "11.9 single mesh converts", r.has_value() ? "" : r.error().message);
+      check(r.has_value(), "11.9 single mesh converts", r.has_value() ? "" : r.error().message());
       if (r) {
         const u1c::Json& rep = r.value().report;
         u1c::Result<u1c::ThreemfDoc> doc = load_buffer(tmp + "/solo.3mf", r.value().data);
@@ -2284,10 +2259,9 @@ int main(int argc, char** argv) {
           std::vector<Tri> t = object_triangles(doc.value(), "3D/Objects/box.model");
           ok = part_count(doc.value()) == 1 && t.size() == 1 && t[0] == Tri{{0, 1, 2}};
         }
-        check(ok && rep["models"].size() == 1 && !rep.contains("paint") &&
-                  rep["filament_slots"].size() == 1,
+        check(ok && rep["models"].size() == 1 && !rep.contains("paint") && rep["filament_slots"].size() == 1,
               "11.9 one placement: no merge, no paint, legacy slot table",
-              doc.has_value() ? "" : doc.error().message);
+              doc.has_value() ? "" : doc.error().message());
       }
     }
 
@@ -2302,7 +2276,7 @@ int main(int argc, char** argv) {
       u1c::Result<u1c::Json> fr = u1c::conv::glb_to_3mf(glb_path, out_path);
       u1c::Result<u1c::conv::ThreemfBuffer> br = run_glb(glb);
       check(fr.has_value() && br.has_value(), "11.10 merged file/buffer dual path converts",
-            fr.has_value() || br.has_value() ? "" : fr.error().message);
+            fr.has_value() || br.has_value() ? "" : fr.error().message());
       if (fr && br) {
         u1c::Result<u1c::ThreemfDoc> fd = u1c::ThreemfDoc::load(out_path);
         u1c::Result<u1c::ThreemfDoc> bd = load_buffer(tmp + "/merge_buf.3mf", br.value().data);
@@ -2320,7 +2294,7 @@ int main(int argc, char** argv) {
     {
       u1c::Json opt = u1c::Json{{"max_colors", 1}};
       u1c::Result<u1c::conv::ThreemfBuffer> r = run_glb(build_two(), opt);
-      check(r.has_value(), "11.11 cap=1 converts", r.has_value() ? "" : r.error().message);
+      check(r.has_value(), "11.11 cap=1 converts", r.has_value() ? "" : r.error().message());
       if (r) {
         const u1c::Json& rep = r.value().report;
         check(rep["paint"].value("palette", -1) == 1 &&
@@ -2335,7 +2309,7 @@ int main(int argc, char** argv) {
                object_extruder(doc.value()) == "1";
         }
         check(ok, "11.11 all triangles on the default slot (no attributes), extruder 1",
-              doc.has_value() ? "" : doc.error().message);
+              doc.has_value() ? "" : doc.error().message());
       }
     }
 
@@ -2352,7 +2326,7 @@ int main(int argc, char** argv) {
       check(r.has_value() && r.value().report["models"].size() == 1 &&
                 r.value().report["models"][0].value("name", std::string()) == "mesh_1",
             "11.12 unnamed meshes → merged name = first mesh base name (mesh_1)",
-            r.has_value() ? "" : r.error().message);
+            r.has_value() ? "" : r.error().message());
 
       GlbBuilder g2;
       int pc2 = g2.pos_acc({0, 0, 0, 0.1f, 0, 0, 0, 0.1f, 0});
@@ -2370,8 +2344,7 @@ int main(int argc, char** argv) {
           run_glb(pack_glb(json, g2.bin));
       check(r2.has_value() && r2.value().report["models"].size() == 1 &&
                 r2.value().report["models"][0].value("name", std::string()) == "Scene",
-            "11.12 named scene wins over mesh names",
-            r2.has_value() ? "" : r2.error().message);
+            "11.12 named scene wins over mesh names", r2.has_value() ? "" : r2.error().message());
 
       GlbBuilder g3;
       int pe = g3.pos_acc({0, 0, 0, 0.1f, 0, 0, 0, 0.1f, 0});
@@ -2389,7 +2362,7 @@ int main(int argc, char** argv) {
                 r3.value().report["models"][0].value("name", std::string()) == "mp" &&
                 r3.value().report["models"][0].value("triangles", -1) == 2,
             "11.12 multi-primitive mesh → merged name = base name (suffix stripped)",
-            r3.has_value() ? "" : r3.error().message);
+            r3.has_value() ? "" : r3.error().message());
     }
   }
 
@@ -2430,17 +2403,15 @@ int main(int argc, char** argv) {
       check(r.has_value() && size_is(r.value().report, "source_size_mm", 100, 0, 100) &&
                 size_is(r.value().report, "size_mm", 100, 0, 100) &&
                 !has_warning(r.value().report, "exceeds the printable volume"),
-            "12.1 under-bed model keeps its meter size, no fit warning",
-            r.has_value() ? "" : r.error().message);
+            "12.1 under-bed model keeps its meter size, no fit warning", r.has_value() ? "" : r.error().message());
     }
 
     // 12.2 Grounding: a model translated below the bed lands on Z=0
     {
       float q[4] = {0, 0, 0, 1}, sc[3] = {1, 1, 1}, t[3] = {0, -0.05f, 0};
       u1c::Result<u1c::conv::ThreemfBuffer> r = run_glb(tri_glb(q, sc, t));
-      check(r.has_value() &&
-                std::fabs(world_min_z(r.value().data, "3D/Objects/mesh_1.model")) < 1e-2,
-            "12.2 lowest point is grounded at Z=0", r.has_value() ? "" : r.error().message);
+      check(r.has_value() && std::fabs(world_min_z(r.value().data, "3D/Objects/mesh_1.model")) < 1e-2,
+            "12.2 lowest point is grounded at Z=0", r.has_value() ? "" : r.error().message());
     }
 
     // 12.3 Over the bed: uniform fit to 100 mm + warning
@@ -2450,7 +2421,7 @@ int main(int argc, char** argv) {
                 size_is(r.value().report, "size_mm", 100, 0, 50) &&
                 has_warning(r.value().report, "scaled to a 100 mm longest edge"),
             "12.3 over-bed model fits to a 100 mm longest edge with a warning",
-            r.has_value() ? "" : r.error().message);
+            r.has_value() ? "" : r.error().message());
       if (r) {
         u1c::Result<u1c::ThreemfDoc> doc = load_buffer(tmp + "/sizing_fit.3mf", r.value().data);
         std::vector<std::vector<double>> tf = component_transforms(doc.value());
@@ -2465,13 +2436,11 @@ int main(int argc, char** argv) {
           run_glb(big_tri(), u1c::Json{{"target_size_mm", 75}});
       check(a.has_value() && size_is(a.value().report, "size_mm", 75, 0, 37.5) &&
                 !has_warning(a.value().report, "exceeds the printable volume"),
-            "12.4 target_size_mm overrides the default fit",
-            a.has_value() ? "" : a.error().message);
+            "12.4 target_size_mm overrides the default fit", a.has_value() ? "" : a.error().message());
       u1c::Result<u1c::conv::ThreemfBuffer> b =
           run_glb(tri_glb(nullptr, nullptr, nullptr), u1c::Json{{"target_size_mm", 150.5}});
       check(b.has_value() && size_is(b.value().report, "size_mm", 150.5, 0, 150.5),
-            "12.4 target_size_mm enlarges a small model",
-            b.has_value() ? "" : b.error().message);
+            "12.4 target_size_mm enlarges a small model", b.has_value() ? "" : b.error().message());
     }
 
     // 12.5 Explicit target over the bed: honored, warned
@@ -2480,8 +2449,7 @@ int main(int argc, char** argv) {
           run_glb(big_tri(), u1c::Json{{"target_size_mm", 500}});
       check(r.has_value() && size_is(r.value().report, "size_mm", 500, 0, 250) &&
                 has_warning(r.value().report, "options.target_size_mm: model size"),
-            "12.5 oversized explicit target is honored with a warning",
-            r.has_value() ? "" : r.error().message);
+            "12.5 oversized explicit target is honored with a warning", r.has_value() ? "" : r.error().message());
     }
 
     // 12.6 Merged scene: bounds span every placement; the root xf carries the factor
@@ -2498,8 +2466,7 @@ int main(int argc, char** argv) {
       check(r.has_value() && r.value().report["models"].size() == 1 &&
                 size_is(r.value().report, "source_size_mm", 4000, 0, 2000) &&
                 size_is(r.value().report, "size_mm", 100, 0, 50),
-            "12.6 merged scene sizes the union of all placements",
-            r.has_value() ? "" : r.error().message);
+            "12.6 merged scene sizes the union of all placements", r.has_value() ? "" : r.error().message());
       if (r) {
         const std::string name = r.value().report["models"][0].value("name", std::string());
         const std::string entry = "3D/Objects/" + name + ".model";
@@ -2517,8 +2484,7 @@ int main(int argc, char** argv) {
                  "},\"indices\":" + std::to_string(ia) + "}]");
       u1c::Result<u1c::conv::ThreemfBuffer> r = run_glb(g.build(node_leaf(0), "[0]"));
       check(r.has_value() && size_is(r.value().report, "size_mm", 100, 0, 100),
-            "12.7 size ignores vertices no triangle references",
-            r.has_value() ? "" : r.error().message);
+            "12.7 size ignores vertices no triangle references", r.has_value() ? "" : r.error().message());
     }
 
     // 12.8 glb_scan reports the unscaled size
@@ -2529,7 +2495,7 @@ int main(int argc, char** argv) {
           path, std::string_view(reinterpret_cast<const char*>(glb.data()), glb.size()));
       u1c::Result<u1c::Json> sc = u1c::conv::glb_scan(path);
       check(sc.has_value() && size_is(sc.value(), "source_size_mm", 2000, 0, 1000),
-            "12.8 glb_scan reports source_size_mm", sc.has_value() ? "" : sc.error().message);
+            "12.8 glb_scan reports source_size_mm", sc.has_value() ? "" : sc.error().message());
     }
 
     // 12.9 Invalid target_size_mm values
@@ -2545,8 +2511,8 @@ int main(int argc, char** argv) {
               ("12.9 target_size_mm=" + v.dump() + " → InvalidArgument").c_str());
       }
       check(err_is(run_glb(tri_glb(nullptr, nullptr, nullptr),
-                            u1c::Json{{"target_size_mm", std::numeric_limits<double>::max()}}),
-                   u1c::ErrKind::InvalidArgument, "scaling exceeds the numeric range"),
+                           u1c::Json{{"target_size_mm", std::numeric_limits<double>::max()}}),
+                   u1c::ErrKind::Parse, "scaling exceeds the numeric range"),
             "12.9 finite target that overflows scaling is rejected");
     }
   }

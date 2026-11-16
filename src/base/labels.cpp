@@ -1,6 +1,7 @@
 #include "base/labels.h"
 
 #include <mutex>
+#include <optional>
 
 #include "base/assets.h"
 #include "u1c/json.hpp"
@@ -11,26 +12,39 @@ namespace u1c {
 
 namespace {
 
-Json& table() {
-  static Json labels = [] {
-    std::string text;
-    if (!fsio::read_file(assets::root() + "/rules/orca_field_labels.json", text)) {
-      return Json::object();  // presentational data: nothing to display when missing, no error
+Result<const Json*> table() {
+  static std::optional<Json> labels;
+  if (!labels) {
+    auto root = assets::root();
+    if (!root) {
+      return fail(root.error());
     }
-    Json out;
-    if (!fmt::parse_json_text(text, out)) return Json::object();  // BOM tolerance; a bad table leaves nothing to display
-    return out;
-  }();
-  return labels;
+    std::string text;
+    Json loaded = Json::object();
+    if (fsio::read_file(root.value() + "/rules/orca_field_labels.json", text)) {
+      if (!fmt::parse_json_text(text, loaded)) {
+        loaded = Json::object();
+      }
+    }
+    labels = std::move(loaded);
+  }
+  return &*labels;
 }
 
 }  // namespace
 
-std::string display_label(const std::string& key) {
+Result<std::string> display_label(const std::string& key) {
   static std::mutex m;
   std::lock_guard<std::mutex> lock(m);
-  auto it = table().find(key);
-  if (it == table().end() || !it->is_object()) return "";
+  auto loaded = table();
+  if (!loaded) {
+    return fail(loaded.error());
+  }
+  const Json& labels = *loaded.value();
+  auto it = labels.find(key);
+  if (it == labels.end() || !it->is_object()) {
+    return std::string();
+  }
   const Json& entry = *it;
   auto pick = [&](const char* k) -> const std::string* {
     auto f = entry.find(k);
@@ -40,7 +54,7 @@ std::string display_label(const std::string& key) {
   };
   if (const std::string* en = pick("en")) return *en;
   if (const std::string* zh = pick("zh")) return *zh;
-  return "";
+  return std::string();
 }
 
 }  // namespace u1c

@@ -369,13 +369,17 @@ FieldDiff apply_field(const FieldRule& rule, const Json& source, const Json& tmp
   return FieldDiff{rule.name, rule.group, action, src_val, tpl_val, out_val, note, ""};
 }
 
-std::vector<FieldDiff> migrate_craft(const Json& source, const Json& tmpl, Json& out_cfg,
-                                     const CraftPlan& plan) {
+Result<std::vector<FieldDiff>> migrate_craft(const Json& source, const Json& tmpl, Json& out_cfg,
+                                             const CraftPlan& plan) {
   std::vector<FieldDiff> diffs;
   diffs.reserve(plan.keys.size());
   for (const auto& ck : plan.keys) {
     FieldDiff d = apply_field(*ck.rule, source, tmpl, ck.source_key);
-    d.label = display_label(ck.target_key);
+    auto label = display_label(ck.target_key);
+    if (!label) {
+      return fail(label.error());
+    }
+    d.label = std::move(label).value();
     if (ck.source_key != ck.target_key) {
       d.note = d.note.empty() ? "" : d.note + "; ";
       d.note += "key alias " + ck.source_key + " → " + ck.target_key;

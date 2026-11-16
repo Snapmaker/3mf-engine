@@ -272,8 +272,9 @@ Result<void> relocate_wipe_tower(Json& out_cfg, const Json& source_cfg, const Js
     if (i < 0 || static_cast<size_t>(i) >= arr.size()) return std::nullopt;
     std::string s = fmt::py_str(arr[i]);
     if (auto f = presets::py_float(s)) return f;
-    if (!bad)
-      bad = fail(ErrKind::InvalidArgument, "could not convert string to float: '" + s + "'");
+    if (!bad) {
+      bad = fail(u1c::ErrorCode::InvalidTransform, "could not convert string to float: '" + s + "'");
+    }
     return std::nullopt;
   };
 
@@ -353,16 +354,25 @@ Result<void> open_source_doc(ConversionContext& ctx, ThreemfDoc doc) {
   
   for (auto it = ctx.mix_plan.removed_slots.rbegin(); it != ctx.mix_plan.removed_slots.rend(); ++it)
     ctx.slots.erase(ctx.slots.begin() + *it);
-  
-  if (ctx.slots.empty())
-    return fail(ErrKind::InvalidArgument, "source file has no recognizable filament slots");
-  
+
+  if (ctx.slots.empty()) {
+    return fail(u1c::ErrorCode::UnrecognizedFilamentConfiguration, "source file has no recognizable filament slots");
+  }
+
   // 确定目标机器和工艺预设
   ctx.source_printer = str_or(ctx.source_cfg, "printer_settings_id", "");
   ctx.detected_nozzle = mpres::detect_nozzle(ctx.source_cfg, &ctx.warnings);
-  ctx.machine_id = mpres::variant_for_nozzle(ctx.detected_nozzle, &ctx.warnings).id;
-  ctx.process_preset_id = ppres::suggest_for(ctx.source_cfg, ctx.machine_id).id;
-  
+  auto machine = mpres::variant_for_nozzle(ctx.detected_nozzle, &ctx.warnings);
+  if (!machine) {
+    return fail(machine.error());
+  }
+  ctx.machine_id = machine.value().id;
+  auto process = ppres::suggest_for(ctx.source_cfg, ctx.machine_id);
+  if (!process) {
+    return fail(process.error());
+  }
+  ctx.process_preset_id = process.value()->id;
+
   return {};
 }
 
@@ -441,7 +451,11 @@ Result<Json> convert(ConversionContext& ctx, const ThreemfOutput& output) {
       automatic_slots.push_back(plan.slots[i]);
       automatic_presets.push_back(eff_preset_ids[i]);
     }
-    validation::warn_material_substitutions(automatic_slots, automatic_presets, ctx.source_cfg, ctx.warnings);
+    auto warned =
+        validation::warn_material_substitutions(automatic_slots, automatic_presets, ctx.source_cfg, ctx.warnings);
+    if (!warned) {
+      return fail(warned.error());
+    }
   }
   if (Result<void> applied =
           fil::apply_filaments(out_cfg, plan, &eff_preset_ids, rules, ctx.template_cfg,
@@ -489,7 +503,11 @@ Result<Json> convert(ConversionContext& ctx, const ThreemfOutput& output) {
   scope_craft_plan(craft_plan, ctx.source_cfg, ctx.craft_mode, ctx.warnings);
 
   // 每个参数按什么规则处理，并把结果写到哪里
-  std::vector<FieldDiff> diffs = migrate_craft(ctx.source_cfg, base_cfg, out_cfg, craft_plan);
+  auto diffs_result = migrate_craft(ctx.source_cfg, base_cfg, out_cfg, craft_plan);
+  if (!diffs_result) {
+    return fail(diffs_result.error());
+  }
+  auto diffs = std::move(diffs_result).value();
   for (const auto& diff : diffs) {
     if (diff.action == "skip") {
       ctx.warnings.push_back("process parameter " + diff.field + ": " + diff.note);
@@ -523,7 +541,11 @@ Result<Json> convert(ConversionContext& ctx, const ThreemfOutput& output) {
     craft["skipped"] = std::move(skipped);
     report["craft"] = std::move(craft);
   }
-  const ppres::ProcessPreset* preset = ppres::lookup(ctx.process_preset_id, ctx.machine_id);
+  auto preset_result = ppres::lookup(ctx.process_preset_id, ctx.machine_id);
+  if (!preset_result) {
+    return fail(preset_result.error());
+  }
+  const ppres::ProcessPreset* preset = preset_result.value();
   {
     Json pp = Json::object();
     pp["source"] = str_or(ctx.source_cfg, "print_settings_id", "(unlabeled)");
@@ -538,7 +560,11 @@ Result<Json> convert(ConversionContext& ctx, const ThreemfOutput& output) {
     report["process_preset"] = std::move(pp);
   }
   {
-    const mpres::MachinePreset* machine = mpres::lookup(ctx.machine_id);
+    auto machine_result = mpres::lookup(ctx.machine_id);
+    if (!machine_result) {
+      return fail(machine_result.error());
+    }
+    const mpres::MachinePreset* machine = machine_result.value();
     Json mm = Json::object();
     mm["source_printer"] = ctx.source_printer.empty() ? "(unlabeled)" : ctx.source_printer;
     mm["detected_nozzle"] = ctx.detected_nozzle;
@@ -572,9 +598,12 @@ Result<Json> convert(ConversionContext& ctx, const ThreemfOutput& output) {
   // on open
 
   // 重建系统差异标记，写入混色设置，修改 out_cfg 中的 different_settings_to_system，同时返回差异重建的报告信息
-  report["diff_to_system"] = cmod::write_diff_to_system(
-      out_cfg, ctx.process_preset_id, ctx.machine_id, eff_preset_ids, base_cfg, craft_plan,
-      events, override_keys);
+  auto diff = cmod::write_diff_to_system(out_cfg, ctx.process_preset_id, ctx.machine_id, eff_preset_ids, base_cfg,
+                                         craft_plan, events, override_keys);
+  if (!diff) {
+    return fail(diff.error());
+  }
+  report["diff_to_system"] = std::move(diff).value();
   // 写入虚拟混色耗材定义及相关设置
   mixed::apply_config(out_cfg, ctx.source_cfg, ctx.mix_plan);
   if (!ctx.overrides.empty()) {  // Echoed as-is after validation (empty ≡ default: key not emitted)
@@ -611,7 +640,10 @@ Result<Json> convert(ConversionContext& ctx, const ThreemfOutput& output) {
     }
   }
   report["project_info"] = collect_project_info(*ctx.source_doc);
-  cmod::remap_model_settings(out_doc, plan, ctx.machine_id, ctx.template_cfg, ctx.warnings);
+  auto remapped = cmod::remap_model_settings(out_doc, plan, ctx.machine_id, ctx.template_cfg, ctx.warnings);
+  if (!remapped) {
+    return fail(remapped.error());
+  }
   project_carry::carry_layer_gcode(*ctx.source_doc, out_doc, ctx.warnings);
   if (Result<void> carried =
           project_carry::carry_object_files(*ctx.source_doc, out_doc, {base_cfg, rules, ctx.mix_plan.numbers}, ctx.warnings);

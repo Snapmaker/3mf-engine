@@ -1,9 +1,8 @@
 // u1c::Result — the value channel for business-level errors (upper half of the two-level
 // error model): expected failures of user requests/user data (validation/parsing/
 // container/session) are returned explicitly as Result, the failure payload being
-// u1c::Error (kind + message, message text is data); residual exceptions such as Init
-// lazy loading and bad_alloc stay in throw form, funneled into a Result by guarded() at
-// the public entry points.
+// u1c::Error (typed code + diagnostic message, diagnostic text is data). Unexpected exceptions
+// are converted by guarded() at public entry points when error allocation succeeds.
 //
 // The API aligns with std::expected<T, E> (C++23): has_value/value/error/value_or and
 // Fail (≈ unexpected) correspond one-to-one. A future C++23 upgrade can replace this
@@ -33,9 +32,9 @@ struct Fail {
   Error error;
 };
 
-[[nodiscard]] inline Fail fail(ErrKind k, std::string msg) {
-  return Fail{Error(k, std::move(msg))};
-}
+/** @return A failure with a stable code and diagnostic message. */
+[[nodiscard]] inline Fail fail(ErrorCode code, std::string msg) { return Fail{make_error(code, std::move(msg))}; }
+
 [[nodiscard]] inline Fail fail(Error e) { return Fail{std::move(e)}; }
 
 template <class T>
@@ -81,21 +80,19 @@ class [[nodiscard]] Result<void> {
   std::optional<Error> err_;
 };
 
-// Public entry-point funnel: residual exceptions (Init lazy loading / bad_alloc /
+// Public entry-point funnel: residual exceptions (bad_alloc /
 // third-party escapes) → Result values. f()'s return type must already be Result<...>
 // (write lambdas with an explicit -> Result<Json>, to prevent deduction failure when
-// Fail and values are mixed). Error keeps kind/message as-is; std::exception is
+// Fail and values are mixed). Explicit failures retain their code/message; std::exception is
 // classified as Internal.
 template <class F>
 auto guarded(F&& f) -> decltype(f()) {
   try {
     return f();
-  } catch (Error& e) {
-    return fail(std::move(e));
-  } catch (std::exception& e) {
-    return fail(ErrKind::Internal, e.what());
+  } catch (const std::exception& e) {
+    return fail(u1c::ErrorCode::UnexpectedException, e.what());
   } catch (...) {
-    return fail(ErrKind::Internal, "unknown internal error");
+    return fail(u1c::ErrorCode::UnknownException, "unknown internal error");
   }
 }
 

@@ -15,7 +15,7 @@ namespace u1c {
 // Initialize the asset root (repo root: containing rules/ presets/ template/) and the
 // preset snapshot directory. Empty presets_dir = default <asset_root>/presets/snapmaker;
 // non-empty must be an absolute path (the parent of machine/filament/process; a relative
-// path fails with ErrKind::InvalidArgument on first load). Idempotent; must be called
+// path fails with ErrorCode::InvalidAssetConfiguration on first load). Idempotent; must be called
 // before any other call (preset snapshots are lazily loaded then cached; re-pointing
 // does not reload). Static initialization does no IO — missing assets are reported as
 // ErrKind::Init on first use.

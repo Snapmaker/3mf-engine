@@ -376,3 +376,35 @@ Creality source selects Creality numbering; other known producers use Snapmaker
 numbering. Creality-specific tokens only infer numbering for unknown producers,
 with a warning. Conflicting tokens in known non-Creality files also produce a
 warning and cannot override the classified source's numbering.
+
+## Kernel errors
+
+Fallible kernel operations return `u1c::Result<T>` (or `Result<void>`).
+`Error` is a value type with `code()`, `kind()`, and `message()` accessors.
+`ErrorCode` is a strongly typed enum describing the specific failure;
+`error_kind(code)` centrally maps it to one of the existing eight `ErrKind`
+categories. Callers cannot independently assign a category.
+
+```cpp
+return u1c::fail(u1c::ErrorCode::InvalidGeometry, "triangle index out of range");
+```
+
+Use `make_error(code, message)` to construct an error value and
+`fail(result.error())` to propagate it unchanged. Do not throw `Error`.
+`guarded()` at public entry points translates unexpected standard exceptions
+to `UnexpectedException` and other exceptions to `UnknownException`.
+Creating a failure can itself allocate; allocation failure is not guaranteed
+to be representable as a `Result`.
+
+Diagnostic messages retain paths and technical details. Hosts should map
+`ErrorCode` to localized text and use `ErrKind` for category-level fallback;
+message wording is not an identifier. No JSON error payload is used, and enum
+numeric values are not a serialized protocol. The native DLL and consumers
+must be rebuilt together because the C++ `Error` layout and accessors changed.
+The legacy C interface continues to expose diagnostic text only.
+
+Input geometry, transforms, scene structure and unsupported input features
+are classified as `Parse`; invalid caller options remain `InvalidArgument`.
+Missing input files use `InputFileNotFound` (`NotFound`), while missing or
+invalid deployment assets use `Init` codes. Unknown user-selected presets
+and presets incompatible with the selected machine have distinct codes.

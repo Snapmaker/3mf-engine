@@ -41,9 +41,13 @@ struct FilTables {
   std::vector<FilamentPreset> table;
 };
 
-FilTables build_fil_tables() {
+Result<FilTables> build_fil_tables() {
+  auto directory = assets::presets_dir();
+  if (!directory) {
+    return fail(directory.error());
+  }
   FilTables t;
-  t.raw = load_raw(assets::presets_dir() + "/filament");
+  t.raw = load_raw(directory.value() + "/filament");
   for (auto it = t.raw.begin(); it != t.raw.end(); ++it) {
     const std::string& name = it.key();
     const Json& d = it.value();
@@ -67,20 +71,24 @@ FilTables build_fil_tables() {
   return t;
 }
 
-const FilTables& fil_tables() {
+Result<const FilTables*> fil_tables() {
   // Generation invalidation: rebuild from the new snapshot after init re-points
   // root/presets_dir (rebuild under lock; references are still held read-only by
   // callers outside the init window — same concurrency contract as the original static local).
-  // built starts at UINT64_MAX: force the load path even without init (generation stays 0) → throws Init
+  // built starts at UINT64_MAX: force the load path even without init (generation stays 0) → returns Init
   static std::mutex mtx;
   static std::uint64_t built = UINT64_MAX;
   static FilTables t;
   std::lock_guard<std::mutex> lock(mtx);
   if (built != assets::generation()) {
-    t = build_fil_tables();
+    auto loaded = build_fil_tables();
+    if (!loaded) {
+      return fail(loaded.error());
+    }
+    t = std::move(loaded).value();
     built = assets::generation();
   }
-  return t;
+  return &t;
 }
 
 }  // namespace
@@ -178,23 +186,47 @@ std::string FilamentPreset::summary() const {
   return s;
 }
 
-const std::vector<FilamentPreset>& fil_presets() { return fil_tables().table; }
-
-const FilamentPreset* find_fil_preset(const std::string& id) {
-  for (const auto& p : fil_tables().table)
-    if (p.id == id) return &p;
-  return nullptr;
+Result<const std::vector<FilamentPreset>*> fil_presets() {
+  auto tables = fil_tables();
+  if (!tables) {
+    return fail(tables.error());
+  }
+  return &tables.value()->table;
 }
 
-Json resolve_config(const std::string& name) {
-  return resolve_chain(fil_tables().raw, name);
+Result<const FilamentPreset*> find_fil_preset(const std::string& id) {
+  auto tables = fil_tables();
+  if (!tables) {
+    return fail(tables.error());
+  }
+  for (const auto& p : tables.value()->table) {
+    if (p.id == id) {
+      return &p;
+    }
+  }
+  return static_cast<const FilamentPreset*>(nullptr);
 }
 
-std::vector<const FilamentPreset*> presets_for_category(
-    const std::string& category, const std::optional<std::string>& printer) {
+Result<Json> resolve_config(const std::string& name) {
+  auto tables = fil_tables();
+  if (!tables) {
+    return fail(tables.error());
+  }
+  return resolve_chain(tables.value()->raw, name);
+}
+
+Result<std::vector<const FilamentPreset*>> presets_for_category(const std::string& category,
+                                                                const std::optional<std::string>& printer) {
   std::vector<const FilamentPreset*> cands;
-  for (const auto& p : fil_presets())
-    if (p.category == category) cands.push_back(&p);
+  auto candidates = fil_presets();
+  if (!candidates) {
+    return fail(candidates.error());
+  }
+  for (const auto& p : *candidates.value()) {
+    if (p.category == category) {
+      cands.push_back(&p);
+    }
+  }
   if (printer) {
     std::vector<const FilamentPreset*> filtered;
     for (const auto* p : cands) {
@@ -214,11 +246,14 @@ std::vector<const FilamentPreset*> presets_for_category(
   return branded;
 }
 
-std::optional<std::string> resolve_compatible(const std::string& preset_id,
-                                              const std::string& printer) {
+Result<std::optional<std::string>> resolve_compatible(const std::string& preset_id, const std::string& printer) {
   std::string canon = scan::strip_nozzle_suffix(preset_id);
   std::vector<std::string> cands;
-  for (const auto& p : fil_presets()) {
+  auto candidates = fil_presets();
+  if (!candidates) {
+    return fail(candidates.error());
+  }
+  for (const auto& p : *candidates.value()) {
     bool compat = std::find(p.compatible_printers.begin(), p.compatible_printers.end(),
                             printer) != p.compatible_printers.end();
     if (!compat) continue;
@@ -226,8 +261,10 @@ std::optional<std::string> resolve_compatible(const std::string& preset_id,
     if (s2 == canon || s2.rfind(canon + " @", 0) == 0) cands.push_back(p.id);
   }
   std::sort(cands.begin(), cands.end());
-  if (cands.empty()) return std::nullopt;
-  return cands[0];
+  if (cands.empty()) {
+    return std::optional<std::string>{};
+  }
+  return std::optional<std::string>{cands[0]};
 }
 
 }  // namespace u1c::presets

@@ -22,7 +22,8 @@ Result<void> reject_nonfinite_geometry(const ThreemfDoc& doc);
  * Finish and brand variants such as PLA-Silk count as the same material.
  * @param slots Automatically mapped slots, parallel to preset_ids.
  */
-void warn_material_substitutions(const std::vector<fil::SourceSlot>& slots, const std::vector<std::string>& preset_ids,
-                                 const Json& source_cfg, std::vector<std::string>& warnings);
+Result<void> warn_material_substitutions(const std::vector<fil::SourceSlot>& slots,
+                                         const std::vector<std::string>& preset_ids, const Json& source_cfg,
+                                         std::vector<std::string>& warnings);
 
 }  // namespace u1c::validation

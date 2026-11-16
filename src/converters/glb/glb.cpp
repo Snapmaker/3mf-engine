@@ -252,23 +252,26 @@ Result<NodeXf> xf_from_trs(const cgltf_node* n, const std::string& where) {
   for (const float* arr : arrs) {
     int cnt = arr == n->rotation ? 4 : 3;
     for (int i = 0; i < cnt; ++i)
-      if (!std::isfinite(arr[i]))
-        return fail(ErrKind::InvalidArgument, where + ": transform values must be finite (NaN/Inf)");
+      if (!std::isfinite(arr[i])) {
+        return fail(u1c::ErrorCode::InvalidTransform, where + ": transform values must be finite (NaN/Inf)");
+      }
   }
   NodeXf out;
   for (int i = 0; i < 3; ++i) {
     out.xf.t[i] = n->translation[i];
     out.xf.s[i] = n->scale[i];
   }
-  if (std::sqrt(std::pow(n->rotation[0], 2) + std::pow(n->rotation[1], 2) +
-                std::pow(n->rotation[2], 2) + std::pow(n->rotation[3], 2)) < 1e-12)
-    return fail(ErrKind::InvalidArgument, where + ": rotation quaternion has zero magnitude");
+  if (std::sqrt(std::pow(n->rotation[0], 2) + std::pow(n->rotation[1], 2) + std::pow(n->rotation[2], 2) +
+                std::pow(n->rotation[3], 2)) < 1e-12) {
+    return fail(u1c::ErrorCode::InvalidTransform, where + ": rotation quaternion has zero magnitude");
+  }
   double t[3][3];
   quat_to_rowmat(n->rotation, t);
   rowmat_to_euler(t, out.xf.r);
   double vol = out.xf.s[0] * out.xf.s[1] * out.xf.s[2];
-  if (std::fabs(vol) < 1e-12)
-    return fail(ErrKind::InvalidArgument, where + ": zero scale (model collapses to nothing)");
+  if (std::fabs(vol) < 1e-12) {
+    return fail(u1c::ErrorCode::InvalidTransform, where + ": zero scale (model collapses to nothing)");
+  }
   out.sign = vol < 0 ? -1 : 1;
   return out;
 }
@@ -280,8 +283,9 @@ Result<NodeXf> xf_from_trs(const cgltf_node* n, const std::string& where) {
 // the mirroring stays in s).
 Result<NodeXf> xf_from_matrix(const float m[16], const std::string& where) {
   for (int i = 0; i < 16; ++i)
-    if (!std::isfinite(m[i]))
-      return fail(ErrKind::InvalidArgument, where + ": transform values must be finite (NaN/Inf)");
+    if (!std::isfinite(m[i])) {
+      return fail(u1c::ErrorCode::InvalidTransform, where + ": transform values must be finite (NaN/Inf)");
+    }
   NodeXf out;
   for (int i = 0; i < 3; ++i) out.xf.t[i] = m[12 + i];
   double rows[3][3];
@@ -290,8 +294,9 @@ Result<NodeXf> xf_from_matrix(const float m[16], const std::string& where) {
     for (int j = 0; j < 3; ++j) rows[i][j] = m[4 * i + j];
     double norm = std::sqrt(rows[i][0] * rows[i][0] + rows[i][1] * rows[i][1] +
                             rows[i][2] * rows[i][2]);
-    if (norm < 1e-12)
-      return fail(ErrKind::InvalidArgument, where + ": zero scale (model collapses to nothing)");
+    if (norm < 1e-12) {
+      return fail(u1c::ErrorCode::InvalidTransform, where + ": zero scale (model collapses to nothing)");
+    }
     out.xf.s[i] = norm;
     for (int j = 0; j < 3; ++j) r[i][j] = rows[i][j] / norm;
   }
@@ -303,8 +308,10 @@ Result<NodeXf> xf_from_matrix(const float m[16], const std::string& where) {
       double d = std::fabs(dot - (i == j ? 1.0 : 0.0));
       if (d > dev) dev = d;
     }
-  if (dev > 1e-6)
-    return fail(ErrKind::InvalidArgument, where + ": contains shear (not expressible as TRS), unsupported");
+  if (dev > 1e-6) {
+    return fail(u1c::ErrorCode::UnsupportedInputFeature,
+                where + ": contains shear (not expressible as TRS), unsupported");
+  }
   double det = r[0][0] * (r[1][1] * r[2][2] - r[1][2] * r[2][1]) -
                r[0][1] * (r[1][0] * r[2][2] - r[1][2] * r[2][0]) +
                r[0][2] * (r[1][0] * r[2][1] - r[1][1] * r[2][0]);
@@ -385,38 +392,43 @@ Result<std::optional<DecodedPrim>> decode_primitive(
       pos_acc = p->attributes[i].data;
       break;
     }
-  if (!pos_acc)
-    return fail(ErrKind::InvalidArgument, mesh_label + ": missing POSITION attribute");
-  if (pos_acc->type != cgltf_type_vec3 ||
-      pos_acc->component_type != cgltf_component_type_r_32f)
-    return fail(ErrKind::InvalidArgument,
+  if (!pos_acc) {
+    return fail(u1c::ErrorCode::InvalidGeometry, mesh_label + ": missing POSITION attribute");
+  }
+  if (pos_acc->type != cgltf_type_vec3 || pos_acc->component_type != cgltf_component_type_r_32f) {
+    return fail(u1c::ErrorCode::UnsupportedInputFeature,
                 mesh_label + ": POSITION must be VEC3/FLOAT (5126), other forms are unsupported");
+  }
   const size_t nv = pos_acc->count;
 
   // Vertices: unpack_floats has built-in sparse application and float conversion
   DecodedPrim out;
   out.mesh.pos.resize(3 * nv);
-  if (cgltf_accessor_unpack_floats(pos_acc, out.mesh.pos.data(),
-                                   out.mesh.pos.size()) != out.mesh.pos.size())
-    return fail(ErrKind::Parse, mesh_label + ": POSITION data loading failed (container data insufficient)");
+  if (cgltf_accessor_unpack_floats(pos_acc, out.mesh.pos.data(), out.mesh.pos.size()) != out.mesh.pos.size()) {
+    return fail(u1c::ErrorCode::InvalidGeometry,
+                mesh_label + ": POSITION data loading failed (container data insufficient)");
+  }
   for (float v : out.mesh.pos)
-    if (!std::isfinite(v))
-      return fail(ErrKind::Parse, mesh_label + ": vertex coordinates not finite (NaN/Inf)");
+    if (!std::isfinite(v)) {
+      return fail(u1c::ErrorCode::InvalidGeometry, mesh_label + ": vertex coordinates not finite (NaN/Inf)");
+    }
 
   // Indices: no indices ⇒ synthesize 0..n-1; uint8/16/32 all handled via
   // read_index; an index accessor carrying sparse reports an explicit error
   // (no silently wrong data)
   std::vector<uint32_t> vi;
   if (p->indices) {
-    if (p->indices->is_sparse)
-      return fail(ErrKind::Parse, mesh_label + ": sparse is unsupported on an index accessor");
+    if (p->indices->is_sparse) {
+      return fail(u1c::ErrorCode::UnsupportedInputFeature, mesh_label + ": sparse is unsupported on an index accessor");
+    }
     const size_t ic = p->indices->count;
     vi.resize(ic);
     for (size_t i = 0; i < ic; ++i) {
       size_t ix = cgltf_accessor_read_index(p->indices, i);
-      if (ix >= nv)
-        return fail(ErrKind::Parse,
+      if (ix >= nv) {
+        return fail(u1c::ErrorCode::InvalidGeometry,
                     mesh_label + ": index out of bounds (vertex count " + std::to_string(nv) + ")");
+      }
       vi[i] = static_cast<uint32_t>(ix);
     }
   } else {
@@ -436,8 +448,9 @@ Result<std::optional<DecodedPrim>> decode_primitive(
   };
   const size_t ic = vi.size();
   if (p->type == cgltf_primitive_type_triangles) {
-    if (ic % 3 != 0)
-      return fail(ErrKind::Parse, mesh_label + ": TRIANGLES index count is not a multiple of 3");
+    if (ic % 3 != 0) {
+      return fail(u1c::ErrorCode::InvalidGeometry, mesh_label + ": TRIANGLES index count is not a multiple of 3");
+    }
     for (size_t t = 0; t + 2 < ic; t += 3) emit_tri(vi[t], vi[t + 1], vi[t + 2]);
   } else if (p->type == cgltf_primitive_type_triangle_strip) {
     for (size_t k = 0; k + 2 < ic; ++k)
@@ -551,14 +564,16 @@ constexpr size_t kMaxNodeVisits = 1000000;  // cap shared by the census+emit pas
 
 Result<void> census(const cgltf_node* n, int parent_sign, int depth,
                     GlbScene& s, std::unordered_set<const cgltf_node*>& on_path) {
-  if (depth > 32)
-    return fail(ErrKind::InvalidArgument, node_desc(n) + ": hierarchy too deep (> 32)");
-  if (on_path.count(n))
-    return fail(ErrKind::InvalidArgument, node_desc(n) + ": node circular reference");
-  if (++s.node_visits > kMaxNodeVisits)
-    return fail(ErrKind::InvalidArgument,
-                node_desc(n) + ": node instance count over the limit (" +
-                    std::to_string(kMaxNodeVisits) + ")");
+  if (depth > 32) {
+    return fail(u1c::ErrorCode::SceneLimitExceeded, node_desc(n) + ": hierarchy too deep (> 32)");
+  }
+  if (on_path.count(n)) {
+    return fail(u1c::ErrorCode::InvalidSceneStructure, node_desc(n) + ": node circular reference");
+  }
+  if (++s.node_visits > kMaxNodeVisits) {
+    return fail(u1c::ErrorCode::SceneLimitExceeded,
+                node_desc(n) + ": node instance count over the limit (" + std::to_string(kMaxNodeVisits) + ")");
+  }
   Result<NodeXf> nx = node_xf(n, node_desc(n));
   if (!nx) return fail(nx.error());
   const int sign = parent_sign * nx.value().sign;
@@ -612,10 +627,10 @@ size_t register_variant(GlbScene& s, size_t mi, size_t pi, int sign) {
 // coexisting ⇒ the node upgrades to a group (its own primitives become
 // identity parts, placed first among children).
 Result<std::vector<TreeNode>> emit(const cgltf_node* n, int sign, int depth, GlbScene& s) {
-  if (++s.node_visits > kMaxNodeVisits)
-    return fail(ErrKind::InvalidArgument,
-                node_desc(n) + ": node instance count over the limit (" +
-                    std::to_string(kMaxNodeVisits) + ")");
+  if (++s.node_visits > kMaxNodeVisits) {
+    return fail(u1c::ErrorCode::SceneLimitExceeded,
+                node_desc(n) + ": node instance count over the limit (" + std::to_string(kMaxNodeVisits) + ")");
+  }
   bool has_mesh = n->mesh && !s.decoded[n->mesh - s.d->meshes].prims.empty();
   bool has_children = n->children_count > 0;
   if (!has_mesh && !has_children) return std::vector<TreeNode>{};
@@ -695,31 +710,36 @@ uint32_t load_le32(const uint8_t* p) {
 Result<void> parse_glb_scene(const uint8_t* bytes, size_t size, GltfFile& gf,
                              GlbScene& s, std::vector<std::string>& warns) {
   // 1. Container magic ("glTF" LE u32 = 0x46546C67)
-  if (size < 12 || load_le32(bytes) != 0x46546C67u)
-    return fail(ErrKind::Parse, "glb: not a GLB file (magic mismatch)");
+  if (size < 12 || load_le32(bytes) != 0x46546C67u) {
+    return fail(u1c::ErrorCode::MalformedInput, "glb: not a GLB file (magic mismatch)");
+  }
 
   // 2. Parse (GLB auto-splits chunks, BIN zero-copy pointing into the input)
   cgltf_options opts{};  // type = invalid ⇒ auto-detection
   cgltf_result r = cgltf_parse(&opts, bytes, size, &gf.data);
-  if (r != cgltf_result_success)
-    return fail(ErrKind::Parse, std::string("GLB parse failed: ") + cgltf_reason(r));
+  if (r != cgltf_result_success) {
+    return fail(u1c::ErrorCode::MalformedInput, std::string("GLB parse failed: ") + cgltf_reason(r));
+  }
   cgltf_data* d = gf.data;
 
   // 3. Version (glTF 2.x only)
-  if (!d->asset.version || !*d->asset.version)
-    return fail(ErrKind::Parse, "missing asset.version (glTF asset declaration)");
+  if (!d->asset.version || !*d->asset.version) {
+    return fail(u1c::ErrorCode::MalformedInput, "missing asset.version (glTF asset declaration)");
+  }
   char* end = nullptr;
   long major = std::strtol(d->asset.version, &end, 10);
-  if (major != 2)
-    return fail(ErrKind::Parse,
+  if (major != 2) {
+    return fail(u1c::ErrorCode::UnsupportedInputVersion,
                 std::string("only glTF 2.0 is supported (asset version ") + d->asset.version + ")");
+  }
 
   // 4. Extensions: an unsupported entry in required ⇒ fail; in used ⇒ warning
   for (size_t i = 0; i < d->extensions_required_count; ++i)
-    if (is_unsupported_extension(d->extensions_required[i]))
-      return fail(ErrKind::InvalidArgument,
+    if (is_unsupported_extension(d->extensions_required[i])) {
+      return fail(u1c::ErrorCode::UnsupportedInputFeature,
                   std::string("unsupported required extension: ") + d->extensions_required[i] +
                       " (geometry/texture compression is beyond the conversion scope)");
+    }
   for (size_t i = 0; i < d->extensions_used_count; ++i)
     if (is_unsupported_extension(d->extensions_used[i]))
       warns.push_back(std::string("unsupported extension ") + d->extensions_used[i] +
@@ -727,16 +747,18 @@ Result<void> parse_glb_scene(const uint8_t* bytes, size_t size, GltfFile& gf,
 
   // 5. uri buffers (only the GLB embedded BIN chunk is supported; base64/external files are not on the in-memory surface)
   for (size_t i = 0; i < d->buffers_count; ++i)
-    if (d->buffers[i].uri)
-      return fail(ErrKind::InvalidArgument,
+    if (d->buffers[i].uri) {
+      return fail(u1c::ErrorCode::UnsupportedInputFeature,
                   "uri buffers are unsupported (only the GLB embedded BIN chunk is supported): " +
                       std::string(d->buffers[i].uri));
+    }
 
   // 6-7. Embedded data wiring + structural validation (validate's sparse
   // index bounds check only takes effect after buffer data is wired, so
   // load_buffers must come first)
-  if ((r = cgltf_load_buffers(&opts, d, nullptr)) != cgltf_result_success)
-    return fail(ErrKind::Parse, std::string("GLB data loading failed: ") + cgltf_reason(r));
+  if ((r = cgltf_load_buffers(&opts, d, nullptr)) != cgltf_result_success) {
+    return fail(u1c::ErrorCode::MalformedInput, std::string("GLB data loading failed: ") + cgltf_reason(r));
+  }
   if ((r = cgltf_validate(d)) != cgltf_result_success) {
     // After wiring, validate only gives a vague data_too_short for index
     // out-of-bounds — self-check first to emit the precise message with the
@@ -766,14 +788,15 @@ Result<void> parse_glb_scene(const uint8_t* bytes, size_t size, GltfFile& gf,
           cgltf_size bound = cgltf_calc_index_bound(
               const_cast<cgltf_buffer_view*>(v), idx->offset, idx->component_type,
               idx->count);
-          if (bound >= pos->count)
-            return fail(ErrKind::Parse,
-                        label + " primitive " + std::to_string(pi) + ": index out of bounds (vertex count " +
-                            std::to_string(pos->count) + ")");
+          if (bound >= pos->count) {
+            return fail(u1c::ErrorCode::InvalidGeometry, label + " primitive " + std::to_string(pi) +
+                                                             ": index out of bounds (vertex count " +
+                                                             std::to_string(pos->count) + ")");
+          }
         }
       }
     }
-    return fail(ErrKind::Parse, std::string("GLB structure validation failed: ") + cgltf_reason(r));
+    return fail(u1c::ErrorCode::MalformedInput, std::string("GLB structure validation failed: ") + cgltf_reason(r));
   }
 
   // 7.5 Sparse values stride pre-check: unpack_floats advances the read
@@ -787,10 +810,11 @@ Result<void> parse_glb_scene(const uint8_t* bytes, size_t size, GltfFile& gf,
     cgltf_size elem = cgltf_calc_size(a->type, a->component_type);
     cgltf_size step = a->stride > elem ? a->stride : elem;
     if (!a->sparse.values_buffer_view ||
-        a->sparse.values_buffer_view->size <
-            a->sparse.values_byte_offset + step * a->sparse.count)
-      return fail(ErrKind::Parse, "accessors[" + std::to_string(i) +
-                                      "]: sparse values data insufficient (the view cannot hold a strided read)");
+        a->sparse.values_buffer_view->size < a->sparse.values_byte_offset + step * a->sparse.count) {
+      return fail(u1c::ErrorCode::MalformedInput,
+                  "accessors[" + std::to_string(i) +
+                      "]: sparse values data insufficient (the view cannot hold a strided read)");
+    }
   }
 
   // 8. Ignored surfaces (one warning per category) + scene checks
@@ -806,8 +830,9 @@ Result<void> parse_glb_scene(const uint8_t* bytes, size_t size, GltfFile& gf,
   if (has_morph) warns.push_back("contains morph targets, ignored");
   if (d->scenes_count > 1)
     warns.push_back("a total of " + std::to_string(d->scenes_count) + " scenes, only the default scene is converted");
-  if (!d->scene || d->scene->nodes_count == 0)
-    return fail(ErrKind::InvalidArgument, "scene is empty (no default scene or no root nodes)");
+  if (!d->scene || d->scene->nodes_count == 0) {
+    return fail(u1c::ErrorCode::EmptyModel, "scene is empty (no default scene or no root nodes)");
+  }
 
   // 9. Per-mesh per-primitive pre-decoding + materials (texture/translucency warnings deduplicated per material)
   s.d = d;
@@ -893,9 +918,10 @@ Result<void> parse_glb_scene(const uint8_t* bytes, size_t size, GltfFile& gf,
     }
   }
   s.sc.nodes.push_back(std::move(root));
-  if (s.sc.assets.empty())
-    return fail(ErrKind::InvalidArgument,
+  if (s.sc.assets.empty()) {
+    return fail(u1c::ErrorCode::EmptyModel,
                 "scene is empty (no valid geometry: all primitives skipped or unreferenced)");
+  }
   return {};
 }
 
@@ -1277,7 +1303,11 @@ Result<ModelSizing> apply_model_sizing(GlbScene& s, const std::vector<PartPlacem
     longest = std::max(longest, out.source[c]);
   }
   double volume[3];
-  const bool has_volume = printable_volume_of(s.sc.settings.nozzle, volume);
+  auto volume_result = printable_volume_of(s.sc.settings.nozzle, volume);
+  if (!volume_result) {
+    return fail(volume_result.error());
+  }
+  const bool has_volume = volume_result.value();
   std::optional<double> goal = target;
   if (!has_volume) {
     warns.push_back("printable volume is missing or unparseable, skipping the bed-fit check");
@@ -1289,14 +1319,16 @@ Result<ModelSizing> apply_model_sizing(GlbScene& s, const std::vector<PartPlacem
                     size_text(volume) + " mm, scaled to a " + mm + " mm longest edge");
   }
   const double k = goal && longest > 0 ? *goal / longest : 1.0;
-  if (!std::isfinite(k) || !(k > 0))
-    return fail(ErrKind::InvalidArgument, "options.target_size_mm: scaling exceeds the numeric range");
+  if (!std::isfinite(k) || !(k > 0)) {
+    return fail(u1c::ErrorCode::InvalidGeometry, "options.target_size_mm: scaling exceeds the numeric range");
+  }
   for (int c = 0; c < 3; ++c) out.final_size[c] = out.source[c] * k;
   Xf scaled = s.sc.nodes[0].xf;
   for (int c = 0; c < 3; ++c) {
     scaled.s[c] *= k;
-    if (!std::isfinite(scaled.s[c]) || !std::isfinite(out.final_size[c] * 1000))
-      return fail(ErrKind::InvalidArgument, "options.target_size_mm: scaling exceeds the numeric range");
+    if (!std::isfinite(scaled.s[c]) || !std::isfinite(out.final_size[c] * 1000)) {
+      return fail(u1c::ErrorCode::InvalidGeometry, "options.target_size_mm: scaling exceeds the numeric range");
+    }
   }
   scaled.t[2] = -b.mn[2] * k;
   double root_matrix[12];
@@ -1305,8 +1337,9 @@ Result<ModelSizing> apply_model_sizing(GlbScene& s, const std::vector<PartPlacem
     double world[12];
     mul12(p.m, root_matrix, world);
     for (double v : world)
-      if (!std::isfinite(v))
-        return fail(ErrKind::InvalidArgument, "options.target_size_mm: scaling exceeds the numeric range");
+      if (!std::isfinite(v)) {
+        return fail(u1c::ErrorCode::InvalidGeometry, "options.target_size_mm: scaling exceeds the numeric range");
+      }
   }
   if (target && has_volume && exceeds_volume(out.final_size, volume))
     warns.push_back("options.target_size_mm: model size " + size_text(out.final_size) +
@@ -1390,8 +1423,9 @@ struct GlbOptions {
 };
 
 Result<GlbOptions> parse_glb_options(const Json& options) {
-  if (!options.is_object())
-    return fail(ErrKind::InvalidArgument, "options: must be an object");
+  if (!options.is_object()) {
+    return fail(u1c::ErrorCode::InvalidOptionType, "options: must be an object");
+  }
   GlbOptions o;
   if (options.empty()) return o;
   // The settings surface = options minus the GLB-specific keys (the process-key whitelist is ruled on by parse_settings)
@@ -1407,35 +1441,36 @@ Result<GlbOptions> parse_glb_options(const Json& options) {
   }
   if (options.contains("color_overrides")) {
     const Json& co = options.at("color_overrides");
-    if (!co.is_object())
-      return fail(ErrKind::InvalidArgument,
-                  "options.color_overrides: must be a {part name: #RRGGBB} object");
+    if (!co.is_object()) {
+      return fail(u1c::ErrorCode::InvalidOptionType, "options.color_overrides: must be a {part name: #RRGGBB} object");
+    }
     for (auto it = co.begin(); it != co.end(); ++it) {
-      if (!it.value().is_string() || !is_hex6_color(it.value().get<std::string>()))
-        return fail(ErrKind::InvalidArgument,
-                    "options.color_overrides: the color of part " + it.key() +
-                        " must look like #RRGGBB");
+      if (!it.value().is_string() || !is_hex6_color(it.value().get<std::string>())) {
+        return fail(u1c::ErrorCode::InvalidOptionValue,
+                    "options.color_overrides: the color of part " + it.key() + " must look like #RRGGBB");
+      }
       o.color_overrides[it.key()] = it.value().get<std::string>();
     }
   }
   if (options.contains("max_colors")) {
     const Json& v = options.at("max_colors");
-    if (!v.is_number_integer() || v.is_boolean() ||
-        v.get<long long>() < 1 || v.get<long long>() > 32)
-      return fail(ErrKind::InvalidArgument, "options.max_colors: must be an integer in 1-32");
+    if (!v.is_number_integer() || v.is_boolean() || v.get<long long>() < 1 || v.get<long long>() > 32) {
+      return fail(u1c::ErrorCode::InvalidOptionValue, "options.max_colors: must be an integer in 1-32");
+    }
     o.max_colors = static_cast<int>(v.get<long long>());
   }
   if (options.contains("paint_textures")) {
     const Json& v = options.at("paint_textures");
-    if (!v.is_boolean())
-      return fail(ErrKind::InvalidArgument, "options.paint_textures: must be a boolean");
+    if (!v.is_boolean()) {
+      return fail(u1c::ErrorCode::InvalidOptionType, "options.paint_textures: must be a boolean");
+    }
     o.paint_textures = v.get<bool>();
   }
   if (options.contains("target_size_mm")) {
     const Json& v = options.at("target_size_mm");
-    if (!v.is_number() || !std::isfinite(v.get<double>()) || !(v.get<double>() > 0))
-      return fail(ErrKind::InvalidArgument,
-                  "options.target_size_mm: must be a number greater than 0");
+    if (!v.is_number() || !std::isfinite(v.get<double>()) || !(v.get<double>() > 0)) {
+      return fail(u1c::ErrorCode::InvalidOptionValue, "options.target_size_mm: must be a number greater than 0");
+    }
     o.target_size_mm = v.get<double>();
   }
   return o;
@@ -1520,9 +1555,9 @@ Result<Json> run_glb(const uint8_t* bytes, size_t size, const std::string& out,
   if (!opt.color_overrides.empty()) {
     if (is_merged) {
       for (const auto& [name, color] : opt.color_overrides) {
-        if (std::find(mo.names.begin(), mo.names.end(), name) == mo.names.end())
-          return fail(ErrKind::InvalidArgument,
-                      "options.color_overrides: unknown part: " + name);
+        if (std::find(mo.names.begin(), mo.names.end(), name) == mo.names.end()) {
+          return fail(u1c::ErrorCode::UnknownOption, "options.color_overrides: unknown part: " + name);
+        }
       }
       AssetEntry& e = s.sc.assets[0];
       const size_t nt = e.tri_paint.size();
@@ -1550,9 +1585,9 @@ Result<Json> run_glb(const uint8_t* bytes, size_t size, const std::string& out,
             hit = true;
             break;
           }
-        if (!hit)
-          return fail(ErrKind::InvalidArgument,
-                      "options.color_overrides: unknown part: " + name);
+        if (!hit) {
+          return fail(u1c::ErrorCode::UnknownOption, "options.color_overrides: unknown part: " + name);
+        }
       }
       for (AssetEntry& e : s.sc.assets) {
         auto it = opt.color_overrides.find(e.name);
@@ -1634,13 +1669,17 @@ bool ends_with_ci(const std::string& s, const char* suffix) {
 // Shared file-surface read: existence / directory misuse / disk read
 // (messages verbatim identical to v1)
 Result<std::string> read_glb_file(const std::string& glb_path) {
-  if (!fsio::exists(glb_path))
-    return fail(ErrKind::NotFound, "file not found: " + text::py_path_str(glb_path));
-  if (fsio::is_dir(glb_path))
-    return fail(ErrKind::NotFound, "GLB path is a directory, not a file: " + text::py_path_str(glb_path));
+  if (!fsio::exists(glb_path)) {
+    return fail(u1c::ErrorCode::InputFileNotFound, "file not found: " + text::py_path_str(glb_path));
+  }
+  if (fsio::is_dir(glb_path)) {
+    return fail(u1c::ErrorCode::InvalidInputPath,
+                "GLB path is a directory, not a file: " + text::py_path_str(glb_path));
+  }
   std::string bytes;
-  if (!fsio::read_file(glb_path, bytes))
-    return fail(ErrKind::Io, "unable to read file: " + text::py_path_str(glb_path));
+  if (!fsio::read_file(glb_path, bytes)) {
+    return fail(u1c::ErrorCode::InputReadFailed, "unable to read file: " + text::py_path_str(glb_path));
+  }
   return bytes;
 }
 

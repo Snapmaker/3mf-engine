@@ -30,21 +30,24 @@ using detail::ThreemfOptions;
 
 /** @return Validated selections and flat process overrides from the options object. */
 Result<ThreemfOptions> parse_options(const Json& options) {
-  if (!options.is_object())
-    return fail(ErrKind::InvalidArgument, "options: must be an object");
+  if (!options.is_object()) {
+    return fail(u1c::ErrorCode::InvalidOptionType, "options: must be an object");
+  }
   ThreemfOptions req;
   Json overrides = Json::object();
   for (auto it = options.begin(); it != options.end(); ++it) {
     const std::string& key = it.key();
     const Json& value = it.value();
-    if (key == "source" || key == "output" || key == "source_bytes")
-      return fail(ErrKind::InvalidArgument,
+    if (key == "source" || key == "output" || key == "source_bytes") {
+      return fail(u1c::ErrorCode::InvalidInputPath,
                   "options." + key + ": use file path arguments or ThreemfRequest.source_bytes instead");
+    }
     if (key == "template_path" || key == "rules_path" || key == "machine_id" ||
         key == "process_preset") {
       if (value.is_null()) continue;
-      if (!value.is_string())
-        return fail(ErrKind::InvalidArgument, "options." + key + ": must be a string");
+      if (!value.is_string()) {
+        return fail(u1c::ErrorCode::InvalidOptionType, "options." + key + ": must be a string");
+      }
       const std::string& text = value.get_ref<const std::string&>();
       if (key == "template_path") req.template_path = text;
       else if (key == "rules_path") req.rules_path = text;
@@ -52,13 +55,15 @@ Result<ThreemfOptions> parse_options(const Json& options) {
       else req.process_preset = text;
     } else if (key == "filament_overrides") {
       if (value.is_null()) continue;
-      if (!value.is_object())
-        return fail(ErrKind::InvalidArgument, "options.filament_overrides: must be an object");
+      if (!value.is_object()) {
+        return fail(u1c::ErrorCode::InvalidOptionType, "options.filament_overrides: must be an object");
+      }
       req.filament_overrides = value;
     } else if (key == "filament_presets") {
       if (value.is_null()) continue;
-      if (!value.is_array())
-        return fail(ErrKind::InvalidArgument, "options.filament_presets: must be an array");
+      if (!value.is_array()) {
+        return fail(u1c::ErrorCode::InvalidOptionType, "options.filament_presets: must be an array");
+      }
       req.filament_presets = value;
     } else if (key == "conversion_mode") {
       if (value.is_null()) continue;
@@ -67,7 +72,7 @@ Result<ThreemfOptions> parse_options(const Json& options) {
       else if (text == "modified") req.conversion_mode = CraftMode::Modified;
       else if (text == "full") req.conversion_mode = CraftMode::Full;
       else
-        return fail(ErrKind::InvalidArgument,
+        return fail(u1c::ErrorCode::InvalidOptionValue,
                     "options.conversion_mode: must be one of system, modified, full");
     } else {
       overrides[key] = value;
@@ -146,11 +151,10 @@ Result<Json> run_threemf(const ThreemfOptions& req, const std::string& source_pa
       if (f.value().role.empty())
         ctx.overrides[it.key()] = std::move(f.value().value);
       else
-        return fail(ErrKind::InvalidArgument,
-                    "manifest settings." + it.key() +
-                        ": migration-channel machine/preset re-selection goes "
-                        "through request fields (machine_id/process_preset/"
-                        "filament_presets); override keys are not supported");
+        return fail(u1c::ErrorCode::InvalidOptionValue, "manifest settings." + it.key() +
+                                                            ": migration-channel machine/preset re-selection goes "
+                                                            "through request fields (machine_id/process_preset/"
+                                                            "filament_presets); override keys are not supported");
     }
   }
 
@@ -175,14 +179,18 @@ Result<Json> threemf_to_3mf(const std::string& source_path, const std::string& o
 
 Result<ThreemfBuffer> threemf_to_3mf_buffer(const ThreemfRequest& req) {
   return guarded([&]() -> Result<ThreemfBuffer> {
-    if (req.source_bytes.empty())
-      return fail(ErrKind::InvalidArgument,
-                  "source_bytes must not be empty");
+    if (req.source_bytes.empty()) {
+      return fail(u1c::ErrorCode::RequiredArgumentMissing, "source_bytes must not be empty");
+    }
     auto options = parse_options(req.options);
-    if (!options) return fail(options.error());
+    if (!options) {
+      return fail(options.error());
+    }
     std::vector<uint8_t> data;
     Result<Json> rep = run_threemf(options.value(), std::string(), ThreemfOutput(data), &req.source_bytes);
-    if (!rep) return fail(rep.error());
+    if (!rep) {
+      return fail(rep.error());
+    }
     return ThreemfBuffer{std::move(rep.value()), std::move(data)};
   });
 }

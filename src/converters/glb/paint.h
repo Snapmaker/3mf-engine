@@ -39,7 +39,7 @@ void sample_uv(const TexSampler& s, double u, double v, double out[3]);
  * color within max_de of an entry joins the first such entry, new entries
  * open until cap, past cap the nearest entry wins).
  * @param tri_colors per-triangle #RRGGBB representatives
- * @param cap        palette size cap (>=1)
+ * @param cap        palette size cap (1-256; indices fit uint8_t)
  * @param palette    out: first-seen palette colors (size <= cap)
  * @param mapping    out: tri_colors index -> palette index
  */

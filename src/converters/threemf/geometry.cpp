@@ -219,9 +219,10 @@ Result<ObjMap> parse_objects(const pugi::xml_node& root) {
           vert_coord(v, kCoord[0]), vert_coord(v, kCoord[1]), vert_coord(v, kCoord[2])};
       for (int i = 0; i < 3; ++i)
         if (!c[i]) {
-          if (!err)
-            err = fail(ErrKind::Parse,
+          if (!err) {
+            err = fail(u1c::ErrorCode::InvalidGeometry,
                        std::string("invalid vertex coordinate: ") + v.attribute(kCoord[i]).value());
+          }
           return;
         }
       def.verts.push_back({*c[0], *c[1], *c[2]});
@@ -494,7 +495,9 @@ Result<std::optional<Memberships>> plate_memberships(const std::optional<std::st
       std::string core = s.substr(b, e - b);
       if (!core.empty() && core[0] == '+') core = core.substr(1);
       if (core.empty() || !all_ascii_digits(core)) {
-        if (!err) err = fail(ErrKind::Parse, "instance_id not an integer: " + s);
+        if (!err) {
+          err = fail(u1c::ErrorCode::Invalid3mfReference, "instance_id not an integer: " + s);
+        }
         return;
       }
       long long iv = 0;

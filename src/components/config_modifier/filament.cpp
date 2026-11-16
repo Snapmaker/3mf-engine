@@ -402,14 +402,19 @@ Result<const presets::FilamentPreset*> select_preset(const SourceSlot& slot, con
       return selected;
     }
   }
-  return fail(ErrKind::InvalidArgument, "no compatible filament preset for " + printer + " (material " +
-                                            slot.match_name + "); Generic PLA fallback unavailable");
+  return fail(u1c::ErrorCode::NoCompatibleFilamentPreset, "no compatible filament preset for " + printer +
+                                                              " (material " + slot.match_name +
+                                                              "); Generic PLA fallback unavailable");
 }
 
 Result<const presets::FilamentPreset*> preset_for(const SourceSlot& slot, const Rules& rules,
                                                   const std::string& printer, std::vector<std::string>* warnings,
                                                   int* tier) {
-  return select_preset(slot, rules, printer, presets::fil_presets(), warnings, tier);
+  auto candidates = presets::fil_presets();
+  if (!candidates) {
+    return fail(candidates.error());
+  }
+  return select_preset(slot, rules, printer, *candidates.value(), warnings, tier);
 }
 
 std::optional<std::string> template_filament_default(const Json& template_cfg,
@@ -445,7 +450,14 @@ Result<void> apply_filaments(Json& out_cfg, const FilamentPlan& plan,
   // The preset's own type wins: the category groups composites such as PETG-CF under PETG.
   Json filament_type = Json::array(), filament_colour = Json::array();
   for (size_t i = 0; i < plan.slots.size(); ++i) {
-    const presets::FilamentPreset* selected = i < ids.size() ? presets::find_fil_preset(ids[i]) : nullptr;
+    const presets::FilamentPreset* selected = nullptr;
+    if (i < ids.size()) {
+      auto found = presets::find_fil_preset(ids[i]);
+      if (!found) {
+        return fail(found.error());
+      }
+      selected = found.value();
+    }
     filament_type.push_back(selected && !selected->category.empty() ? selected->category : plan.slots[i].category);
     filament_colour.push_back(plan.slots[i].color);
   }
@@ -456,11 +468,17 @@ Result<void> apply_filaments(Json& out_cfg, const FilamentPlan& plan,
   out_cfg.erase("default_filament_colour");
   Json settings_id = Json::array(), filament_ids = Json::array();
   for (const auto& pid : ids) {
-    const presets::FilamentPreset* p = presets::find_fil_preset(pid);
+    auto p_result = presets::find_fil_preset(pid);
+    if (!p_result) {
+      return fail(p_result.error());
+    }
+    const presets::FilamentPreset* p = p_result.value();
     // Version-drift defense: re-selected id absent from the snapshot (was a bare
     // dereference crash; message reuses the "unknown filament preset: " prefix
     // from apply_overrides)
-    if (!p) return fail(ErrKind::InvalidArgument, "unknown filament preset: " + pid);
+    if (!p) {
+      return fail(u1c::ErrorCode::UnknownFilamentPreset, "unknown filament preset: " + pid);
+    }
     settings_id.push_back(p->label);
     filament_ids.push_back(p->filament_id);
   }
@@ -474,15 +492,24 @@ Result<void> apply_filaments(Json& out_cfg, const FilamentPlan& plan,
   // Clear the template-carried filament preset arrays first, so keys absent from
   // the currently selected presets don't retain template values
   std::set<std::string> known_filament_keys;
-  for (const auto& preset : presets::fil_presets())
+  auto candidates_result_1 = presets::fil_presets();
+  if (!candidates_result_1) {
+    return fail(candidates_result_1.error());
+  }
+  for (const auto& preset : *candidates_result_1.value()) {
     for (auto it = preset.config.begin(); it != preset.config.end(); ++it)
       if (it.value().is_array() && !presets::PRESET_SKIP_FIELDS.count(it.key()))
         known_filament_keys.insert(it.key());
+  }
   for (const auto& key : known_filament_keys) out_cfg.erase(key);
 
   std::set<std::string> selected_keys;
   for (const auto& pid : ids) {
-    const presets::FilamentPreset* p = presets::find_fil_preset(pid);
+    auto p_result = presets::find_fil_preset(pid);
+    if (!p_result) {
+      return fail(p_result.error());
+    }
+    const presets::FilamentPreset* p = p_result.value();
     for (auto it = p->config.begin(); it != p->config.end(); ++it)
       if (it.value().is_array() && !presets::PRESET_SKIP_FIELDS.count(it.key()))
         selected_keys.insert(it.key());
@@ -493,7 +520,11 @@ Result<void> apply_filaments(Json& out_cfg, const FilamentPlan& plan,
   Json flow_step_values = Json::array();
   size_t flow_total = 0;
   for (const auto& pid : ids) {
-    const int steps = flow_step_count(*presets::find_fil_preset(pid));
+    auto selected = presets::find_fil_preset(pid);
+    if (!selected) {
+      return fail(selected.error());
+    }
+    const int steps = flow_step_count(*selected.value());
     flow_steps.push_back(steps);
     flow_step_values.push_back(std::to_string(steps));
     flow_total += static_cast<size_t>(steps);
@@ -506,7 +537,11 @@ Result<void> apply_filaments(Json& out_cfg, const FilamentPlan& plan,
     std::vector<int> fallback_slots;
     bool broke = false;
     for (size_t i = 0; i < ids.size(); ++i) {  // iterate all selected presets
-      const presets::FilamentPreset* preset = presets::find_fil_preset(ids[i]);
+      auto preset_result = presets::find_fil_preset(ids[i]);
+      if (!preset_result) {
+        return fail(preset_result.error());
+      }
+      const presets::FilamentPreset* preset = preset_result.value();
       auto in_cfg = preset->config.find(key);
       if (in_cfg != preset->config.end()) {
         if (!segmented) {

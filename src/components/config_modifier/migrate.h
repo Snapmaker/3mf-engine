@@ -1,6 +1,8 @@
 // Whitelist migration plan collection + rule application (115 keys, 7 actions).
 #pragma once
 
+#include "u1c/result.hpp"
+
 #include <string>
 #include <utility>
 #include <vector>
@@ -61,7 +63,7 @@ Json diff_to_json(const FieldDiff& d);
 // (shared by UI page 3 / report). Write guards: skip is not written;
 // keep_template with the target key absent from the template is not written;
 // everything else is written to out_cfg
-std::vector<FieldDiff> migrate_craft(const Json& source, const Json& tmpl, Json& out_cfg,
-                                     const CraftPlan& plan);
+Result<std::vector<FieldDiff>> migrate_craft(const Json& source, const Json& tmpl, Json& out_cfg,
+                                             const CraftPlan& plan);
 
 }  // namespace u1c

@@ -119,16 +119,16 @@ u1c::conv::SceneNode fill_scene_node(const u1c::Json& j, const std::string& wher
 
 #if U1C_FEATURE_CONVERT
 // ThreemfEngine vtable backing (include/u1c/threemf_engine.hpp): forwards to
-// the kernel free functions; options/report stay serialized strings so no
-// vendored-Json layout crosses the DLL boundary.
+// the kernel free functions; errors carry the public Json payload across the DLL boundary.
 namespace {
 class ThreemfEngineImpl final : public u1c::ThreemfEngine {
  public:
   std::string version() const override { return u1c::version(); }
 
   u1c::Result<void> init(const std::string& asset_root, const std::string& presets_dir) override {
-    if (asset_root.empty())
-      return u1c::fail(u1c::ErrKind::InvalidArgument, "asset root must not be empty");
+    if (asset_root.empty()) {
+      return u1c::fail(u1c::ErrorCode::InvalidAssetConfiguration, "asset root must not be empty");
+    }
     u1c::init(asset_root, presets_dir);  // static setup only, no IO, never throws
     return {};
   }
@@ -144,7 +144,7 @@ class ThreemfEngineImpl final : public u1c::ThreemfEngine {
       try {
         options = u1c::Json::parse(options_json);
       } catch (const std::exception& e) {  // malformed user data -> Parse (guarded would say Internal)
-        return u1c::fail(u1c::ErrKind::Parse, std::string("options_json: ") + e.what());
+        return u1c::fail(u1c::ErrorCode::MalformedInput, std::string("options_json: ") + e.what());
       }
     }
     return u1c::guarded([&]() -> u1c::Result<std::string> {
@@ -164,7 +164,7 @@ class ThreemfEngineImpl final : public u1c::ThreemfEngine {
         try {
           options = u1c::Json::parse(options_json);
         } catch (const u1c::Json::exception& e) {
-          return u1c::fail(u1c::ErrKind::Parse, std::string("options_json: ") + e.what());
+          return u1c::fail(u1c::ErrorCode::MalformedInput, std::string("options_json: ") + e.what());
         }
       }
       auto result = u1c::conv::threemf_to_document(source_path, options);
@@ -219,7 +219,7 @@ U1C_API char* U1C_CALL u1c_stl_to_3mf(const char* manifest_path, const char* out
   try {
     u1c::Result<u1c::Json> rep_r = u1c::conv::stl_to_3mf(manifest_path, out_path ? out_path : "");
     if (!rep_r) {
-      set_err(err_message, err_cap, rep_r.error().message.c_str());
+      set_err(err_message, err_cap, rep_r.error().message().c_str());
       return nullptr;
     }
     // replace handler: the report string may contain non-UTF-8 names from
@@ -288,7 +288,7 @@ U1C_API char* U1C_CALL u1c_glb_to_3mf_ex(const char* glb_path, const char* out_p
     u1c::Result<u1c::Json> rep_r = u1c::conv::glb_to_3mf(glb_path, out_path ? out_path : "",
                                                          options);
     if (!rep_r) {
-      set_err(err_message, err_cap, rep_r.error().message.c_str());
+      set_err(err_message, err_cap, rep_r.error().message().c_str());
       return nullptr;
     }
     // replace handler: the report string may contain non-UTF-8 names from
@@ -387,7 +387,7 @@ u1c_mesh_to_3mf(size_t mesh_count,               // >= 1
     }
     u1c::Result<u1c::Json> rep_r = u1c::conv::mesh_to_3mf(req);
     if (!rep_r) {
-      set_err(err_message, err_cap, rep_r.error().message.c_str());
+      set_err(err_message, err_cap, rep_r.error().message().c_str());
       return nullptr;
     }
     // replace handler: the report string may contain non-UTF-8 names from
@@ -534,7 +534,7 @@ U1C_API char* U1C_CALL u1c_mesh_to_3mf_json(const char* request_json, char* err_
     }
     u1c::Result<u1c::Json> rep_r = u1c::conv::mesh_to_3mf(req);
     if (!rep_r) {
-      set_err(err_message, err_cap, rep_r.error().message.c_str());
+      set_err(err_message, err_cap, rep_r.error().message().c_str());
       return nullptr;
     }
     // replace handler: the report string may contain non-UTF-8 names from
@@ -612,7 +612,7 @@ U1C_API char* U1C_CALL u1c_threemf_to_3mf(const char* request_json, char* err_me
     options.erase("output");
     u1c::Result<u1c::Json> rep_r = u1c::conv::threemf_to_3mf(source, output, options);
     if (!rep_r) {
-      set_err(err_message, err_cap, rep_r.error().message.c_str());
+      set_err(err_message, err_cap, rep_r.error().message().c_str());
       return nullptr;
     }
     // replace handler: the report string may contain non-UTF-8 names from
@@ -653,7 +653,7 @@ U1C_API int U1C_CALL u1c_probe_3mf(const char* path, char* err_message, size_t e
   try {
     u1c::Result<u1c::conv::ThreemfProbe> r = u1c::conv::probe_3mf(path);
     if (!r) {
-      set_err(err_message, err_cap, r.error().message.c_str());
+      set_err(err_message, err_cap, r.error().message().c_str());
       return -1;
     }
     return r.value().form == u1c::conv::SourceForm::Project ? 0 : 1;

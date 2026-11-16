@@ -54,23 +54,30 @@ void init(const std::string& asset_root, const std::string& presets_dir) {
 
 std::uint64_t generation() { return g_gen.load(); }
 
-const std::string& root() {
+Result<std::string> root() {
   // Lock-free fast path + locked re-check (init is only called early in the process)
   if (g_root.empty()) {
     std::lock_guard<std::mutex> lock(g_mu);
     if (g_root.empty()) {
-      throw Error(ErrKind::Init,
+      return fail(u1c::ErrorCode::NotInitialized,
                   "u1c not initialized: call u1c::init(asset_root) first (Python side: u1cext.init(repo root))");
     }
   }
   return g_root;
 }
 
-std::string presets_dir() {
-  if (g_presets_dir.empty()) return root() + "/presets/snapmaker";
-  if (!is_absolute_path(g_presets_dir))
-    throw Error(ErrKind::InvalidArgument,
+Result<std::string> presets_dir() {
+  if (g_presets_dir.empty()) {
+    auto path = root();
+    if (!path) {
+      return fail(path.error());
+    }
+    return path.value() + "/presets/snapmaker";
+  }
+  if (!is_absolute_path(g_presets_dir)) {
+    return fail(u1c::ErrorCode::InvalidAssetConfiguration,
                 "presets_dir must be an absolute path, got a relative path: " + g_presets_dir);
+  }
   return g_presets_dir;
 }
 

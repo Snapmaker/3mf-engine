@@ -1,6 +1,7 @@
 #include "converters/glb/paint.h"
 
 #include <array>
+#include <cassert>
 #include <cmath>
 #include <map>
 
@@ -74,6 +75,7 @@ void sample_uv(const TexSampler& s, double u, double v, double out[3]) {
 
 void quantize_palette(const std::vector<std::string>& tri_colors, size_t cap, double max_de,
                       std::vector<std::string>& palette, std::vector<uint8_t>& mapping) {
+  assert(cap >= 1 && cap <= 256);
   palette.clear();
   mapping.clear();
   mapping.reserve(tri_colors.size());
@@ -86,7 +88,9 @@ void quantize_palette(const std::vector<std::string>& tri_colors, size_t cap, do
       if (index.emplace(c, uniq.size()).second) uniq.push_back(c);
     if (uniq.size() <= cap) {
       palette = std::move(uniq);
-      for (const std::string& c : tri_colors) mapping.push_back(index[c]);
+      for (const std::string& c : tri_colors) {
+        mapping.push_back(static_cast<uint8_t>(index[c]));
+      }
       return;
     }
   }

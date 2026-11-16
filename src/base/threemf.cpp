@@ -45,11 +45,13 @@ void ThreemfDoc::remove(const std::string& name) {
 
 Result<Json> ThreemfDoc::get_json(const std::string& name) const {
   const std::string* text = get_text(name);
-  if (!text) return fail(ErrKind::Threemf, "entry missing: " + name);
+  if (!text) {
+    return fail(u1c::ErrorCode::Required3mfEntryMissing, "entry missing: " + name);
+  }
   try {
     return Json::parse(*text);
   } catch (const Json::exception&) {
-    return fail(ErrKind::Threemf, "entry " + name + " is not valid JSON");
+    return fail(u1c::ErrorCode::MalformedInput, "entry " + name + " is not valid JSON");
   }
 }
 
@@ -80,29 +82,28 @@ Result<ThreemfDoc> extract_zip(const char* bytes, size_t size, const std::string
   mz_zip_archive zip{};
   ThreemfDoc doc;
   if (!mz_zip_reader_init_mem(&zip, bytes, size, 0)) {
-    return fail(ErrKind::Threemf, "not a valid 3mf/zip" + at);
+    return fail(u1c::ErrorCode::Invalid3mfArchive, "not a valid 3mf/zip" + at);
   }
   mz_uint count = mz_zip_reader_get_num_files(&zip);
   for (mz_uint i = 0; i < count; ++i) {
     mz_zip_archive_file_stat stat{};
     if (!mz_zip_reader_file_stat(&zip, i, &stat)) {
       mz_zip_reader_end(&zip);
-      return fail(ErrKind::Threemf, "not a valid 3mf/zip" + at);
+      return fail(u1c::ErrorCode::Invalid3mfArchive, "not a valid 3mf/zip" + at);
     }
     if (stat.m_is_directory) continue;
     size_t esize = 0;
     void* data = mz_zip_reader_extract_to_heap(&zip, i, &esize, 0);
     if (!data) {
       mz_zip_reader_end(&zip);
-      return fail(ErrKind::Threemf, "not a valid 3mf/zip" + at);
+      return fail(u1c::ErrorCode::Invalid3mfArchive, "not a valid 3mf/zip" + at);
     }
     std::string name(stat.m_filename);
     if (doc.has(name)) {  // duplicate entries are not silently shadowed — a round trip would alter file content with no diagnostic
       mz_zip_reader_end(&zip);
       mz_free(data);
-      return fail(ErrKind::Threemf,
-                  "duplicate zip entry: " + name +
-                      (label.empty() ? std::string() : " in " + text::py_path_str(label)));
+      return fail(u1c::ErrorCode::Duplicate3mfEntry,
+                  "duplicate zip entry: " + name + (label.empty() ? std::string() : " in " + text::py_path_str(label)));
     }
     doc.set_text(std::move(name), std::string(static_cast<const char*>(data), esize));
     mz_free(data);
@@ -115,11 +116,11 @@ Result<ThreemfDoc> extract_zip(const char* bytes, size_t size, const std::string
 
 Result<ThreemfDoc> ThreemfDoc::load_raw(const std::string& path) {
   if (!fsio::exists(path)) {
-    return fail(ErrKind::Threemf, "file not found: " + text::py_path_str(path));
+    return fail(u1c::ErrorCode::InputFileNotFound, "file not found: " + text::py_path_str(path));
   }
   std::string bytes;
   if (!fsio::read_file(path, bytes)) {
-    return fail(ErrKind::Io, "unable to read file: " + text::py_path_str(path));
+    return fail(u1c::ErrorCode::InputReadFailed, "unable to read file: " + text::py_path_str(path));
   }
   return extract_zip(bytes.data(), bytes.size(), path);
 }
@@ -132,7 +133,7 @@ Result<ThreemfDoc> ThreemfDoc::load(const std::string& path) {
   Result<ThreemfDoc> doc = load_raw(path);
   if (!doc) return fail(doc.error());
   if (!doc.value().has(PROJECT_SETTINGS)) {
-    return fail(ErrKind::Threemf,
+    return fail(u1c::ErrorCode::Required3mfEntryMissing,
                 std::string(PROJECT_SETTINGS) + " missing — not an editable project 3mf");
   }
   return doc;
@@ -145,7 +146,7 @@ Result<ThreemfDoc> ThreemfDoc::load(const std::string& path) {
 Result<std::vector<uint8_t>> ThreemfDoc::pack() const {
   mz_zip_archive zip{};
   if (!mz_zip_writer_init_heap(&zip, 0, 0)) {
-    return fail(ErrKind::Io, "zip writer init failed");
+    return fail(u1c::ErrorCode::ArchiveCreationFailed, "zip writer init failed");
   }
   bool ok = true;
   for (const auto& [name, data] : entries) {
@@ -162,7 +163,9 @@ Result<std::vector<uint8_t>> ThreemfDoc::pack() const {
   void* out = nullptr;
   bool finalized = ok && mz_zip_writer_finalize_heap_archive(&zip, &out, &out_size) != 0;
   mz_zip_writer_end(&zip);
-  if (!finalized || !out) return fail(ErrKind::Io, "zip pack failed");
+  if (!finalized || !out) {
+    return fail(u1c::ErrorCode::ArchiveCreationFailed, "zip pack failed");
+  }
   std::vector<uint8_t> bytes(out_size);
   std::memcpy(bytes.data(), out, out_size);
   mz_free(out);
@@ -178,7 +181,9 @@ Result<void> ThreemfDoc::save(const std::string& path) const {
   bool written = fsio::write_file(
       path, std::string_view(reinterpret_cast<const char*>(packed.value().data()),
                              packed.value().size()));
-  if (!written) return fail(ErrKind::Io, "unable to write file: " + text::py_path_str(path));
+  if (!written) {
+    return fail(u1c::ErrorCode::OutputWriteFailed, "unable to write file: " + text::py_path_str(path));
+  }
   return {};
 }
 

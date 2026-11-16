@@ -1,6 +1,7 @@
 // Native shared-library interface: a C factory returns the ThreemfEngine vtable.
 // Hosts resolve the factory with GetProcAddress or dlsym.
 // Host and library must share the compiler, C++ standard-library ABI and runtime.
+// Error carries a typed code and message; rebuild both sides after changing its layout.
 // Document methods extend the vtable: rebuild and deploy host and library together.
 // The unchanged factory symbol alone does not detect an older interface.
 #pragma once

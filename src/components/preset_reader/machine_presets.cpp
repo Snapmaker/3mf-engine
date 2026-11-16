@@ -41,9 +41,13 @@ const std::set<std::string> MACHINE_OVERLAY_SKIP = {
 
 namespace {
 
-std::vector<MachinePreset> load_variants_or_throw() {
+Result<std::vector<MachinePreset>> load_variants() {
+  auto directory = assets::presets_dir();
+  if (!directory) {
+    return fail(directory.error());
+  }
   // Family nozzle variant loading: names like 'Snapmaker U1 (0.6 nozzle)' with instantiation:true
-  Json raw = presets::load_raw(assets::presets_dir() + "/machine");
+  Json raw = presets::load_raw(directory.value() + "/machine");
   std::vector<MachinePreset> out;
   for (auto it = raw.begin(); it != raw.end(); ++it) {  // raw itself is already in sorted name order
     const std::string& name = it.key();
@@ -74,8 +78,9 @@ std::vector<MachinePreset> load_variants_or_throw() {
     out.push_back(std::move(p));
   }
   if (out.empty()) {
-    throw Error(ErrKind::Init, "machine preset snapshot has no " + std::string(FAMILY) +
-                                   " family nozzle variants — check the snapshot under " + assets::presets_dir());
+    return fail(u1c::ErrorCode::RequiredMachinePresetMissing,
+                "machine preset snapshot has no " + std::string(FAMILY) +
+                    " family nozzle variants — check the snapshot under " + directory.value());
   }
   const std::string def = default_machine();
   for (const auto& v : out) {
@@ -83,27 +88,32 @@ std::vector<MachinePreset> load_variants_or_throw() {
       return out;
     }
   }
-  throw Error(ErrKind::Init, "machine preset snapshot is missing default variant: " + def +
-                                 " — check the snapshot under " + assets::presets_dir());
+  return fail(u1c::ErrorCode::RequiredMachinePresetMissing,
+              "machine preset snapshot is missing default variant: " + def + " — check the snapshot under " +
+                  directory.value());
 }
 
-const std::vector<MachinePreset>& variants_impl() {
+Result<const std::vector<MachinePreset>*> variants_impl() {
   // Generation invalidation: rebuild from the new snapshot after init re-points root/presets_dir (same convention as presets::fil_tables)
   static std::mutex mtx;
-  static std::uint64_t built = UINT64_MAX;  // force load even without init → throws Init
+  static std::uint64_t built = UINT64_MAX;  // force load even without init → returns Init
   static std::vector<MachinePreset> v;
   std::lock_guard<std::mutex> lock(mtx);
   if (built != assets::generation()) {
-    v = load_variants_or_throw();
+    auto loaded = load_variants();
+    if (!loaded) {
+      return fail(loaded.error());
+    }
+    v = std::move(loaded).value();
     built = assets::generation();
   }
-  return v;
+  return &v;
 }
 
 // nozzle → variant (same diameter: the later one overrides the earlier)
-const MachinePreset* by_nozzle(const std::string& nozzle) {
+const MachinePreset* by_nozzle(const std::vector<MachinePreset>& table, const std::string& nozzle) {
   const MachinePreset* found = nullptr;
-  for (const auto& v : variants_impl()) {
+  for (const auto& v : table) {
     if (v.nozzle == nozzle) {
       found = &v;
     }
@@ -126,21 +136,31 @@ std::string norm_nozzle(std::string_view s) {
   return fmt::g(val);
 }
 
-const std::vector<MachinePreset>& variants() { return variants_impl(); }
+Result<const std::vector<MachinePreset>*> variants() { return variants_impl(); }
 
-const MachinePreset* lookup(const std::string& machine_id) {
-  for (const auto& v : variants_impl()) {
+Result<const MachinePreset*> lookup(const std::string& machine_id) {
+  auto loaded = variants_impl();
+  if (!loaded) {
+    return fail(loaded.error());
+  }
+  const auto& table = *loaded.value();
+  for (const auto& v : table) {
     if (v.id == machine_id) {
       return &v;
     }
   }
-  return nullptr;
+  return static_cast<const MachinePreset*>(nullptr);
 }
 
-std::vector<std::string> variant_nozzles() {
+Result<std::vector<std::string>> variant_nozzles() {
+  auto loaded = variants_impl();
+  if (!loaded) {
+    return fail(loaded.error());
+  }
+  const auto& table = *loaded.value();
   // dedupe keys, then sort ascending by float (stable sort)
   std::vector<std::string> nozzles;
-  for (const auto& v : variants_impl()) {
+  for (const auto& v : table) {
     bool seen = false;
     for (const auto& n : nozzles) {
       if (n == v.nozzle) {
@@ -158,7 +178,7 @@ std::vector<std::string> variant_nozzles() {
   return nozzles;
 }
 
-Json resolved_config(const std::string& machine_id) {
+Result<Json> resolved_config(const std::string& machine_id) {
   static std::map<std::string, Json> cache;
   static std::mutex mtx;
   static std::uint64_t built = UINT64_MAX;  // force the load path even without init
@@ -170,7 +190,11 @@ Json resolved_config(const std::string& machine_id) {
   auto it = cache.find(machine_id);
   if (it == cache.end()) {
     Json cfg = Json::object();
-    if (const MachinePreset* m = lookup(machine_id)) {
+    auto found = lookup(machine_id);
+    if (!found) {
+      return fail(found.error());
+    }
+    if (const MachinePreset* m = found.value()) {
       cfg = m->config;
     }
     it = cache.emplace(machine_id, std::move(cfg)).first;
@@ -178,13 +202,18 @@ Json resolved_config(const std::string& machine_id) {
   return it->second;
 }
 
-MachinePreset variant_for_nozzle(const std::string& nozzle, std::vector<std::string>* warnings) {
+Result<MachinePreset> variant_for_nozzle(const std::string& nozzle, std::vector<std::string>* warnings) {
+  auto loaded = variants_impl();
+  if (!loaded) {
+    return fail(loaded.error());
+  }
+  const auto& table = *loaded.value();
   std::string n = norm_nozzle(nozzle);
-  if (const MachinePreset* exact = by_nozzle(n)) {
+  if (const MachinePreset* exact = by_nozzle(table, n)) {
     return *exact;
   }
   if (n.empty()) {
-    const MachinePreset* target = by_nozzle(DEFAULT_NOZZLE);
+    const MachinePreset* target = by_nozzle(table, DEFAULT_NOZZLE);
     if (warnings) {
       warnings->push_back("source nozzle diameter not recognized, falling back to default " +
                           std::string(DEFAULT_NOZZLE) + " (" + target->id + ")");
@@ -196,7 +225,7 @@ MachinePreset variant_for_nozzle(const std::string& nozzle, std::vector<std::str
   const MachinePreset* best = nullptr;
   std::pair<double, double> best_key{0, 0};
   bool first = true;
-  for (const auto& v : variants_impl()) {
+  for (const auto& v : table) {
     double vn = presets::py_float(v.nozzle).value_or(0.0);
     std::pair<double, double> key{std::abs(vn - fn), vn};
     if (first || key < best_key) {

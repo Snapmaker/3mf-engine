@@ -191,9 +191,9 @@ bool same_entries_masked(const u1c::ThreemfDoc& a, const u1c::ThreemfDoc& b) {
 // Buffer output written to disk then loaded (entry comparison/validity checks all go through ThreemfDoc::load)
 u1c::Result<u1c::ThreemfDoc> load_buffer(const std::string& path,
                                          const std::vector<uint8_t>& bytes) {
-  if (!u1c::fsio::write_file(
-          path, std::string_view(reinterpret_cast<const char*>(bytes.data()), bytes.size())))
-    return u1c::fail(u1c::ErrKind::Io, "failed to write buffer: " + path);
+  if (!u1c::fsio::write_file(path, std::string_view(reinterpret_cast<const char*>(bytes.data()), bytes.size()))) {
+    return u1c::fail(u1c::ErrorCode::OutputWriteFailed, "failed to write buffer: " + path);
+  }
   return u1c::ThreemfDoc::load(path);
 }
 
@@ -216,8 +216,7 @@ int main(int argc, char** argv) {
   // 1. Single binary STL part
   u1c::Result<u1c::conv::ThreemfBuffer> b1 =
       u1c::conv::stl_to_3mf_buffer(one(make_binary_stl(tris)));
-  check(b1.has_value(), "single-part binary STL converts",
-        b1.has_value() ? "" : b1.error().message);
+  check(b1.has_value(), "single-part binary STL converts", b1.has_value() ? "" : b1.error().message());
   if (!b1) {
     std::printf("\nFAILED: %d\n", g_failed + 1);
     return 2;
@@ -240,7 +239,7 @@ int main(int argc, char** argv) {
         "settings defaults (nozzle 0.4 / Generic PLA)");
   u1c::Result<u1c::ThreemfDoc> doc1 = load_buffer(tmp + "/bin.3mf", b1.value().data);
   check(doc1.has_value(), "buffer opens with ThreemfDoc::load after being written to disk",
-        doc1.has_value() ? "" : doc1.error().message);
+        doc1.has_value() ? "" : doc1.error().message());
   if (doc1.has_value())
     check(doc1.value().has("3D/3dmodel.model") &&
               doc1.value().has("Metadata/project_settings.config") &&
@@ -252,7 +251,7 @@ int main(int argc, char** argv) {
   {
     u1c::Result<u1c::conv::ThreemfBuffer> b2 =
         u1c::conv::stl_to_3mf_buffer(one(make_ascii_stl(tris)));
-    check(b2.has_value(), "ASCII STL converts", b2.has_value() ? "" : b2.error().message);
+    check(b2.has_value(), "ASCII STL converts", b2.has_value() ? "" : b2.error().message());
     if (b2.has_value() && doc1.has_value()) {
       u1c::Result<u1c::ThreemfDoc> doc2 = load_buffer(tmp + "/ascii.3mf", b2.value().data);
       check(doc2.has_value() && same_entries(doc1.value(), doc2.value()),
@@ -285,7 +284,7 @@ int main(int argc, char** argv) {
       req.nodes.push_back(leaf);
     }
     u1c::Result<u1c::conv::ThreemfBuffer> r = u1c::conv::stl_to_3mf_buffer(req);
-    check(r.has_value(), "multi-part multi-plate converts", r.has_value() ? "" : r.error().message);
+    check(r.has_value(), "multi-part multi-plate converts", r.has_value() ? "" : r.error().message());
     if (r.has_value()) {
       const u1c::Json& rp = r.value().report;
       auto plate_of = [&](const char* name) -> int {
@@ -322,16 +321,11 @@ int main(int argc, char** argv) {
     u1c::conv::StlRequest req;
     req.assets.push_back({make_binary_stl(tris), "", ""});
     u1c::Result<u1c::conv::ThreemfBuffer> r = u1c::conv::stl_to_3mf_buffer(req);
-    check(r.has_value() && r.value().report["models"][0].value("name", std::string()) ==
-                                "stl_1" &&
+    check(r.has_value() && r.value().report["models"][0].value("name", std::string()) == "stl_1" &&
               r.value().report["models"][0].value("object_name", std::string()) == "stl_1",
-          "empty name defaults to stl_1 (name/object_name)",
-          r.has_value() ? "" : r.error().message);
-    check(r.has_value() && r.value().report["filament_slots"][0].value("color",
-                                                                       std::string()) ==
-                                "#808080",
-          "empty color defaults to #808080 (filament_slots)",
-          r.has_value() ? "" : r.error().message);
+          "empty name defaults to stl_1 (name/object_name)", r.has_value() ? "" : r.error().message());
+    check(r.has_value() && r.value().report["filament_slots"][0].value("color", std::string()) == "#808080",
+          "empty color defaults to #808080 (filament_slots)", r.has_value() ? "" : r.error().message());
   }
 
   // 6. Degenerate triangle: one triangle with coincident vertices → dropped count
@@ -340,36 +334,31 @@ int main(int argc, char** argv) {
     t.push_back(Tri{});  // all three vertices (0,0,0) — degenerate
     u1c::Result<u1c::conv::ThreemfBuffer> r =
         u1c::conv::stl_to_3mf_buffer(one(make_binary_stl(t)));
-    check(r.has_value() &&
-              r.value().report["models"][0].value("dropped_degenerate", 0) == 1 &&
+    check(r.has_value() && r.value().report["models"][0].value("dropped_degenerate", 0) == 1 &&
               r.value().report["models"][0].value("triangles", 0) == 12,
-          "degenerate triangle filtering count (kept 12 / dropped 1)",
-          r.has_value() ? "" : r.error().message);
+          "degenerate triangle filtering count (kept 12 / dropped 1)", r.has_value() ? "" : r.error().message());
   }
 
   // 7. Negative cases
   auto expect_err = [&](const u1c::conv::StlRequest& req, u1c::ErrKind kind,
                         const char* needle, const char* what) {
     u1c::Result<u1c::conv::ThreemfBuffer> e = u1c::conv::stl_to_3mf_buffer(req);
-    check(!e && e.error().kind == kind &&
-              e.error().message.find(needle) != std::string::npos,
-          what, e.has_value() ? "" : e.error().message);
+    check(!e && e.error().kind() == kind && e.error().message().find(needle) != std::string::npos, what,
+          e.has_value() ? "" : e.error().message());
   };
   {
     u1c::conv::StlRequest req;  // empty assets
-    expect_err(req, u1c::ErrKind::InvalidArgument, "assets: must be a non-empty array",
-               "negative: empty assets errors");
+    expect_err(req, u1c::ErrKind::Parse, "assets: must be a non-empty array", "negative: empty assets errors");
   }
   {
     u1c::conv::StlRequest req = one(make_binary_stl(tris));
     req.assets[0].name = "a/b";
-    expect_err(req, u1c::ErrKind::InvalidArgument, "illegal characters",
-               "negative: name with a path separator errors");
+    expect_err(req, u1c::ErrKind::Parse, "illegal characters", "negative: name with a path separator errors");
   }
   {
     u1c::conv::StlRequest req = one(make_binary_stl(tris));
     req.assets.push_back({make_binary_stl(tris), "box", "#00ff00"});
-    expect_err(req, u1c::ErrKind::InvalidArgument, "duplicate model name", "negative: duplicate name errors");
+    expect_err(req, u1c::ErrKind::Parse, "duplicate model name", "negative: duplicate name errors");
   }
   {
     u1c::conv::StlRequest req = one(make_binary_stl(tris));
@@ -383,7 +372,7 @@ int main(int argc, char** argv) {
     leaf.resource = 0;
     leaf.plate = u1c::conv::PlateId{2};
     req.nodes.push_back(leaf);
-    expect_err(req, u1c::ErrKind::InvalidArgument, "plate numbers must be contiguous starting from 1",
+    expect_err(req, u1c::ErrKind::Parse, "plate numbers must be contiguous starting from 1",
                "negative: single part with plate 2 errors (plate 1 missing)");
   }
   {
@@ -396,7 +385,7 @@ int main(int argc, char** argv) {
       leaf.plate = u1c::conv::PlateId{i == 0 ? 1u : 3u};
       req.nodes.push_back(leaf);
     }
-    expect_err(req, u1c::ErrKind::InvalidArgument, "plate numbers must be contiguous starting from 1",
+    expect_err(req, u1c::ErrKind::Parse, "plate numbers must be contiguous starting from 1",
                "negative: plate number skip (1+3) errors");
   }
   {
@@ -428,7 +417,7 @@ int main(int argc, char** argv) {
   {
     u1c::conv::StlRequest req = one(make_binary_stl(tris));
     req.unit = "furlong";
-    expect_err(req, u1c::ErrKind::InvalidArgument, "unknown unit", "negative: unknown unit errors");
+    expect_err(req, u1c::ErrKind::Parse, "unknown unit", "negative: unknown unit errors");
   }
 
   // 8. nodes assembly surface (semantics same as mesh_to_3mf): groups / transforms / plate numbers / instance reuse + comparison
@@ -460,7 +449,7 @@ int main(int argc, char** argv) {
     };
 
     u1c::Result<u1c::conv::ThreemfBuffer> nb = u1c::conv::stl_to_3mf_buffer(nreq());
-    check(nb.has_value(), "8 nodes form converts", nb.has_value() ? "" : nb.error().message);
+    check(nb.has_value(), "8 nodes form converts", nb.has_value() ? "" : nb.error().message());
     if (nb.has_value()) {
       // File-version control group: an equivalent v2 manifest (same tree shape; bolt unreferenced → top-level standalone)
       u1c::Json mf = u1c::Json{
@@ -493,7 +482,7 @@ int main(int argc, char** argv) {
       u1c::fsio::write_file(dir + "/manifest.json", mf.dump());
       std::string fout = dir + "/out.3mf";
       u1c::Result<u1c::Json> fr = u1c::conv::stl_to_3mf(dir + "/manifest.json", fout);
-      check(fr.has_value(), "8 file-version control group succeeds", fr.has_value() ? "" : fr.error().message);
+      check(fr.has_value(), "8 file-version control group succeeds", fr.has_value() ? "" : fr.error().message());
       if (fr.has_value()) {
         u1c::Result<u1c::ThreemfDoc> fd = u1c::ThreemfDoc::load(fout);
         u1c::Result<u1c::ThreemfDoc> bd =
@@ -537,14 +526,13 @@ int main(int argc, char** argv) {
       u1c::conv::StlRequest req = nreq();
       u1c::conv::SceneNode empty;  // neither resource nor children
       req.nodes[0].children.push_back(empty);
-      expect_err(req, u1c::ErrKind::InvalidArgument,
-                 "node must reference resource or contain children", "8 negative: empty node errors");
+      expect_err(req, u1c::ErrKind::Parse, "node must reference resource or contain children",
+                 "8 negative: empty node errors");
     }
     {
       u1c::conv::StlRequest req = nreq();
       req.nodes[0].children[1].resource = 3;  // out of range (assets count 3)
-      expect_err(req, u1c::ErrKind::InvalidArgument, "index out of range",
-                 "8 negative: resource index out of range errors");
+      expect_err(req, u1c::ErrKind::Parse, "index out of range", "8 negative: resource index out of range errors");
     }
     {
       u1c::conv::StlRequest req = nreq();
@@ -552,13 +540,13 @@ int main(int argc, char** argv) {
       leaf.resource = 2;
       leaf.name = "renamed";
       req.nodes.push_back(leaf);
-      expect_err(req, u1c::ErrKind::InvalidArgument, "leaf nodes do not carry a name",
+      expect_err(req, u1c::ErrKind::Parse, "leaf nodes do not carry a name",
                  "8 negative: leaf node carrying a name errors");
     }
     {
       u1c::conv::StlRequest req = nreq();
       req.nodes[0].name = "body";  // group name collides with an asset name
-      expect_err(req, u1c::ErrKind::InvalidArgument, "assets: duplicate model name: body",
+      expect_err(req, u1c::ErrKind::Parse, "assets: duplicate model name: body",
                  "8 negative: group name duplicating an asset name errors");
     }
     {
@@ -568,14 +556,14 @@ int main(int argc, char** argv) {
       top2.resource = 0;
       req.nodes.push_back(top1);
       req.nodes.push_back(top2);
-      expect_err(req, u1c::ErrKind::InvalidArgument, "referenced by multiple top-level nodes",
+      expect_err(req, u1c::ErrKind::Parse, "referenced by multiple top-level nodes",
                  "8 negative: duplicate top-level reference errors");
     }
     {
       u1c::conv::StlRequest req = nreq();
       // plate number beyond int range (uint32_t wraps to negative → caught by the same error face)
       req.nodes[0].children[0].plate = u1c::conv::PlateId{4294967295u};
-      expect_err(req, u1c::ErrKind::InvalidArgument, "must be an integer >=1",
+      expect_err(req, u1c::ErrKind::Parse, "must be an integer >=1",
                  "8 negative: node plate number out of range errors");
     }
   }
@@ -617,7 +605,7 @@ int main(int argc, char** argv) {
       return req;
     };
     u1c::Result<u1c::conv::ThreemfBuffer> pb = u1c::conv::stl_to_3mf_buffer(preq());
-    check(pb.has_value(), "9 property request converts", pb.has_value() ? "" : pb.error().message);
+    check(pb.has_value(), "9 property request converts", pb.has_value() ? "" : pb.error().message());
     if (pb.has_value()) {
       // File-version control group: an equivalent v2 manifest (same tree with property)
       u1c::Json mf = u1c::Json{
@@ -651,7 +639,7 @@ int main(int argc, char** argv) {
       wstl("bolt.stl", bolt_b);
       u1c::fsio::write_file(dir + "/manifest.json", mf.dump());
       u1c::Result<u1c::Json> fr = u1c::conv::stl_to_3mf(dir + "/manifest.json", dir + "/out.3mf");
-      check(fr.has_value(), "9 file-version control group succeeds", fr.has_value() ? "" : fr.error().message);
+      check(fr.has_value(), "9 file-version control group succeeds", fr.has_value() ? "" : fr.error().message());
       if (fr.has_value()) {
         u1c::Result<u1c::ThreemfDoc> fd = u1c::ThreemfDoc::load(dir + "/out.3mf");
         u1c::Result<u1c::ThreemfDoc> bd = load_buffer(tmp + "/prop_from_buffer.3mf", pb.value().data);
@@ -677,7 +665,7 @@ int main(int argc, char** argv) {
                     u1c::Json{{"wall_loops", "4"}},
             "9 report parts[].property: per-instance properties on multi-instance edges, no key emitted when absent");
       u1c::Result<u1c::ThreemfDoc> doc = load_buffer(tmp + "/prop_stl.3mf", pb.value().data);
-      check(doc.has_value(), "9 property output loads", doc.has_value() ? "" : doc.error().message);
+      check(doc.has_value(), "9 property output loads", doc.has_value() ? "" : doc.error().message());
       if (doc.has_value()) {
         const std::string* ms = doc.value().get_text(u1c::MODEL_SETTINGS);
         // Leading indent marks the block position (\n-anchored): rows inside
@@ -710,7 +698,7 @@ int main(int argc, char** argv) {
       root.children.push_back(inner);
       req.nodes.push_back(root);
       u1c::Result<u1c::conv::ThreemfBuffer> nb = u1c::conv::stl_to_3mf_buffer(req);
-      check(nb.has_value(), "9 nested group property request succeeds", nb.has_value() ? "" : nb.error().message);
+      check(nb.has_value(), "9 nested group property request succeeds", nb.has_value() ? "" : nb.error().message());
       if (nb.has_value()) {
         const u1c::Json& rp = nb.value().report;
         bool warned = false;
@@ -757,10 +745,10 @@ int main(int argc, char** argv) {
     u1c::conv::StlRequest req = one(make_binary_stl(tris));
     req.options = u1c::Json{{"space_info", si}};
     u1c::Result<u1c::conv::ThreemfBuffer> r = u1c::conv::stl_to_3mf_buffer(req);
-    check(r.has_value(), "10 space_info converts", r.has_value() ? "" : r.error().message);
+    check(r.has_value(), "10 space_info converts", r.has_value() ? "" : r.error().message());
     if (r.has_value()) {
       u1c::Result<u1c::ThreemfDoc> doc = load_buffer(tmp + "/space.3mf", r.value().data);
-      check(doc.has_value(), "10 output loads", doc.has_value() ? "" : doc.error().message);
+      check(doc.has_value(), "10 output loads", doc.has_value() ? "" : doc.error().message());
       if (doc.has_value()) {
         size_t pos = doc.value().entries.size();
         for (size_t i = 0; i < doc.value().entries.size(); ++i)
@@ -771,7 +759,7 @@ int main(int argc, char** argv) {
               "10 entry position = after model_settings, before _rels/.rels");
         u1c::Result<u1c::Json> got = doc.value().get_json("Metadata/space_info.json");
         check(got.has_value() && got.value() == si, "10 content passed through whole (extendInfo)",
-              got.has_value() ? "" : got.error().message);
+              got.has_value() ? "" : got.error().message());
       }
     }
     if (doc1.has_value())

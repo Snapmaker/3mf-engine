@@ -33,12 +33,15 @@ using namespace u1c::conv::detail;
 // with stl_to_3mf).
 Result<Json> run_mesh(const MeshRequest& req, const std::string& out,
                       std::vector<uint8_t>* out_buf) {
-  if (req.meshes.empty())
-    return fail(ErrKind::InvalidArgument, "meshes: must be a non-empty array");
-  if (!known_unit(req.unit))
-    return fail(ErrKind::InvalidArgument, "unit: unknown unit: " + req.unit);
-  if (!req.options.is_object())
-    return fail(ErrKind::InvalidArgument, "options: must be an object");
+  if (req.meshes.empty()) {
+    return fail(u1c::ErrorCode::EmptyModel, "meshes: must be a non-empty array");
+  }
+  if (!known_unit(req.unit)) {
+    return fail(u1c::ErrorCode::UnsupportedInputFeature, "unit: unknown unit: " + req.unit);
+  }
+  if (!req.options.is_object()) {
+    return fail(u1c::ErrorCode::InvalidOptionType, "options: must be an object");
+  }
   Settings st;
   if (!req.options.empty()) {
     // Key domain adjudicated entirely by the table (slot keys + direct-write
@@ -60,37 +63,44 @@ Result<Json> run_mesh(const MeshRequest& req, const std::string& out,
     const MeshData& d = req.meshes[i];
     std::string name = d.name.empty() ? "mesh_" + std::to_string(i + 1) : d.name;
     std::string where = "meshes[" + std::to_string(i) + "]";
-    if (!valid_object_name(name))
-      return fail(ErrKind::InvalidArgument,
-                  where + ".name: name is empty or contains illegal characters "
-                          "(control chars and \\ / : * ? \" < > |): " + name);
+    if (!valid_object_name(name)) {
+      return fail(u1c::ErrorCode::InvalidSceneStructure, where +
+                                                             ".name: name is empty or contains illegal characters "
+                                                             "(control chars and \\ / : * ? \" < > |): " +
+                                                             name);
+    }
     for (const AssetEntry& e : sc.assets)
-      if (e.name == name)
-        return fail(ErrKind::InvalidArgument, "meshes: duplicate model name: " + name);
+      if (e.name == name) {
+        return fail(u1c::ErrorCode::InvalidSceneStructure, "meshes: duplicate model name: " + name);
+      }
     std::string color = d.color.empty() ? "#808080" : d.color;
-    if (!is_hex6_color(color))
-      return fail(ErrKind::InvalidArgument, where + ".color: color must look like #RRGGBB");
-    if (d.pos.size() % 3 != 0)
-      return fail(ErrKind::InvalidArgument,
+    if (!is_hex6_color(color)) {
+      return fail(u1c::ErrorCode::InvalidOptionValue, where + ".color: color must look like #RRGGBB");
+    }
+    if (d.pos.size() % 3 != 0) {
+      return fail(u1c::ErrorCode::InvalidGeometry,
                   where + ".positions: vertex coordinate count must be a multiple of 3");
-    if (d.idx.size() % 3 != 0)
-      return fail(ErrKind::InvalidArgument,
-                  where + ".indices: triangle index count must be a multiple of 3");
+    }
+    if (d.idx.size() % 3 != 0) {
+      return fail(u1c::ErrorCode::InvalidGeometry, where + ".indices: triangle index count must be a multiple of 3");
+    }
     for (float v : d.pos)
-      if (!std::isfinite(v))
-        return fail(ErrKind::InvalidArgument,
-                    where + ".positions: non-finite coordinate (NaN/Inf)");
+      if (!std::isfinite(v)) {
+        return fail(u1c::ErrorCode::InvalidGeometry, where + ".positions: non-finite coordinate (NaN/Inf)");
+      }
     const size_t nv = d.pos.size() / 3;
     size_t kept = 0;
     for (size_t t = 0; t + 2 < d.idx.size(); t += 3) {
       uint32_t a = d.idx[t], b = d.idx[t + 1], c = d.idx[t + 2];
-      if (a >= nv || b >= nv || c >= nv)
-        return fail(ErrKind::InvalidArgument,
+      if (a >= nv || b >= nv || c >= nv) {
+        return fail(u1c::ErrorCode::InvalidGeometry,
                     where + ".indices: index out of range (vertex count " + std::to_string(nv) + ")");
+      }
       if (a != b && b != c && a != c) ++kept;  // 3MF MUST: v1/v2/v3 pairwise distinct
     }
-    if (kept == 0)
-      return fail(ErrKind::InvalidArgument, where + ": no valid triangles (empty mesh or all degenerate)");
+    if (kept == 0) {
+      return fail(u1c::ErrorCode::EmptyModel, where + ": no valid triangles (empty mesh or all degenerate)");
+    }
     sc.assets.push_back(AssetEntry{std::move(name), std::move(color)});
   }
 
@@ -126,16 +136,21 @@ Result<Json> run_mesh(const MeshRequest& req, const std::string& out,
 
 // On-disk exit: output is required (no manifest directory to default from)
 Result<Json> mesh_to_3mf_impl(const MeshRequest& req) {
-  if (req.output.empty())
-    return fail(ErrKind::InvalidArgument, "output: must be non-empty (in-memory mesh input has no manifest directory default)");
+  if (req.output.empty()) {
+    return fail(u1c::ErrorCode::InvalidOutputPath,
+                "output: must be non-empty (in-memory mesh input has no manifest directory default)");
+  }
   return run_mesh(req, req.output, nullptr);
 }
 
 // In-memory output exit: output must be empty (the artifact is in the return
 // value data; for on-disk intent use mesh_to_3mf)
 Result<ThreemfBuffer> mesh_to_3mf_buffer_impl(const MeshRequest& req) {
-  if (!req.output.empty())
-    return fail(ErrKind::InvalidArgument, "output: must be empty (the in-memory output version does not write to disk; the artifact is in the return value data)");
+  if (!req.output.empty()) {
+    return fail(u1c::ErrorCode::InvalidOutputPath,
+                "output: must be empty (the in-memory output version does not write to disk; the artifact is in the "
+                "return value data)");
+  }
   std::vector<uint8_t> data;
   Result<Json> rep = run_mesh(req, std::string(), &data);
   if (!rep) return fail(rep.error());

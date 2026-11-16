@@ -201,15 +201,22 @@ Result<void> reject_nonfinite_geometry(const ThreemfDoc& doc) {
         if (bad) found = std::string(tag) + " " + std::string(name) + "=\"" + std::string(value) + "\"";
       });
     });
-    if (found) return fail(ErrKind::Parse, "non-finite geometry in " + entry_name + ": " + *found);
+    if (found) {
+      return fail(u1c::ErrorCode::InvalidGeometry, "non-finite geometry in " + entry_name + ": " + *found);
+    }
   }
   return {};
 }
 
-void warn_material_substitutions(const std::vector<fil::SourceSlot>& slots, const std::vector<std::string>& preset_ids,
-                                 const Json& source_cfg, std::vector<std::string>& warnings) {
+Result<void> warn_material_substitutions(const std::vector<fil::SourceSlot>& slots,
+                                         const std::vector<std::string>& preset_ids, const Json& source_cfg,
+                                         std::vector<std::string>& warnings) {
   for (size_t i = 0; i < slots.size() && i < preset_ids.size(); ++i) {
-    const presets::FilamentPreset* preset = presets::find_fil_preset(preset_ids[i]);
+    auto preset_result = presets::find_fil_preset(preset_ids[i]);
+    if (!preset_result) {
+      return fail(preset_result.error());
+    }
+    const presets::FilamentPreset* preset = preset_result.value();
     if (!preset) continue;
     const std::string filament = "filament " + std::to_string(slots[i].index + 1);
     const std::string source_name = source_preset_name(source_cfg, slots[i].index);
@@ -225,6 +232,7 @@ void warn_material_substitutions(const std::vector<fil::SourceSlot>& slots, cons
       warnings.push_back(filament + " (" + slots[i].type_raw + ") has no matching preset; using " + preset->id + " (" +
                          preset->category + "), please review");
   }
+  return {};
 }
 
 }  // namespace u1c::validation

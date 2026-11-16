@@ -233,35 +233,54 @@ Result<ResolvedSettings> resolve_settings(const Settings& s,
   // Nozzle diameter tier -> machine variant (validate first, then exact
   // match; no "nearest fallback" path)
   std::string nozzle = mpres::norm_nozzle(s.nozzle);
-  std::vector<std::string> nozzles = mpres::variant_nozzles();
-  if (nozzle.empty() ||
-      std::find(nozzles.begin(), nozzles.end(), nozzle) == nozzles.end())
-    return fail(ErrKind::InvalidArgument, "manifest settings.nozzle: unknown nozzle diameter " +
-                                              s.nozzle + " (options: " + join("/", nozzles) + ")");
-  out.machine = mpres::variant_for_nozzle(nozzle);
+  auto nozzles_result = mpres::variant_nozzles();
+  if (!nozzles_result) {
+    return fail(nozzles_result.error());
+  }
+  auto nozzles = std::move(nozzles_result).value();
+  if (nozzle.empty() || std::find(nozzles.begin(), nozzles.end(), nozzle) == nozzles.end()) {
+    return fail(u1c::ErrorCode::InvalidOptionValue, "manifest settings.nozzle: unknown nozzle diameter " + s.nozzle +
+                                                        " (options: " + join("/", nozzles) + ")");
+  }
+  auto machine = mpres::variant_for_nozzle(nozzle);
+  if (!machine) {
+    return fail(machine.error());
+  }
+  out.machine = std::move(machine).value();
 
   // Process preset: an explicit one is looked up strictly within that
   // machine's tier; the default first tries "0.20mm Standard@machine"
   // (exists only for the 0.4 variant), falling back to the machine's
   // default_print_profile with a warning
   if (!s.process_preset.empty()) {
-    out.process = ppres::lookup(s.process_preset, out.machine.id);
-    if (!out.process)
-      return fail(ErrKind::InvalidArgument,
-                  "manifest settings.process_preset: unknown or incompatible process preset: " +
-                      s.process_preset + " (machine " + out.machine.id + ")");
+    auto process_result_1 = ppres::require_preset(s.process_preset, out.machine.id);
+    if (!process_result_1) {
+      return fail(process_result_1.error());
+    }
+    out.process = process_result_1.value();
+
   } else {
-    out.process = ppres::lookup("0.20mm Standard @" + out.machine.id, out.machine.id);
+    auto process_result_2 = ppres::lookup("0.20mm Standard @" + out.machine.id, out.machine.id);
+    if (!process_result_2) {
+      return fail(process_result_2.error());
+    }
+    out.process = process_result_2.value();
     if (!out.process) {
-      out.process = ppres::lookup(out.machine.default_print_profile, out.machine.id);
+      auto process_result_3 = ppres::lookup(out.machine.default_print_profile, out.machine.id);
+      if (!process_result_3) {
+        return fail(process_result_3.error());
+      }
+      out.process = process_result_3.value();
       if (out.process)
         warnings.push_back("machine " + out.machine.id + " has no '0.20mm Standard' profile, falling back to default profile " +
                            out.machine.default_print_profile);
     }
   }
-  if (!out.process)
-    return fail(ErrKind::InvalidArgument, "manifest settings.process_preset: machine " +
-                                              out.machine.id + " has no usable process preset (preset snapshot abnormal)");
+  if (!out.process) {
+    return fail(u1c::ErrorCode::RequiredProcessPresetMissing,
+                "manifest settings.process_preset: machine " + out.machine.id +
+                    " has no usable process preset (preset snapshot abnormal)");
+  }
 
   // Filament preset: when incompatible with the machine, mirror the fallback
   // chain of fil::preset_for steps 2/3 -- step 2: the same-family nozzle
@@ -272,10 +291,15 @@ Result<ResolvedSettings> resolve_settings(const Settings& s,
   // special Support/Breakaway/Benchy entries, Snapmaker brand preferred); if
   // still none, keep the original preset's parameters (step 4, same
   // semantics)
-  const presets::FilamentPreset* fp = presets::find_fil_preset(s.filament_preset);
-  if (!fp)
-    return fail(ErrKind::InvalidArgument, "manifest settings.filament_preset: unknown filament preset: " +
-                                              s.filament_preset);
+  auto fp_result = presets::find_fil_preset(s.filament_preset);
+  if (!fp_result) {
+    return fail(fp_result.error());
+  }
+  const presets::FilamentPreset* fp = fp_result.value();
+  if (!fp) {
+    return fail(u1c::ErrorCode::UnknownFilamentPreset,
+                "manifest settings.filament_preset: unknown filament preset: " + s.filament_preset);
+  }
   out.filament_id = fp->id;
   auto compat_with = [&](const presets::FilamentPreset& p) {
     return std::find(p.compatible_printers.begin(), p.compatible_printers.end(),
@@ -284,8 +308,11 @@ Result<ResolvedSettings> resolve_settings(const Settings& s,
   if (!compat_with(*fp)) {
     // Step 2: the same-family nozzle variant (resolution shared with the 3mf
     // path; family semantics see presets::resolve_compatible)
-    if (std::optional<std::string> sib =
-            presets::resolve_compatible(fp->id, out.machine.id)) {
+    auto sibling = presets::resolve_compatible(fp->id, out.machine.id);
+    if (!sibling) {
+      return fail(sibling.error());
+    }
+    if (std::optional<std::string> sib = sibling.value()) {
       out.filament_id = *sib;
       warnings.push_back("preset " + fp->id + " is incompatible with " + out.machine.id +
                          ", switching to the same-family nozzle variant " + *sib);
@@ -293,10 +320,15 @@ Result<ResolvedSettings> resolve_settings(const Settings& s,
       // Step 3: a compatible preset in the same category (drop the special
       // Support/Breakaway/Benchy entries, Snapmaker brand preferred)
       std::vector<std::string> cands;
-      for (const auto& p : presets::fil_presets())
+      auto candidates_result_1 = presets::fil_presets();
+      if (!candidates_result_1) {
+        return fail(candidates_result_1.error());
+      }
+      for (const auto& p : *candidates_result_1.value()) {
         if (p.category == fp->category && compat_with(p) &&
             !scan::contains_any(p.id, {"Support", "Breakaway", "Benchy"}))
           cands.push_back(p.id);
+      }
       std::sort(cands.begin(), cands.end());
       if (!cands.empty()) {
         std::vector<std::string> branded;
@@ -557,7 +589,8 @@ Result<TreeInfo> check_scene(const Scene& sc, std::vector<std::string>& warnings
           if (!list.empty()) list += ',';
           list += std::to_string(p);
         }
-        return bad("plate", "plate numbers must be contiguous starting from 1 (current: " + list + ")");
+        return bad("plate", u1c::ErrorCode::InvalidSceneStructure,
+                   "plate numbers must be contiguous starting from 1 (current: " + list + ")");
       }
     }
   }
@@ -1001,8 +1034,12 @@ void plate_area_of(const Json& cfg, double bb[4], double center[2], bool& ok) {
 
 }  // namespace
 
-bool printable_volume_of(const std::string& nozzle, double size[3]) {
-  const mpres::MachinePreset machine = mpres::variant_for_nozzle(mpres::norm_nozzle(nozzle));
+Result<bool> printable_volume_of(const std::string& nozzle, double size[3]) {
+  auto machine_result = mpres::variant_for_nozzle(mpres::norm_nozzle(nozzle));
+  if (!machine_result) {
+    return fail(machine_result.error());
+  }
+  const mpres::MachinePreset machine = machine_result.value();
   double bb[4], center[2];
   bool ok = false;
   plate_area_of(machine.config, bb, center, ok);
@@ -1058,16 +1095,20 @@ Result<Json> validate_scalar(const Json& v, const OverrideField& f,
   else if (t == "coFloatsOrPercents") t = "coFloatOrPercent";
   else if (t == "coBools") t = "coBool";
   else if (t == "coEnums") t = "coString";
-  if (!v.is_string()) return bad(path, "must be a string (the kernel validates without normalizing; pass the on-disk form)");
+  if (!v.is_string()) {
+    return bad(path, u1c::ErrorCode::InvalidOptionType,
+               "must be a string (the kernel validates without normalizing; pass the on-disk form)");
+  }
   const std::string& s = v.get_ref<const std::string&>();
   if (t == "coBool") {
     if (s == "0" || s == "1") return v;
-    return bad(path, "must be \"0\" or \"1\"");
+    return bad(path, u1c::ErrorCode::InvalidOptionValue, "must be \"0\" or \"1\"");
   }
   if (t == "coEnum" && !f.enum_values.empty()) {
     if (std::find(f.enum_values.begin(), f.enum_values.end(), s) != f.enum_values.end())
       return v;
-    return bad(path, "must be one of the following values: " + join(", ", f.enum_values));
+    return bad(path, u1c::ErrorCode::InvalidOptionValue,
+               "must be one of the following values: " + join(", ", f.enum_values));
   }
   if (is_numeric_type(t)) {
     std::string raw = text::py_strip(s);
@@ -1077,24 +1118,24 @@ Result<Json> validate_scalar(const Json& v, const OverrideField& f,
     if (!raw.empty() && raw.front() == '+') {
       raw.erase(0, 1);
       if (raw.empty() || raw.front() == '-' || raw.front() == '+') {
-        return bad(path, "not a valid number: " + s);
+        return bad(path, u1c::ErrorCode::InvalidOptionValue, "not a valid number: " + s);
       }
     }
     const auto parsed = scan::decimal_number(raw);
     if (!parsed) {
-      return bad(path, "not a valid number: " + s);
+      return bad(path, u1c::ErrorCode::InvalidOptionValue, "not a valid number: " + s);
     }
     const double number = *parsed;
     if (!std::isfinite(number)) {
-      return bad(path, "must be a finite number");
+      return bad(path, u1c::ErrorCode::InvalidOptionValue, "must be a finite number");
     }
     if (t == "coInt" && (raw.find_first_not_of("-0123456789") != std::string::npos || std::trunc(number) != number)) {
-      return bad(path, "must be an integer");
+      return bad(path, u1c::ErrorCode::InvalidOptionValue, "must be an integer");
     }
     if ((f.min && number < *f.min) || (f.max && number > *f.max)) {
       const std::string lower = f.min ? Json(*f.min).dump() : "-inf";
       const std::string upper = f.max ? Json(*f.max).dump() : "inf";
-      return bad(path, "must be in range [" + lower + ", " + upper + "]");
+      return bad(path, u1c::ErrorCode::InvalidOptionValue, "must be in range [" + lower + ", " + upper + "]");
     }
     return v;
   }
@@ -1114,16 +1155,20 @@ Result<SettingsField> parse_settings_field(const std::string& key, const Json& v
   const std::string path = "settings." + key;
   Result<std::optional<OverrideField>> field = override_field(key);
   if (!field) return fail(field.error());  // Io: whitelist table missing/corrupt
-  if (!field.value().has_value())
-    return bad("settings", "unknown field " + key);  // same message text as reject_unknown
+  if (!field.value().has_value()) {
+    return bad("settings", u1c::ErrorCode::UnknownOption, "unknown field " + key);
+  }  // same message text as reject_unknown
   const OverrideField& f = *field.value();
   if (!f.role.empty()) {  // slot key (the table's role marks the destination: the preset profile-name slot)
-    if (!v.is_string() || v.get_ref<const std::string&>().empty())
-      return bad(path, "must be a non-empty string");
+    if (!v.is_string() || v.get_ref<const std::string&>().empty()) {
+      return bad(path, u1c::ErrorCode::InvalidOptionValue, "must be a non-empty string");
+    }
     return SettingsField{f.role, v};
   }
   if (is_vector_type(f.type) && v.is_array()) {
-    if (v.empty()) return bad(path, "array must not be empty");
+    if (v.empty()) {
+      return bad(path, u1c::ErrorCode::InvalidOptionValue, "array must not be empty");
+    }
     for (size_t i = 0; i < v.size(); ++i) {  // element-wise validation by element type, pass-through verbatim
       Result<Json> e = validate_scalar(v[i], f, path + "[" + std::to_string(i) + "]");
       if (!e) return fail(e.error());
@@ -1144,17 +1189,29 @@ Result<SettingsField> parse_settings_field(const std::string& key, const Json& v
 // keys (per-node properties are scalar only).
 Result<void> parse_node_property(const std::string& key, const Json& v,
                                const std::string& path) {
-  if (key == "extruder")
-    return bad(path, "extruder is derived from model colors (color dedup -> filament slot -> toolhead); per-node setting is not supported");
+  if (key == "extruder") {
+    return bad(path, u1c::ErrorCode::InvalidOptionValue,
+               "extruder is derived from model colors (color dedup -> filament slot -> toolhead); per-node setting is "
+               "not supported");
+  }
   Result<std::optional<OverrideField>> field = override_field(key);
   if (!field) return fail(field.error());  // Io: whitelist table missing/corrupt
-  if (!field.value().has_value()) return bad(path, "unknown field " + key);
+  if (!field.value().has_value()) {
+    return bad(path, u1c::ErrorCode::UnknownOption, "unknown field " + key);
+  }
   const OverrideField& f = *field.value();
-  if (!f.role.empty())
-    return bad(path, "slot key " + key + " (" + f.role + ") is a project-global quantity; per-node setting is not supported");
-  if (v.is_array())
-    return bad(path, "vector keys (array form) are not supported yet -- per-node properties are scalar strings only");
-  if (!v.is_string()) return bad(path, "must be a string (the kernel validates without normalizing; pass the on-disk form)");
+  if (!f.role.empty()) {
+    return bad(path, u1c::ErrorCode::InvalidOptionValue,
+               "slot key " + key + " (" + f.role + ") is a project-global quantity; per-node setting is not supported");
+  }
+  if (v.is_array()) {
+    return bad(path, u1c::ErrorCode::InvalidOptionValue,
+               "vector keys (array form) are not supported yet -- per-node properties are scalar strings only");
+  }
+  if (!v.is_string()) {
+    return bad(path, u1c::ErrorCode::InvalidOptionType,
+               "must be a string (the kernel validates without normalizing; pass the on-disk form)");
+  }
   Result<Json> s = validate_scalar(v, f, path);
   if (!s) return fail(s.error());
   return {};
@@ -1165,17 +1222,22 @@ Result<void> parse_node_property(const std::string& key, const Json& v,
 // (extendInfo content is arbitrary) -- given (including the empty object) ->
 // the assembly packs Metadata/space_info.json.
 Result<Json> parse_space_info(const Json& si) {
-  if (!si.is_object()) return bad("settings.space_info", "must be an object");
+  if (!si.is_object()) {
+    return bad("settings.space_info", u1c::ErrorCode::InvalidOptionType, "must be an object");
+  }
   if (Result<void> ok = reject_unknown(
           si, {"project_id", "export_id", "extendInfo"}, "settings.space_info");
       !ok)
     return fail(ok.error());
-  if (si.contains("project_id") && !si.at("project_id").is_string())
-    return bad("settings.space_info.project_id", "must be a string");
-  if (si.contains("export_id") && !si.at("export_id").is_string())
-    return bad("settings.space_info.export_id", "must be a string");
-  if (si.contains("extendInfo") && !si.at("extendInfo").is_object())
-    return bad("settings.space_info.extendInfo", "must be an object");
+  if (si.contains("project_id") && !si.at("project_id").is_string()) {
+    return bad("settings.space_info.project_id", u1c::ErrorCode::InvalidOptionType, "must be a string");
+  }
+  if (si.contains("export_id") && !si.at("export_id").is_string()) {
+    return bad("settings.space_info.export_id", u1c::ErrorCode::InvalidOptionType, "must be a string");
+  }
+  if (si.contains("extendInfo") && !si.at("extendInfo").is_object()) {
+    return bad("settings.space_info.extendInfo", u1c::ErrorCode::InvalidOptionType, "must be an object");
+  }
   return si;
 }
 
@@ -1200,7 +1262,7 @@ Result<Settings> parse_settings(const Json& sj) {
     } else if (role == "process_preset") {
       s.process_preset = f.value().value.get_ref<const std::string&>();
     } else {  // the table contains a slot name the code does not know = table/code version mismatch
-      return bad("settings." + it.key(), "unknown slot " + role);
+      return bad("settings." + it.key(), u1c::ErrorCode::UnknownOption, "unknown slot " + role);
     }
   }
   return s;
@@ -1394,8 +1456,12 @@ Result<Json> assemble(const Scene& sc, const ThreemfOutput& output,
                                                   Json::object(), &warnings, events);
       !applied)
     return fail(applied.error());
-  Json diff = cmod::write_diff_to_system(out_cfg, res.process->id, res.machine.id, preset_ids,
-                                         base_cfg, CraftPlan{}, events, override_keys);
+  auto diff_result = cmod::write_diff_to_system(out_cfg, res.process->id, res.machine.id, preset_ids, base_cfg,
+                                                CraftPlan{}, events, override_keys);
+  if (!diff_result) {
+    return fail(diff_result.error());
+  }
+  Json diff = std::move(diff_result).value();
 
   // 6. Per-asset geometry parsing -> object file XML (buffers and weld tables released per file)
   const size_t n = sc.assets.size();

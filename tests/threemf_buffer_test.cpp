@@ -13,16 +13,22 @@
 // Both generic assembly and migration of its generated project are covered.
 // Usage: u1c_threemf_tests [asset_root [presets_dir [library_path]]]; shared library checks are optional.
 #include <algorithm>
+#include <chrono>
 #include <cstdio>
 #include <cstring>
 #include <filesystem>
 #include <future>
+#include <stdexcept>
+#include <type_traits>
 #include <string>
 #include <vector>
 
 #include "platform.h"
 
 #include "base/threemf.h"
+#include "base/assets.h"
+#include "components/preset_reader/machine_presets.h"
+#include "components/preset_reader/process_presets.h"
 #include "components/config_modifier/filament.h"
 #include "converters/threemf/apply_overrides.h"
 #include "components/preset_reader/presets.h"
@@ -66,7 +72,155 @@ std::string exe_presets_dir() {
 
 template <typename T>
 bool err_is(const u1c::Result<T>& r, u1c::ErrKind k, const char* needle) {
-  return !r && r.error().kind == k && r.error().message.find(needle) != std::string::npos;
+  return !r && r.error().kind() == k && r.error().message().find(needle) != std::string::npos;
+}
+
+/** @brief Verify lazy-load failures remain explicit, repeatable, and retryable without caching invalid tables. */
+void test_asset_failures(const std::string& tmp) {
+  using u1c::ErrKind;
+  u1c::init("", "");
+  auto root = u1c::assets::root();
+  auto machine = u1c::mpres::variants();
+  auto process = u1c::ppres::presets_for(u1c::mpres::default_machine());
+  auto filament = u1c::presets::fil_presets();
+  check(!root && root.error().kind() == ErrKind::Init && root.error().code() == u1c::ErrorCode::NotInitialized,
+        "missing initialization returns structured error");
+  check(!root && !machine && !process && !filament && machine.error().code() == root.error().code() &&
+            machine.error().message() == root.error().message() && process.error().code() == root.error().code() &&
+            process.error().message() == root.error().message() && filament.error().code() == root.error().code() &&
+            filament.error().message() == root.error().message(),
+        "all preset loaders propagate initialization failure");
+  u1c::init(tmp, "relative-presets");
+  auto relative = u1c::presets::fil_presets();
+  check(!relative && relative.error().kind() == ErrKind::Init &&
+            relative.error().code() == u1c::ErrorCode::InvalidAssetConfiguration,
+        "relative preset path returns failure");
+
+  const auto nonce = std::chrono::steady_clock::now().time_since_epoch().count();
+  const auto dir = std::filesystem::path(tmp) / ("asset-errors-" + std::to_string(nonce));
+  u1c::init(dir.u8string(), dir.u8string());
+  const std::string printer = u1c::mpres::default_machine();
+  for (int attempt = 0; attempt < 2; ++attempt) {
+    auto missing_machine = u1c::mpres::lookup(printer);
+    auto missing_process = u1c::ppres::lookup(u1c::ppres::default_process_preset(), printer);
+    check(!missing_machine && missing_machine.error().code() == u1c::ErrorCode::RequiredMachinePresetMissing,
+          "missing machine fails repeatedly");
+    check(!missing_process && missing_process.error().code() == u1c::ErrorCode::RequiredProcessPresetMissing,
+          "invalid process ladder is not cached");
+  }
+  check(u1c::fsio::make_dirs((dir / "machine").u8string()), "create synthetic machine directory");
+  check(u1c::fsio::make_dirs((dir / "process").u8string()), "create synthetic process directory");
+  u1c::Json machine_cfg{{"instantiation", "true"}, {"nozzle_diameter", {"0.4"}}};
+  u1c::Json process_cfg{{"instantiation", "true"}, {"compatible_printers", {printer}}, {"layer_height", "0.2"}};
+  check(u1c::fsio::write_file((dir / "machine" / (printer + ".json")).u8string(), machine_cfg.dump()),
+        "write synthetic machine preset");
+  check(u1c::fsio::write_file((dir / "process" / (u1c::ppres::default_process_preset() + ".json")).u8string(),
+                              process_cfg.dump()),
+        "write synthetic process preset");
+  auto retried_machine = u1c::mpres::lookup(printer);
+  auto retried_process = u1c::ppres::lookup(u1c::ppres::default_process_preset(), printer);
+  check(retried_machine && retried_machine.value() && retried_process && retried_process.value(),
+        "loading retries successfully after assets appear without reinitialization");
+  auto unknown_machine = u1c::mpres::lookup("unknown machine");
+  auto unknown_process = u1c::ppres::lookup("unknown process", printer);
+  check(unknown_machine && !unknown_machine.value() && unknown_process && !unknown_process.value(),
+        "unknown preset remains successful null lookup after valid loading");
+  auto required_unknown = u1c::ppres::require_preset("unknown process", printer);
+  check(!required_unknown && required_unknown.error().code() == u1c::ErrorCode::UnknownProcessPreset,
+        "required unknown process has specific code");
+  process_cfg["compatible_printers"] = u1c::Json::array({"another printer"});
+  check(u1c::fsio::write_file((dir / "process" / "incompatible.json").u8string(), process_cfg.dump()),
+        "write incompatible process preset");
+  auto incompatible = u1c::ppres::require_preset("incompatible", printer);
+  check(!incompatible && incompatible.error().code() == u1c::ErrorCode::IncompatibleProcessPreset,
+        "existing incompatible process differs from unknown process");
+}
+
+/** @brief Check structured failures, forwarding, exception funnels, and container error codes. */
+void test_error_contract() {
+  using u1c::ErrKind;
+  using u1c::Result;
+  static_assert(u1c::error_kind(u1c::ErrorCode::InvalidOptionType) == ErrKind::InvalidArgument);
+  static_assert(u1c::error_kind(u1c::ErrorCode::InvalidOptionValue) == ErrKind::InvalidArgument);
+  static_assert(u1c::error_kind(u1c::ErrorCode::UnknownOption) == ErrKind::InvalidArgument);
+  static_assert(u1c::error_kind(u1c::ErrorCode::ConflictingOptions) == ErrKind::InvalidArgument);
+  static_assert(u1c::error_kind(u1c::ErrorCode::RequiredArgumentMissing) == ErrKind::InvalidArgument);
+  static_assert(u1c::error_kind(u1c::ErrorCode::InvalidInputPath) == ErrKind::InvalidArgument);
+  static_assert(u1c::error_kind(u1c::ErrorCode::InvalidOutputPath) == ErrKind::InvalidArgument);
+  static_assert(u1c::error_kind(u1c::ErrorCode::UnknownMachine) == ErrKind::InvalidArgument);
+  static_assert(u1c::error_kind(u1c::ErrorCode::UnknownProcessPreset) == ErrKind::InvalidArgument);
+  static_assert(u1c::error_kind(u1c::ErrorCode::IncompatibleProcessPreset) == ErrKind::InvalidArgument);
+  static_assert(u1c::error_kind(u1c::ErrorCode::UnknownFilamentPreset) == ErrKind::InvalidArgument);
+  static_assert(u1c::error_kind(u1c::ErrorCode::IncompatibleFilamentPreset) == ErrKind::InvalidArgument);
+  static_assert(u1c::error_kind(u1c::ErrorCode::NoCompatibleFilamentPreset) == ErrKind::InvalidArgument);
+  static_assert(u1c::error_kind(u1c::ErrorCode::InvalidFilamentAssignment) == ErrKind::InvalidArgument);
+  static_assert(u1c::error_kind(u1c::ErrorCode::InvalidSession) == ErrKind::Session);
+  static_assert(u1c::error_kind(u1c::ErrorCode::InputFileNotFound) == ErrKind::NotFound);
+  static_assert(u1c::error_kind(u1c::ErrorCode::InputReadFailed) == ErrKind::Io);
+  static_assert(u1c::error_kind(u1c::ErrorCode::OutputWriteFailed) == ErrKind::Io);
+  static_assert(u1c::error_kind(u1c::ErrorCode::ArchiveCreationFailed) == ErrKind::Io);
+  static_assert(u1c::error_kind(u1c::ErrorCode::NotInitialized) == ErrKind::Init);
+  static_assert(u1c::error_kind(u1c::ErrorCode::InvalidAssetConfiguration) == ErrKind::Init);
+  static_assert(u1c::error_kind(u1c::ErrorCode::RequiredAssetMissing) == ErrKind::Init);
+  static_assert(u1c::error_kind(u1c::ErrorCode::RequiredAssetReadFailed) == ErrKind::Init);
+  static_assert(u1c::error_kind(u1c::ErrorCode::RequiredAssetInvalid) == ErrKind::Init);
+  static_assert(u1c::error_kind(u1c::ErrorCode::RequiredMachinePresetMissing) == ErrKind::Init);
+  static_assert(u1c::error_kind(u1c::ErrorCode::RequiredProcessPresetMissing) == ErrKind::Init);
+  static_assert(u1c::error_kind(u1c::ErrorCode::Invalid3mfArchive) == ErrKind::Threemf);
+  static_assert(u1c::error_kind(u1c::ErrorCode::Duplicate3mfEntry) == ErrKind::Threemf);
+  static_assert(u1c::error_kind(u1c::ErrorCode::Required3mfEntryMissing) == ErrKind::Threemf);
+  static_assert(u1c::error_kind(u1c::ErrorCode::Invalid3mfReference) == ErrKind::Threemf);
+  static_assert(u1c::error_kind(u1c::ErrorCode::Cyclic3mfReference) == ErrKind::Threemf);
+  static_assert(u1c::error_kind(u1c::ErrorCode::MalformedInput) == ErrKind::Parse);
+  static_assert(u1c::error_kind(u1c::ErrorCode::UnsupportedInputVersion) == ErrKind::Parse);
+  static_assert(u1c::error_kind(u1c::ErrorCode::UnsupportedInputFeature) == ErrKind::Parse);
+  static_assert(u1c::error_kind(u1c::ErrorCode::InvalidGeometry) == ErrKind::Parse);
+  static_assert(u1c::error_kind(u1c::ErrorCode::InvalidTransform) == ErrKind::Parse);
+  static_assert(u1c::error_kind(u1c::ErrorCode::EmptyModel) == ErrKind::Parse);
+  static_assert(u1c::error_kind(u1c::ErrorCode::InvalidSceneStructure) == ErrKind::Parse);
+  static_assert(u1c::error_kind(u1c::ErrorCode::SceneLimitExceeded) == ErrKind::Parse);
+  static_assert(u1c::error_kind(u1c::ErrorCode::UnrecognizedFilamentConfiguration) == ErrKind::Parse);
+  static_assert(u1c::error_kind(u1c::ErrorCode::InvariantViolation) == ErrKind::Internal);
+  static_assert(u1c::error_kind(u1c::ErrorCode::UnexpectedException) == ErrKind::Internal);
+  static_assert(u1c::error_kind(u1c::ErrorCode::UnknownException) == ErrKind::Internal);
+  static_assert(!std::is_constructible_v<u1c::Error, ErrKind, std::string>,
+                "Error construction requires an explicit code through the factory");
+  const std::string message = "Missing entry: \"model\"\nUTF-8: \xe6\xa8\xa1\xe5\x9e\x8b";
+  Result<int> failed = u1c::fail(u1c::ErrorCode::Required3mfEntryMissing, message);
+  check(!failed && failed.error().kind() == ErrKind::Threemf, "error retains kind");
+  check(failed.error().code() == u1c::ErrorCode::Required3mfEntryMissing && failed.error().message() == message,
+        "typed error preserves diagnostic text");
+  Result<void> forwarded = u1c::fail(failed.error());
+  check(!forwarded && forwarded.error().code() == failed.error().code() && forwarded.error().message() == message,
+        "forwarding preserves code and message");
+  auto returned = u1c::guarded([&]() -> Result<int> { return u1c::fail(failed.error()); });
+  check(!returned && returned.error().code() == failed.error().code(), "guarded preserves returned failure");
+  auto standard = u1c::guarded([]() -> Result<void> { throw std::runtime_error("diagnostic"); });
+  check(!standard && standard.error().kind() == ErrKind::Internal &&
+            standard.error().code() == u1c::ErrorCode::UnexpectedException &&
+            standard.error().message() == "diagnostic",
+        "standard exception has stable code");
+  auto unknown = u1c::guarded([]() -> Result<void> { throw 42; });
+  check(!unknown && unknown.error().kind() == ErrKind::Internal &&
+            unknown.error().code() == u1c::ErrorCode::UnknownException,
+        "unknown exception has stable code");
+  auto same_kind = u1c::make_error(u1c::ErrorCode::Invalid3mfArchive, message);
+  check(same_kind.kind() == failed.error().kind() && same_kind.code() != failed.error().code(),
+        "one kind supports distinct error codes");
+  auto reworded = u1c::make_error(failed.error().code(), "different diagnostic");
+  check(reworded.kind() == failed.error().kind(), "diagnostic text cannot change classification");
+  static_assert(!std::is_convertible_v<int, u1c::ErrorCode>);
+  static_assert(!std::is_constructible_v<u1c::Error, u1c::ErrorCode, std::string>);
+  u1c::ThreemfDoc doc;
+  auto missing = doc.get_json("missing.json");
+  check(!missing && missing.error().code() == u1c::ErrorCode::Required3mfEntryMissing,
+        "missing entry has specific code");
+  doc.set_text("invalid.json", "{");
+  auto invalid = doc.get_json("invalid.json");
+  check(!invalid && invalid.error().code() == u1c::ErrorCode::MalformedInput, "invalid entry JSON has specific code");
+  const uint8_t bytes[] = {1, 2, 3};
+  auto archive = u1c::ThreemfDoc::load_raw(bytes, sizeof(bytes));
+  check(!archive && archive.error().code() == u1c::ErrorCode::Invalid3mfArchive, "invalid archive has specific code");
 }
 
 // Entry-level archive equality (name order + per-entry bytes; a whole-file
@@ -82,9 +236,9 @@ bool same_entries(const u1c::ThreemfDoc& a, const u1c::ThreemfDoc& b) {
 // Buffer output written to disk then loaded (entry comparison/validity checks all go through ThreemfDoc::load)
 u1c::Result<u1c::ThreemfDoc> load_buffer(const std::string& path,
                                          const std::vector<uint8_t>& bytes) {
-  if (!u1c::fsio::write_file(
-          path, std::string_view(reinterpret_cast<const char*>(bytes.data()), bytes.size())))
-    return u1c::fail(u1c::ErrKind::Io, "failed to write buffer: " + path);
+  if (!u1c::fsio::write_file(path, std::string_view(reinterpret_cast<const char*>(bytes.data()), bytes.size()))) {
+    return u1c::fail(u1c::ErrorCode::OutputWriteFailed, "failed to write buffer: " + path);
+  }
   return u1c::ThreemfDoc::load(path);
 }
 
@@ -125,12 +279,12 @@ void check_document_parity(const u1c::conv::ThreemfRequest& request,
   auto document = u1c::conv::threemf_to_document(source, request.options);
   if (!packed) {
     auto file_result = u1c::conv::threemf_to_3mf(source, source + ".out", request.options);
-    check(!document && !file_result && document.error().kind == file_result.error().kind &&
-              document.error().message == file_result.error().message,
+    check(!document && !file_result && document.error().kind() == file_result.error().kind() &&
+              document.error().message() == file_result.error().message(),
           "document and file-input failures match");
     return;
   }
-  check(document.has_value(), "document conversion succeeds", document ? "" : document.error().message);
+  check(document.has_value(), "document conversion succeeds", document ? "" : document.error().message());
   if (!document) {
     return;
   }
@@ -165,7 +319,7 @@ void test_document_library(const std::string& library_path, const std::string& a
       if (initialized) {
         auto old_result = engine->threemf_to_3mf(source, output, request.options.dump());
         check(old_result.has_value(), "original shared library file API still works",
-              old_result ? "" : old_result.error().message);
+              old_result ? "" : old_result.error().message());
         auto expected = u1c::conv::threemf_to_document(source, request.options);
         auto result = engine->threemf_to_document(source, request.options.dump());
         auto archive = u1c::ThreemfDoc::load_raw(output);
@@ -182,12 +336,12 @@ void test_document_library(const std::string& library_path, const std::string& a
         auto bad_options = engine->threemf_to_document(source, "[]");
         auto missing = engine->threemf_to_document("");
         auto expected_missing = u1c::conv::threemf_to_document("");
-        check(!bad_json && bad_json.error().kind == u1c::ErrKind::Parse,
+        check(!bad_json && bad_json.error().kind() == u1c::ErrKind::Parse,
               "shared library malformed options return Parse");
-        check(!bad_options && bad_options.error().kind == u1c::ErrKind::InvalidArgument,
+        check(!bad_options && bad_options.error().kind() == u1c::ErrKind::InvalidArgument,
               "shared library non-object options return InvalidArgument");
-        check(!missing && !expected_missing && missing.error().kind == expected_missing.error().kind &&
-                  missing.error().message == expected_missing.error().message,
+        check(!missing && !expected_missing && missing.error().kind() == expected_missing.error().kind() &&
+                  missing.error().message() == expected_missing.error().message(),
               "shared library empty path preserves file-input error");
       }
     }
@@ -245,7 +399,7 @@ void make_3mf(const std::string& path, const std::string& model_xml, bool with_m
   if (with_rels) doc.set_text("_rels/.rels", kRels);
   if (with_model) doc.set_text("3D/3dmodel.model", model_xml);
   if (u1c::Result<void> saved = doc.save(path); !saved) {
-    std::printf("FAIL fixture save %s — %s\n", path.c_str(), saved.error().message.c_str());
+    std::printf("FAIL fixture save %s — %s\n", path.c_str(), saved.error().message().c_str());
     ++g_failed;
   }
 }
@@ -363,7 +517,7 @@ void test_filament_mapping() {
   auto verify = [&](const char* label, const std::string& expected, const std::string& tier) {
     std::vector<std::string> warnings;
     auto result = u1c::fil::select_preset(slot, rules, machine, candidates, &warnings);
-    check(result && result.value()->id == expected, label, result ? result.value()->id : result.error().message);
+    check(result && result.value()->id == expected, label, result ? result.value()->id : result.error().message());
     check(tier.empty() ? warnings.empty() : warnings.size() == 1 && warnings[0].find(tier) != std::string::npos,
           "mapping fallback warning identifies tier");
   };
@@ -376,7 +530,7 @@ void test_filament_mapping() {
   verify("mapping tier 4 ignores special grades and other brands", "Generic PLA @U1 0.6 nozzle", "tier 4");
   candidates[1].compatible_printers.clear();
   auto missing = u1c::fil::select_preset(slot, rules, machine, candidates);
-  check(!missing && missing.error().message.find("Generic PLA fallback unavailable") != std::string::npos,
+  check(!missing && missing.error().message().find("Generic PLA fallback unavailable") != std::string::npos,
         "mapping rejects missing compatible PLA fallback");
 
   slot = analyze("Mystery", "Bambu Mystery @BBL");
@@ -402,8 +556,8 @@ void test_filament_mapping() {
                 candidate("Generic PLA @U1 0.4 nozzle", false), candidate("Generic PLA @U1 0.6 nozzle")};
   verify("mapping preserves compatible Generic identity before Snapmaker", "Generic PLA @U1 0.6 nozzle", "");
   int exact_tier = 0;
-  u1c::fil::select_preset(slot, rules, machine, candidates, nullptr, &exact_tier);
-  check(exact_tier == 1, "mapping same preset identity reports tier 1");
+  auto exact = u1c::fil::select_preset(slot, rules, machine, candidates, nullptr, &exact_tier);
+  check(exact && exact_tier == 1, "mapping same preset identity reports tier 1", exact ? "" : exact.error().message());
   std::reverse(candidates.begin(), candidates.end());
   verify("mapping same-name selection ignores candidate order", "Generic PLA @U1 0.6 nozzle", "");
   candidates.erase(candidates.begin());
@@ -423,7 +577,7 @@ void test_filament_mapping() {
   ctx.machine_id = machine;
   ctx.slots.push_back(slot);
   auto incompatible = u1c::pipe::apply_preset_selection(ctx, u1c::Json::array({"Generic PLA"}));
-  check(!incompatible && incompatible.error().message.find("incompatible") != std::string::npos,
+  check(!incompatible && incompatible.error().message().find("incompatible") != std::string::npos,
         "mapping rejects explicitly selected incompatible preset");
 }
 
@@ -459,7 +613,7 @@ void test_filament_override_validation() {
                                           {{"0", u1c::Json::object()}}};
   for (const auto& value : invalid) {
     auto result = u1c::pipe::apply_filament_overrides(ctx, value);
-    check(!result && result.error().kind == u1c::ErrKind::InvalidArgument, "overrides reject invalid slot/category",
+    check(!result && result.error().kind() == u1c::ErrKind::InvalidArgument, "overrides reject invalid slot/category",
           value.dump());
     check(ctx.type_overrides == previous_overrides && ctx.slot_base == previous_base &&
               ctx.preset_ids == previous_presets && ctx.slots[0].category == "PLA" && ctx.slots[1].category == "PETG",
@@ -477,10 +631,12 @@ void test_filament_override_validation() {
 }  // namespace
 
 int main(int argc, char** argv) {
+  test_error_contract();
   namespace fs = std::filesystem;
   std::string tmp = (fs::temp_directory_path() / "u1c_threemf_buffer_test").u8string();
   u1c::fsio::make_dirs(tmp);
   test_probe(tmp + "/probe.3mf");
+  test_asset_failures(tmp);
   u1c::init(argc > 1 ? argv[1] : exe_asset_root(), argc > 2 ? argv[2] : exe_presets_dir());
 
   {
@@ -504,9 +660,9 @@ int main(int argc, char** argv) {
   // ---- 1. file entry ≡ buffer entry -------------------------------------------------
   const std::string file_output = tmp + "/out_file.3mf";
   u1c::Result<u1c::Json> f = u1c::conv::threemf_to_3mf(src, file_output);
-  check(f.has_value(), "1.1 file entry succeeds", f.has_value() ? "" : f.error().message);
+  check(f.has_value(), "1.1 file entry succeeds", f.has_value() ? "" : f.error().message());
   u1c::Result<u1c::conv::ThreemfBuffer> b = u1c::conv::threemf_to_3mf_buffer(br);
-  check(b.has_value(), "1.2 buffer entry succeeds", b.has_value() ? "" : b.error().message);
+  check(b.has_value(), "1.2 buffer entry succeeds", b.has_value() ? "" : b.error().message());
   if (f && b) {
     u1c::Result<u1c::ThreemfDoc> fd = u1c::ThreemfDoc::load(tmp + "/out_file.3mf");
     u1c::Result<u1c::ThreemfDoc> bd = load_buffer(tmp + "/out_buf.3mf", b.value().data);
@@ -633,7 +789,7 @@ int main(int argc, char** argv) {
   // ---- 2. determinism -----------------------------------------------------------------
   {
     u1c::Result<u1c::conv::ThreemfBuffer> b2 = u1c::conv::threemf_to_3mf_buffer(br);
-    check(b2.has_value(), "2.1 second buffer call succeeds", b2.has_value() ? "" : b2.error().message);
+    check(b2.has_value(), "2.1 second buffer call succeeds", b2.has_value() ? "" : b2.error().message());
     if (b && b2) {
       u1c::Result<u1c::ThreemfDoc> d1 = load_buffer(tmp + "/det1.3mf", b.value().data);
       u1c::Result<u1c::ThreemfDoc> d2 = load_buffer(tmp + "/det2.3mf", b2.value().data);
@@ -650,9 +806,10 @@ int main(int argc, char** argv) {
       auto buffer_error = u1c::conv::threemf_to_3mf_buffer(bad);
       check_document_parity(bad, buffer_error);
       auto file_error = u1c::conv::threemf_to_3mf(src, tmp + "/x.3mf", options);
-      check(err_is(buffer_error, u1c::ErrKind::InvalidArgument, needle) &&
-                !file_error && file_error.error().kind == buffer_error.error().kind &&
-                file_error.error().message == buffer_error.error().message, label);
+      check(err_is(buffer_error, u1c::ErrKind::InvalidArgument, needle) && !file_error &&
+                file_error.error().kind() == buffer_error.error().kind() &&
+                file_error.error().message() == buffer_error.error().message(),
+            label);
     };
     rejects(u1c::Json{{"output", tmp + "/x.3mf"}}, "options.output",
             "3.1 buffer rejects output paths in options");
@@ -710,7 +867,7 @@ int main(int argc, char** argv) {
     make_3mf(nomodel, "", false, false);
     u1c::conv::ThreemfRequest nm;
     nm.source_bytes = file_bytes(nomodel);
-    check(err_is(u1c::conv::threemf_to_3mf_buffer(nm), u1c::ErrKind::Parse, "missing 3D model"),
+    check(err_is(u1c::conv::threemf_to_3mf_buffer(nm), u1c::ErrKind::Threemf, "missing 3D model"),
           "5.2 package without a model entry → Parse");
   }
 
@@ -723,7 +880,7 @@ int main(int argc, char** argv) {
                           {"wall_loops", "7"}, {"layer_height", "0.16"}};
     auto converted = u1c::conv::threemf_to_3mf_buffer(configured);
     check(converted.has_value(), "6.1 JSON selections and process overrides succeed",
-          converted ? "" : converted.error().message);
+          converted ? "" : converted.error().message());
     if (converted) {
       auto doc = u1c::ThreemfDoc::load_raw(converted.value().data.data(), converted.value().data.size());
       auto cfg = doc ? doc.value().get_json("Metadata/project_settings.config")
@@ -740,8 +897,7 @@ int main(int argc, char** argv) {
     }
     configured.options = {{"nozzle", "0.4"}, {"filament_preset", "Generic PLA"}};
     auto slots = u1c::conv::threemf_to_3mf_buffer(configured);
-    check(slots.has_value(), "6.4 flat assembly slot options accepted",
-          slots ? "" : slots.error().message);
+    check(slots.has_value(), "6.4 flat assembly slot options accepted", slots ? "" : slots.error().message());
   }
 
   // ---- 7. JSON options also reach project migration -----------------------------------
@@ -754,7 +910,7 @@ int main(int argc, char** argv) {
                        {"filament_presets", {"Generic PLA"}}, {"wall_loops", "9"}};
     auto migrated = u1c::conv::threemf_to_3mf_buffer(project);
     check(migrated.has_value(), "7.1 project migration accepts JSON options",
-          migrated ? "" : migrated.error().message);
+          migrated ? "" : migrated.error().message());
     if (migrated) {
       auto doc = u1c::ThreemfDoc::load_raw(migrated.value().data.data(), migrated.value().data.size());
       auto cfg = doc ? doc.value().get_json("Metadata/project_settings.config")
@@ -810,8 +966,8 @@ int main(int argc, char** argv) {
               "numeric overrides reject invalid values in both conversion paths", options.dump());
         check_document_parity(req, result);
         auto file_result = u1c::conv::threemf_to_3mf(input, tmp + "/invalid_options.3mf", options);
-        check(!file_result && !result && file_result.error().kind == result.error().kind &&
-                  file_result.error().message == result.error().message,
+        check(!file_result && !result && file_result.error().kind() == result.error().kind() &&
+                  file_result.error().message() == result.error().message(),
               "numeric override errors match across file and buffer APIs");
       }
       for (const char* boundary : {"0", "1000", "+2"}) {
@@ -822,7 +978,7 @@ int main(int argc, char** argv) {
                        {"default_acceleration", u1c::Json::array({"0", "3000"})}};
         auto result = u1c::conv::threemf_to_3mf_buffer(req);
         check(result.has_value(), "numeric override boundaries and percent forms are accepted",
-              result ? "" : result.error().message);
+              result ? "" : result.error().message());
         if (result) {
           auto doc = u1c::ThreemfDoc::load_raw(result.value().data.data(), result.value().data.size());
           auto cfg = doc.value().get_json("Metadata/project_settings.config");
@@ -1065,7 +1221,7 @@ int main(int argc, char** argv) {
     generic.options = {{"conversion_mode", "full"}};
     auto g = u1c::conv::threemf_to_3mf_buffer(generic);
     check(g && has_warning(g.value().report, "conversion_mode has no effect"),
-          "8.8 generic 3MF accepts the mode with a warning", g ? "" : g.error().message);
+          "8.8 generic 3MF accepts the mode with a warning", g ? "" : g.error().message());
   }
 
   // ---- 9. project migration: layer G-code, wipe towers, paint range, finite geometry ---
@@ -1122,7 +1278,7 @@ int main(int argc, char** argv) {
     {
       auto plain = convert_fixture({kCubeModel, kOnePlate});
       check(plain && !load_output(plain.value()).has("Metadata/custom_gcode_per_layer.xml"),
-            "9.1 no layer G-code in source -> no entry in output", plain ? "" : plain.error().message);
+            "9.1 no layer G-code in source -> no entry in output", plain ? "" : plain.error().message());
       auto carried = convert_fixture({kCubeModel, kOnePlate, u1c::Json::object(),
                                       {{"Metadata/custom_gcode_per_layer.xml", kLayers}}});
       if (carried) {
@@ -1130,7 +1286,7 @@ int main(int argc, char** argv) {
         const std::string* text = doc.get_text("Metadata/custom_gcode_per_layer.xml");
         check(text && *text == kLayers, "9.2 layer G-code carried verbatim");
       } else {
-        check(false, "9.2 layer G-code carried verbatim", carried.error().message);
+        check(false, "9.2 layer G-code carried verbatim", carried.error().message());
       }
       check(carried && !has_warning(carried.value().report, "per-layer"),
             "9.3 tool changes do not warn");
@@ -1166,7 +1322,7 @@ int main(int argc, char** argv) {
         auto out = towers(with_plates);
         const std::string label =
             std::string("9.5 towers match across plates, ") + (with_plates ? "plate table" : "clustering");
-        check(out.has_value(), (label + ": converted").c_str(), out ? "" : out.error().message);
+        check(out.has_value(), (label + ": converted").c_str(), out ? "" : out.error().message());
         if (!out) continue;
         u1c::Json cfg = load_output(out.value()).get_json("Metadata/project_settings.config").value();
         const u1c::Json xs = cfg["wipe_tower_x"], ys = cfg["wipe_tower_y"];
@@ -1232,7 +1388,7 @@ int main(int argc, char** argv) {
       std::string exponent = kCubeModel;
       exponent.replace(exponent.find("x=\"10\""), 6, "x=\"1e1\"");
       auto finite = convert_fixture({exponent, kOnePlate});
-      check(finite.has_value(), "9.16 finite exponent accepted", finite ? "" : finite.error().message);
+      check(finite.has_value(), "9.16 finite exponent accepted", finite ? "" : finite.error().message());
     }
   }
 
@@ -1292,7 +1448,7 @@ int main(int argc, char** argv) {
       auto out = convert_project(root, kSettings,
                                  u1c::Json{{"printable_area", {"0x0", "350x0", "350x320", "0x320"}}},
                                  {{"3D/Objects/a.model", sub}});
-      check(out.has_value(), "10.1 legacy item layout converts", out ? "" : out.error().message);
+      check(out.has_value(), "10.1 legacy item layout converts", out ? "" : out.error().message());
       if (out) {
         const u1c::Json geo = out.value().report["geometry"];
         check(geo.value("max_z", 0.0) == 10.0, "10.2 legacy item geometry is measured", geo.dump());
@@ -1329,7 +1485,7 @@ int main(int argc, char** argv) {
       // Split node with leaves: source 1 stays, source 2 becomes virtual number 4
       auto out = convert_project(painted_model("841"), kSettings, kFourSlots,
                                  {{"Metadata/custom_gcode_per_layer.xml", kLayers}});
-      check(out.has_value(), "10.4 Bambu mixed slot converts", out ? "" : out.error().message);
+      check(out.has_value(), "10.4 Bambu mixed slot converts", out ? "" : out.error().message());
       if (out) {
         const u1c::Json cfg = output_cfg(out.value());
         check(cfg["filament_colour"] == u1c::Json({"#111111", "#333333", "#444444"}),
@@ -1360,7 +1516,7 @@ int main(int argc, char** argv) {
       auto verify_ratio = [&](const u1c::Json& source, const std::string& expected, const char* label) {
         auto converted = convert_project(painted_model("841"), kSettings, source,
                                          {{"Metadata/custom_gcode_per_layer.xml", kLayers}});
-        check(converted.has_value(), label, converted ? "" : converted.error().message);
+        check(converted.has_value(), label, converted ? "" : converted.error().message());
         if (!converted) {
           return;
         }
@@ -1413,7 +1569,7 @@ int main(int argc, char** argv) {
           "<metadata key=\"object_id\" value=\"1\"/><metadata key=\"instance_id\" value=\"0\"/></model_instance>"
           "</plate></config>";
       auto features = convert_project(painted_model("4"), kFeatureSettings, kFourSlots);
-      check(features.has_value(), "10.17 feature filament options convert", features ? "" : features.error().message);
+      check(features.has_value(), "10.17 feature filament options convert", features ? "" : features.error().message());
       if (features) {
         u1c::ThreemfDoc doc = output_doc(features.value());
         const std::string* settings = doc.get_text("Metadata/model_settings.config");
@@ -1441,7 +1597,7 @@ int main(int argc, char** argv) {
       auto out = convert_project(painted_model("0C"),
                                  "<config><object id=\"1\"><metadata key=\"extruder\" value=\"4\"/></object></config>",
                                  creality);
-      check(out.has_value(), "10.25 Creality rows convert", out ? "" : out.error().message);
+      check(out.has_value(), "10.25 Creality rows convert", out ? "" : out.error().message());
       if (out) {
         const u1c::Json cfg = output_cfg(out.value());
         check(cfg["mixed_filament_definitions"] == "1,2,1,1,30,0,g,w,m2,z0,xa0,xb0,d0,o0,u1",
@@ -1469,7 +1625,7 @@ int main(int argc, char** argv) {
       snapmaker["mixed_filament_definitions"] = row;
       snapmaker["mixed_filament_height_upper_bound"] = "0.12";
       auto same = convert_project(painted_model("4"), kSettings, snapmaker);
-      check(same.has_value(), "10.31 Snapmaker rows convert", same ? "" : same.error().message);
+      check(same.has_value(), "10.31 Snapmaker rows convert", same ? "" : same.error().message());
       if (same) {
         const u1c::Json cfg = output_cfg(same.value());
         check(cfg["mixed_filament_definitions"] == "1,2,1,1,30,0,g,w,m2,z2,xa0.5,xb-0.25,d0,o0,u1,cm0",
@@ -1510,7 +1666,7 @@ int main(int argc, char** argv) {
                                           {{kLayerEntry, gcode_file(plate_block(10, 2) + plate_block(1, 5) + plate_block(23, 3))}});
       check(mixed_plates && layer_text(mixed_plates.value()) == live,
             "15.2 stale plates are cut, the rest stays byte-identical",
-            mixed_plates ? layer_text(mixed_plates.value()) : mixed_plates.error().message);
+            mixed_plates ? layer_text(mixed_plates.value()) : mixed_plates.error().message());
       check(mixed_plates && warned(mixed_plates.value().report, "2 per-layer entries on plates"),
             "15.3 dropped entries are counted in a warning");
 
@@ -1565,13 +1721,18 @@ int main(int argc, char** argv) {
         auto out = convert_project(painted_model("4"), kSettings, slots_project(preset_ids.size()), {},
                                    u1c::Json{{"filament_presets", preset_ids}});
         const std::string prefix = label;
-        check(out.has_value(), (prefix + ": converts").c_str(), out ? "" : out.error().message);
+        check(out.has_value(), (prefix + ": converts").c_str(), out ? "" : out.error().message());
         if (!out) return;
         const u1c::Json cfg = output_cfg(out.value());
         std::vector<int> expected_steps;
         size_t total = 0;
         for (const std::string& id : preset_ids) {
-          const auto* preset = u1c::presets::find_fil_preset(id);
+          auto preset_result = u1c::presets::find_fil_preset(id);
+          check(preset_result && preset_result.value(), "flow preset loads");
+          if (!preset_result || !preset_result.value()) {
+            return;
+          }
+          const auto* preset = preset_result.value();
           auto support = preset->config.find("filament_flow_support");
           const int steps = support != preset->config.end() && support->is_array() && !support->empty()
                                 ? static_cast<int>(support->size())
@@ -1593,7 +1754,12 @@ int main(int argc, char** argv) {
           values_ok = values_ok && values.size() == total;
           size_t start = 0;
           for (size_t i = 0; values_ok && i < preset_ids.size(); ++i) {
-            const u1c::Json& own = u1c::presets::find_fil_preset(preset_ids[i])->config[key];
+            auto preset = u1c::presets::find_fil_preset(preset_ids[i]);
+            check(preset && preset.value(), "flow comparison preset loads");
+            if (!preset || !preset.value()) {
+              return;
+            }
+            const u1c::Json& own = preset.value()->config[key];
             for (int step = 0; step < expected_steps[i]; ++step) {
               const size_t index = own.is_array() && static_cast<size_t>(step) < own.size() ? static_cast<size_t>(step) : 0;
               if (values[start + static_cast<size_t>(step)] != own[index]) {
@@ -1620,7 +1786,8 @@ int main(int argc, char** argv) {
 
       const std::string kDual = "Snapmaker PLA Matte @U1";
       const std::string kSingle = "Generic PLA";
-      check(u1c::presets::find_fil_preset(kDual)->config["filament_flow_support"].size() == 2,
+      auto dual = u1c::presets::find_fil_preset(kDual);
+      check(dual && dual.value() && dual.value()->config["filament_flow_support"].size() == 2,
             "14.1 fixture preset declares two flow variants");
       verify("14.2 single dual-variant slot", {kDual});
       verify("14.3 dual then single", {kDual, kSingle});
@@ -1637,7 +1804,7 @@ int main(int argc, char** argv) {
           {"filament_settings_id", {"Bambu ABS-XXX @BBL", "Bambu PETG @BBL", "Bambu Mystery @BBL"}}};
       auto converted = convert_project(painted_model("4"), kSettings, materials);
       check(converted.has_value(), "mapping integration converts all fallback tiers",
-            converted ? "" : converted.error().message);
+            converted ? "" : converted.error().message());
       if (converted) {
         const auto cfg = output_cfg(converted.value());
         check(cfg["filament_settings_id"] ==
@@ -1668,7 +1835,7 @@ int main(int argc, char** argv) {
             "Bambu Support For PA/PET @BBL", "Bambu Support For PLA @BBL"}}};
       const std::string kModel = painted_model("4");
       auto out = convert_project(kModel, kSettings, kMaterials);
-      check(out.has_value(), "13.1 mixed materials convert", out ? "" : out.error().message);
+      check(out.has_value(), "13.1 mixed materials convert", out ? "" : out.error().message());
       if (out) {
         const u1c::Json cfg = output_cfg(out.value());
         check(cfg["filament_type"][0] == "PETG-CF", "13.2 filament_type follows the preset", cfg["filament_type"].dump());
@@ -1701,7 +1868,7 @@ int main(int argc, char** argv) {
                                    {"filament_settings_id", {"Generic PLA @Source Printer"}}};
       auto converted = convert_project(painted_model("4"), kSettings, materials);
       check(converted.has_value(), "same-name mapping converts Generic PLA project",
-            converted ? "" : converted.error().message);
+            converted ? "" : converted.error().message());
       if (converted) {
         const auto cfg = output_cfg(converted.value());
         check(cfg["filament_settings_id"] == u1c::Json::array({"Generic PLA"}),
@@ -1735,7 +1902,7 @@ int main(int argc, char** argv) {
       const std::string kTarget = metadata_of("Snapmaker_Orca-2.4.0");
 
       auto creality = convert_project(model_with(metadata_of("CrealityPrint-6.0.0") + kTitle), kSettings, u1c::Json::object());
-      check(creality.has_value(), "12.1 Creality project converts", creality ? "" : creality.error().message);
+      check(creality.has_value(), "12.1 Creality project converts", creality ? "" : creality.error().message());
       if (creality) {
         u1c::ThreemfDoc doc = output_doc(creality.value());
         const std::string* model = doc.get_text("3D/3dmodel.model");
@@ -1792,7 +1959,7 @@ int main(int argc, char** argv) {
         auto second = u1c::conv::threemf_to_3mf_buffer(again);
         check(second && !application_event(second.value().report), "12.13 own output is not rewritten again");
       } else {
-        check(false, "12.13 own output is not rewritten again", repeat.error().message);
+        check(false, "12.13 own output is not rewritten again", repeat.error().message());
       }
 
       // Numbering still follows the source application, read before the rewrite
@@ -1867,7 +2034,7 @@ int main(int argc, char** argv) {
                                    {{kProfileEntry, kProfile},
                                     {kBrimEntry, kBrim},
                                     {kRangesEntry, ranges_with(option("layer_height", "0.1") + option("wall_loops", "5"))}});
-      check(valid.has_value(), "11.2 valid files convert", valid ? "" : valid.error().message);
+      check(valid.has_value(), "11.2 valid files convert", valid ? "" : valid.error().message());
       if (valid) {
         check(entry_of(valid.value(), kProfileEntry) == kProfile, "11.3 layer height profile carried verbatim");
         check(entry_of(valid.value(), kBrimEntry) == kBrim, "11.4 brim ears carried verbatim");
@@ -1903,7 +2070,7 @@ int main(int argc, char** argv) {
             ranges_with(option("extruder", "2") + option("bbl_only_key", "1") + option("nozzle", "0.4") +
                         option("sparse_infill_anchor", "400%") + option("wall_generator", "bogus") +
                         option("ensure_vertical_shell_thickness", "enabled") + option("wall_loops", "5"))}});
-      check(dropped.has_value(), "11.10 filtered ranges convert", dropped ? "" : dropped.error().message);
+      check(dropped.has_value(), "11.10 filtered ranges convert", dropped ? "" : dropped.error().message());
       if (dropped) {
         const std::string text = entry_of(dropped.value(), kRangesEntry).value_or("");
         check(text.find(option("extruder", "4")) != std::string::npos, "11.11 range extruder follows mixing", text);

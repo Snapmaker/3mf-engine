@@ -16,14 +16,11 @@
 
 namespace u1c::cmod {
 
-Json write_diff_to_system(Json& out_cfg, const std::string& process_preset_id,
-                          const std::string& machine_id,
-                          const std::vector<std::string>& eff_preset_ids,
-                          const Json& base_cfg, const CraftPlan& plan, Json& events,
-                          const std::vector<std::string>& user_override_keys = {});
+Result<Json> write_diff_to_system(Json& out_cfg, const std::string& process_preset_id, const std::string& machine_id,
+                                  const std::vector<std::string>& eff_preset_ids, const Json& base_cfg,
+                                  const CraftPlan& plan, Json& events,
+                                  const std::vector<std::string>& user_override_keys = {});
 
-void remap_model_settings(ThreemfDoc& out_doc, const fil::FilamentPlan& plan,
-                          const std::string& machine_id, const Json& template_cfg,
-                          std::vector<std::string>& warnings);
-
+Result<void> remap_model_settings(ThreemfDoc& out_doc, const fil::FilamentPlan& plan, const std::string& machine_id,
+                                  const Json& template_cfg, std::vector<std::string>& warnings);
 }

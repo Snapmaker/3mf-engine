@@ -7,8 +7,8 @@
 //
 // Data shape: success values are u1c::Json (insertion-ordered keys);
 // input strings are always UTF-8. Errors are always returned explicitly as Result<Json> —
-// business failures (validation/parsing/container/session) → err (u1c::Error, message
-// text is data); residual exceptions (Init lazy loading/third-party escapes) are funneled
+// business failures (validation/parsing/container/session) → err (u1c::Error, typed code and diagnostic message;
+// kind is derived from code); unexpected third-party exceptions are funneled
 // into err by guarded() inside the entry points (two-level model in result.hpp).
 #pragma once
 

@@ -38,8 +38,8 @@
 
 namespace u1c::conv::detail {
 
-[[nodiscard]] inline Fail bad(const std::string& path, const std::string& msg) {
-  return fail(ErrKind::InvalidArgument, "manifest " + path + ": " + msg);
+[[nodiscard]] inline Fail bad(const std::string& path, ErrorCode code, const std::string& msg) {
+  return fail(code, "manifest " + path + ": " + msg);
 }
 
 inline bool ends_with(const std::string& s, const char* suffix) {
@@ -80,7 +80,9 @@ inline bool known_unit(const std::string& s) {
     bool known = false;
     for (const char* k : allowed)
       if (it.key() == k) known = true;
-    if (!known) return bad(path, "unknown field " + it.key());
+    if (!known) {
+      return bad(path, u1c::ErrorCode::UnknownOption, "unknown field " + it.key());
+    }
   }
   return {};
 }
@@ -205,7 +207,7 @@ Result<Settings> parse_settings(const Json& sj);
  * @param size out: X/Y/Z extent in mm (untouched on failure)
  * @return false when printable_area/printable_height is missing or unparseable
  */
-bool printable_volume_of(const std::string& nozzle, double size[3]);
+Result<bool> printable_volume_of(const std::string& nozzle, double size[3]);
 
 struct SettingsField {
   std::string role;
@@ -240,9 +242,9 @@ inline Result<void> check_finite_tf(const MeshTransform& t, const std::string& w
   const double* arrs[3] = {t.translation, t.rotation, t.scale};
   for (const double* arr : arrs)
     for (int i = 0; i < 3; ++i)
-      if (!std::isfinite(arr[i]))
-        return fail(ErrKind::InvalidArgument,
-                    where + ".transform: transform values must be finite (NaN/Inf)");
+      if (!std::isfinite(arr[i])) {
+        return fail(u1c::ErrorCode::InvalidTransform, where + ".transform: transform values must be finite (NaN/Inf)");
+      }
   return {};
 }
 
@@ -262,27 +264,29 @@ inline Result<void> scene_from_nodes(Scene& sc, const std::vector<SceneNode>& no
   std::vector<std::string> group_names;
   size_t group_seq = 0;
   std::function<Result<void>(const SceneNode&, const std::string&, int, TreeNode&)> walk =
-      [&](const SceneNode& n, const std::string& where, int depth,
-          TreeNode& out) -> Result<void> {
-    if (depth > 32)
-      return fail(ErrKind::InvalidArgument, where + ": hierarchy too deep (> 32)");
+      [&](const SceneNode& n, const std::string& where, int depth, TreeNode& out) -> Result<void> {
+    if (depth > 32) {
+      return fail(u1c::ErrorCode::SceneLimitExceeded, where + ": hierarchy too deep (> 32)");
+    }
     int plate = n.plate ? static_cast<int>(*n.plate) : 0;
-    if (plate < 0)
-      return fail(ErrKind::InvalidArgument,
+    if (plate < 0) {
+      return fail(u1c::ErrorCode::InvalidSceneStructure,
                   where + ".plate: must be an integer >=1 (0 = unset = plate 1)");
+    }
     bool has_res = n.resource.has_value();
     bool has_children = !n.children.empty();
-    if (!has_res && !has_children)
-      return fail(ErrKind::InvalidArgument,
-                  where + ": node must reference resource or contain children");
-    if (has_res && *n.resource >= res_count)
-      return fail(ErrKind::InvalidArgument,
-                  where + ".resource: index out of range (" + res_label +
-                      " count " + std::to_string(res_count) + ")");
-    if (has_res && !has_children && !n.name.empty())
-      return fail(ErrKind::InvalidArgument,
-                  where + ".name: leaf nodes do not carry a name (object name is taken from " +
-                      res_label + "[resource].name)");
+    if (!has_res && !has_children) {
+      return fail(u1c::ErrorCode::InvalidSceneStructure, where + ": node must reference resource or contain children");
+    }
+    if (has_res && *n.resource >= res_count) {
+      return fail(u1c::ErrorCode::InvalidSceneStructure,
+                  where + ".resource: index out of range (" + res_label + " count " + std::to_string(res_count) + ")");
+    }
+    if (has_res && !has_children && !n.name.empty()) {
+      return fail(
+          u1c::ErrorCode::InvalidSceneStructure,
+          where + ".name: leaf nodes do not carry a name (object name is taken from " + res_label + "[resource].name)");
+    }
     if (Result<void> ok = check_finite_tf(n.transform, where); !ok)
       return fail(ok.error());
     out.xf = to_xf(n.transform);
@@ -290,21 +294,28 @@ inline Result<void> scene_from_nodes(Scene& sc, const std::vector<SceneNode>& no
     out.property = n.property;
     if (!has_children) {
       out.resource = n.resource;
-      if (depth == 0) top_leaf.push_back(*n.resource);
-      else group_refs.push_back(*n.resource);
+      if (depth == 0) {
+        top_leaf.push_back(*n.resource);
+      } else {
+        group_refs.push_back(*n.resource);
+      }
       return {};
     }
     out.name = n.name.empty() ? "assembly_" + std::to_string(++group_seq) : n.name;
-    if (!valid_object_name(out.name))
-      return fail(ErrKind::InvalidArgument,
-                  where + ".name: name is empty or contains illegal characters "
-                          "(control chars and \\ / : * ? \" < > |): " + out.name);
+    if (!valid_object_name(out.name)) {
+      return fail(u1c::ErrorCode::InvalidSceneStructure, where +
+                                                             ".name: name is empty or contains illegal characters "
+                                                             "(control chars and \\ / : * ? \" < > |): " +
+                                                             out.name);
+    }
     for (const AssetEntry& e : sc.assets)
-      if (e.name == out.name)
-        return fail(ErrKind::InvalidArgument, res_label + ": duplicate model name: " + out.name);
+      if (e.name == out.name) {
+        return fail(u1c::ErrorCode::InvalidSceneStructure, res_label + ": duplicate model name: " + out.name);
+      }
     for (const std::string& g : group_names)
-      if (g == out.name)
-        return fail(ErrKind::InvalidArgument, res_label + ": duplicate model name: " + out.name);
+      if (g == out.name) {
+        return fail(u1c::ErrorCode::InvalidSceneStructure, res_label + ": duplicate model name: " + out.name);
+      }
     group_names.push_back(out.name);
     if (has_res) {
       out.resource = n.resource;
@@ -315,7 +326,9 @@ inline Result<void> scene_from_nodes(Scene& sc, const std::vector<SceneNode>& no
       Result<void> ok = walk(n.children[j],
                              where + ".children[" + std::to_string(j) + "]", depth + 1,
                              out.children[j]);
-      if (!ok) return fail(ok.error());
+      if (!ok) {
+        return fail(ok.error());
+      }
     }
     return {};
   };
@@ -327,16 +340,16 @@ inline Result<void> scene_from_nodes(Scene& sc, const std::vector<SceneNode>& no
 
   for (size_t i = 0; i < top_leaf.size(); ++i)
     for (size_t j = i + 1; j < top_leaf.size(); ++j)
-      if (top_leaf[i] == top_leaf[j])
-        return fail(ErrKind::InvalidArgument,
-                    res_label + "[" + std::to_string(top_leaf[i]) +
-                        "]: referenced by multiple top-level nodes");
+      if (top_leaf[i] == top_leaf[j]) {
+        return fail(u1c::ErrorCode::InvalidSceneStructure,
+                    res_label + "[" + std::to_string(top_leaf[i]) + "]: referenced by multiple top-level nodes");
+      }
   for (size_t tl : top_leaf)
     for (size_t gr : group_refs)
-      if (gr == tl)
-        return fail(ErrKind::InvalidArgument,
-                    res_label + "[" + std::to_string(tl) +
-                        "]: referenced by both a group node and a top-level node");
+      if (gr == tl) {
+        return fail(u1c::ErrorCode::InvalidSceneStructure,
+                    res_label + "[" + std::to_string(tl) + "]: referenced by both a group node and a top-level node");
+      }
   return {};
 }
 

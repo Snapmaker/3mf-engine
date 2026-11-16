@@ -113,11 +113,14 @@ std::optional<std::string> scalarize(const Json& v) {
 
 const Json kJsonNull = Json(nullptr);  // dict.get miss → JSON null → displayed as "None"
 
-std::vector<std::string> process_diff_keys(const Json& out_cfg, const Json& base_cfg,
-                                           const std::string& preset_id,
-                                           const CraftPlan& plan,
-                                           const std::vector<std::string>& user_override_keys) {
-  Json resolved = ppres::resolved_config(preset_id);
+Result<std::vector<std::string>> process_diff_keys(const Json& out_cfg, const Json& base_cfg,
+                                                   const std::string& preset_id, const CraftPlan& plan,
+                                                   const std::vector<std::string>& user_override_keys) {
+  auto resolved_result = ppres::resolved_config(preset_id);
+  if (!resolved_result) {
+    return fail(resolved_result.error());
+  }
+  Json resolved = resolved_result.value();
   std::set<std::string> keys;
   for (auto it = resolved.begin(); it != resolved.end(); ++it) {
     const std::string& key = it.key();
@@ -151,9 +154,12 @@ std::vector<std::string> process_diff_keys(const Json& out_cfg, const Json& base
   return std::vector<std::string>(keys.begin(), keys.end());  // sorted
 }
 
-std::vector<std::string> filament_diff_keys(const Json& out_cfg, const std::string& preset_id,
-                                            int slot) {
-  const presets::FilamentPreset* preset = presets::find_fil_preset(preset_id);
+Result<std::vector<std::string>> filament_diff_keys(const Json& out_cfg, const std::string& preset_id, int slot) {
+  auto preset_result = presets::find_fil_preset(preset_id);
+  if (!preset_result) {
+    return fail(preset_result.error());
+  }
+  const presets::FilamentPreset* preset = preset_result.value();
   Json cfg = preset ? preset->config : Json::object();
   std::set<std::string> keys;
   for (auto it = cfg.begin(); it != cfg.end(); ++it) {
@@ -175,8 +181,12 @@ std::vector<std::string> filament_diff_keys(const Json& out_cfg, const std::stri
   return std::vector<std::string>(keys.begin(), keys.end());
 }
 
-std::vector<std::string> printer_diff_keys(const Json& out_cfg, const std::string& machine_id) {
-  Json resolved = mpres::resolved_config(machine_id);
+Result<std::vector<std::string>> printer_diff_keys(const Json& out_cfg, const std::string& machine_id) {
+  auto resolved_result = mpres::resolved_config(machine_id);
+  if (!resolved_result) {
+    return fail(resolved_result.error());
+  }
+  Json resolved = resolved_result.value();
   std::set<std::string> skip = diff_ignore_keys();
   skip.insert(mpres::MACHINE_OVERLAY_SKIP.begin(), mpres::MACHINE_OVERLAY_SKIP.end());
   std::set<std::string> keys;
@@ -205,18 +215,29 @@ std::vector<std::string> printer_diff_keys(const Json& out_cfg, const std::strin
 
 }  // namespace
 
-Json write_diff_to_system(Json& out_cfg, const std::string& process_preset_id,
-                          const std::string& machine_id,
-                          const std::vector<std::string>& eff_preset_ids,
-                          const Json& base_cfg, const CraftPlan& plan, Json& events,
-                          const std::vector<std::string>& user_override_keys) {
-  std::vector<std::string> proc =
-      process_diff_keys(out_cfg, base_cfg, process_preset_id, plan, user_override_keys);
+Result<Json> write_diff_to_system(Json& out_cfg, const std::string& process_preset_id, const std::string& machine_id,
+                                  const std::vector<std::string>& eff_preset_ids, const Json& base_cfg,
+                                  const CraftPlan& plan, Json& events,
+                                  const std::vector<std::string>& user_override_keys) {
+  auto proc_result = process_diff_keys(out_cfg, base_cfg, process_preset_id, plan, user_override_keys);
+  if (!proc_result) {
+    return fail(proc_result.error());
+  }
+  auto proc = std::move(proc_result).value();
   std::vector<std::vector<std::string>> fils;
   fils.reserve(eff_preset_ids.size());
-  for (size_t i = 0; i < eff_preset_ids.size(); ++i)
-    fils.push_back(filament_diff_keys(out_cfg, eff_preset_ids[i], static_cast<int>(i)));
-  std::vector<std::string> printer = printer_diff_keys(out_cfg, machine_id);
+  for (size_t i = 0; i < eff_preset_ids.size(); ++i) {
+    auto diff = filament_diff_keys(out_cfg, eff_preset_ids[i], static_cast<int>(i));
+    if (!diff) {
+      return fail(diff.error());
+    }
+    fils.push_back(std::move(diff).value());
+  }
+  auto printer_result = printer_diff_keys(out_cfg, machine_id);
+  if (!printer_result) {
+    return fail(printer_result.error());
+  }
+  auto printer = std::move(printer_result).value();
 
   auto semijoin = [](const std::vector<std::string>& parts) {
     std::string out;
@@ -265,16 +286,21 @@ Json write_diff_to_system(Json& out_cfg, const std::string& process_preset_id,
   return out;
 }
 
-void remap_model_settings(ThreemfDoc& out_doc, const fil::FilamentPlan& plan,
-                          const std::string& machine_id, const Json& template_cfg,
-                          std::vector<std::string>& warnings) {
-  if (!out_doc.has(MODEL_SETTINGS)) return;
+Result<void> remap_model_settings(ThreemfDoc& out_doc, const fil::FilamentPlan& plan, const std::string& machine_id,
+                                  const Json& template_cfg, std::vector<std::string>& warnings) {
+  if (!out_doc.has(MODEL_SETTINGS)) {
+    return {};
+  }
   std::map<int, int> src_to_out;
   for (size_t out_idx = 0; out_idx < plan.groups.size(); ++out_idx)
     for (int src_idx : plan.groups[out_idx]) src_to_out[src_idx] = static_cast<int>(out_idx);
   // Toolhead count from the selected machine chain (4, matching the template;
   // taken from the machine rather than the template so it follows machine changes)
-  const mpres::MachinePreset* machine = mpres::lookup(machine_id);
+  auto machine_result = mpres::lookup(machine_id);
+  if (!machine_result) {
+    return fail(machine_result.error());
+  }
+  const mpres::MachinePreset* machine = machine_result.value();
   int toolheads = 4;
   {
     const Json* nd = machine ? jget(machine->config, "nozzle_diameter") : nullptr;
@@ -286,27 +312,37 @@ void remap_model_settings(ThreemfDoc& out_doc, const fil::FilamentPlan& plan,
   et::Node root;
   if (!et::parse(*out_doc.get_text(MODEL_SETTINGS), root)) {
     warnings.push_back("failed to parse model_settings.config, object mapping kept as-is");
-    return;
+    return {};
   }
 
   int remapped = 0;
   et::iter(root, "object", [&](et::Node& obj) {
     et::iter(obj, "metadata", [&](et::Node& meta) {
       const std::string* key = meta.get("key");
-      if (!key) return;
+      if (!key) {
+        return;
+      }
       const bool is_extruder = *key == "extruder";
-      if (!is_extruder && !is_feature_filament_key(*key)) return;
+      if (!is_extruder && !is_feature_filament_key(*key)) {
+        return;
+      }
       const std::string* val_attr = meta.get("value");
       auto e = py_int(val_attr ? *val_attr : std::string("0"));
-      if (!e) return;  // ValueError → continue
-      if (*e < 1) return;  // 0/negative = default extruder (unspecified); semantics kept unchanged
+      if (!e) {
+        return;  // ValueError → continue
+      }
+      if (*e < 1) {
+        return;  // 0/negative = default extruder (unspecified); semantics kept unchanged
+      }
       if (*e < static_cast<long long>(plan.source_numbers.size())) {
         const int number = plan.source_numbers[static_cast<size_t>(*e)];
         if (number != *e) ++remapped;
         meta.set("value", std::to_string(number));
         return;
       }
-      if (!is_extruder) return;
+      if (!is_extruder) {
+        return;
+      }
       int out0 = [&] {
         auto it = src_to_out.find(static_cast<int>(*e) - 1);
         return it != src_to_out.end()
@@ -323,7 +359,9 @@ void remap_model_settings(ThreemfDoc& out_doc, const fil::FilamentPlan& plan,
   et::iter(root, "plate", [&](et::Node& plate) {
     et::iter(plate, "metadata", [&](et::Node& meta) {
       const std::string* key = meta.get("key");
-      if (!key || *key != "filament_maps") return;
+      if (!key || *key != "filament_maps") {
+        return;
+      }
       std::string v;
       for (int i = 0; i < plan.out_count; ++i) {
         if (i) v += ' ';
@@ -338,6 +376,7 @@ void remap_model_settings(ThreemfDoc& out_doc, const fil::FilamentPlan& plan,
   if (remapped)
     warnings.push_back("object extruder remapping " + std::to_string(remapped) +
                        " places (source slot → merged output slot)");
+  return {};
 }
 
 }  // namespace u1c::cmod
