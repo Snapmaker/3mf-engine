@@ -1391,7 +1391,11 @@ Result<Json> assemble(const Scene& sc, const ThreemfOutput& output,
   Json out_cfg = template_cfg;
   mpres::apply_machine_overlay(out_cfg, res.machine);
   ppres::apply_process_overlay(out_cfg, *res.process);
-  Json base_cfg = out_cfg;  // baseline snapshot = before overrides (write_diff's override branch compares out vs base; see process_diff_keys)
+  const Json system_base_cfg = out_cfg;
+  for (auto it = sc.settings.process_config.begin(); it != sc.settings.process_config.end(); ++it) {
+    out_cfg[it.key()] = it.value();
+  }
+  Json base_cfg = out_cfg;  // Effective target baseline before explicit overrides.
   // Flat process-key overrides (role-less keys in settings, layer_height
   // included): written key by key -- not via overlay_chain (that skips keys
   // missing from the template cfg; the whitelist has keys absent from the
@@ -1399,6 +1403,9 @@ Result<Json> assemble(const Scene& sc, const ThreemfOutput& output,
   // later section's clear-then-write does not swallow override keys. Map
   // key order is deterministic -> artifacts/reports are reproducible.
   std::vector<std::string> override_keys;
+  for (auto it = sc.settings.process_config.begin(); it != sc.settings.process_config.end(); ++it) {
+    override_keys.push_back(it.key());
+  }
   Json events = Json::array();
   for (const auto& kv : sc.settings.overrides) {
     out_cfg[kv.first] = kv.second;
@@ -1456,7 +1463,7 @@ Result<Json> assemble(const Scene& sc, const ThreemfOutput& output,
                                                   Json::object(), &warnings, events);
       !applied)
     return fail(applied.error());
-  auto diff_result = cmod::write_diff_to_system(out_cfg, res.process->id, res.machine.id, preset_ids, base_cfg,
+  auto diff_result = cmod::write_diff_to_system(out_cfg, res.process->id, res.machine.id, preset_ids, system_base_cfg,
                                                 CraftPlan{}, events, override_keys);
   if (!diff_result) {
     return fail(diff_result.error());

@@ -19,6 +19,7 @@
 #include "converters/threemf/generic.h"
 #include "converters/threemf/pipeline.h"
 #include "components/preset_reader/rules.h"
+#include "components/preset_reader/override_fields.h"
 #include "components/template_gen/template_gen.h"
 #include "u1c/converters.hpp"
 
@@ -53,6 +54,36 @@ Result<ThreemfOptions> parse_options(const Json& options) {
       else if (key == "rules_path") req.rules_path = text;
       else if (key == "machine_id") req.machine_id = text;
       else req.process_preset = text;
+    } else if (key == "process_config") {
+      if (!value.is_object()) {
+        return fail(ErrorCode::InvalidOptionType, "options.process_config: must be an object");
+      }
+      Json baseline = Json::object();
+      for (auto field = value.begin(); field != value.end(); ++field) {
+        auto spec = override_field(field.key());
+        if (!spec) {
+          return fail(spec.error());
+        }
+        // Hosts retain native fields absent from the kernel's process schema.
+        if (!spec.value()) {
+          continue;
+        }
+        if (!spec.value()->role.empty()) {
+          return fail(ErrorCode::InvalidOptionValue, "options.process_config: selection key " + field.key());
+        }
+        // Empty native vectors represent disabled lists, unlike explicit override inputs.
+        const std::string& type = spec.value()->type;
+        if (field.value().is_array() && field.value().empty() && !type.empty() && type.back() == 's') {
+          baseline[field.key()] = field.value();
+          continue;
+        }
+        auto parsed = detail::parse_settings_field(field.key(), field.value());
+        if (!parsed) {
+          return fail(parsed.error());
+        }
+        baseline[field.key()] = std::move(parsed.value().value);
+      }
+      req.process_config = std::move(baseline);
     } else if (key == "filament_overrides") {
       if (value.is_null()) continue;
       if (!value.is_object()) {
@@ -88,7 +119,10 @@ Result<Json> run_threemf(const ThreemfOptions& req, const std::string& source_pa
   ConversionContext ctx;
   ctx.source_path = source_path;
   ctx.craft_mode = req.conversion_mode;
-  
+  if (req.process_config) {
+    ctx.process_config = *req.process_config;
+  }
+
   Result<Rules> rules = load_rules(req.rules_path);  // rules before source (error-order contract)
   if (!rules) return fail(rules.error());
   ctx.rules = std::move(rules.value());
@@ -101,6 +135,12 @@ Result<Json> run_threemf(const ThreemfOptions& req, const std::string& source_pa
   // 源文件没有 project_settings.config
   if (!doc.value().has(PROJECT_SETTINGS)) {
     auto report = detail::convert_generic(req, doc.value(), output);
+    if (report && req.process_config) {
+      report.value()["process_config_keys"] = Json::array();
+      for (auto it = req.process_config->begin(); it != req.process_config->end(); ++it) {
+        report.value()["process_config_keys"].push_back(it.key());
+      }
+    }
     if (report && !source_path.empty()) report.value()["source"] = source_path;
     return report;
   }
@@ -159,6 +199,12 @@ Result<Json> run_threemf(const ThreemfOptions& req, const std::string& source_pa
   }
 
   Result<Json> report = pipe::convert(ctx, output);
+  if (report && req.process_config) {
+    report.value()["process_config_keys"] = Json::array();
+    for (auto it = req.process_config->begin(); it != req.process_config->end(); ++it) {
+      report.value()["process_config_keys"].push_back(it.key());
+    }
+  }
   if (report)
     report.value()["conversion_mode"] = req.conversion_mode == CraftMode::Full       ? "full"
                                         : req.conversion_mode == CraftMode::Modified ? "modified"

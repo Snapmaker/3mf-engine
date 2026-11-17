@@ -13,6 +13,7 @@ struct ThreemfOptions {
   std::string rules_path;
   std::optional<std::string> machine_id;
   std::optional<std::string> process_preset;
+  std::optional<Json> process_config;
   std::optional<Json> filament_overrides;
   std::optional<Json> filament_presets;
   std::optional<Json> overrides;

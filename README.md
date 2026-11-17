@@ -69,6 +69,14 @@ flat settings and color/painting options. 3MF options accept:
 
 - `template_path`, `rules_path`: optional asset paths;
 - `machine_id`, `process_preset`: optional machine and process selections;
+- `process_config`: optional effective host process settings, applied over the
+  system preset before source migration. Recognized process fields are validated
+  using `rules/orca_override_fields.json`; selection keys are rejected. Unknown
+  fields remain host-owned and are omitted from `report.process_config_keys`,
+  which lists accepted fields. Native empty vectors are accepted. The host must
+  retain unsupported fields and rebuild local preset identity and inheritance.
+  Source values selected by `conversion_mode` override this baseline only when
+  valid; flat process overrides still take final precedence;
 - `filament_overrides`: source slot index strings mapped to filament categories
   (project migration only). Indices must identify existing physical source slots;
   normalized duplicate indices are rejected. Values must be category strings
@@ -78,7 +86,7 @@ flat settings and color/painting options. 3MF options accept:
 - `conversion_mode`: process migration scope for project 3MFs; filaments always
   map to system presets, and the report echoes the mode. No effect on generic
   models:
-  - `system` (default): use the system process preset, migrate no source values;
+  - `system` (default): use the target process baseline, migrate no source values;
   - `modified`: migrate whitelisted keys listed in the source's
     `different_settings_to_system`;
   - `full`: migrate every whitelisted key the source defines;

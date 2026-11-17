@@ -895,6 +895,19 @@ int main(int argc, char** argv) {
       check(file_report && doc && file_doc && same_entries(doc.value(), file_doc.value()),
             "6.3 file and buffer share JSON options and produce identical entries");
     }
+    configured.options = {{"process_config", {{"wall_loops", "6"}}}};
+    auto baseline = u1c::conv::threemf_to_3mf_buffer(configured);
+    check(baseline.has_value(), "generic assembly accepts host process baseline");
+    if (baseline) {
+      auto doc = u1c::ThreemfDoc::load_raw(baseline.value().data.data(), baseline.value().data.size());
+      auto cfg = doc.value().get_json("Metadata/project_settings.config");
+      check(cfg && cfg.value()["wall_loops"] == "6", "generic assembly retains baseline process values");
+    }
+    for (const auto& input :
+         {u1c::Json("invalid"), u1c::Json{{"wall_loops", "-1"}}, u1c::Json{{"process_preset", "sm_0.16_optimal"}}}) {
+      configured.options = {{"process_config", input}};
+      check(!u1c::conv::threemf_to_3mf_buffer(configured), "invalid baseline input is rejected");
+    }
     configured.options = {{"nozzle", "0.4"}, {"filament_preset", "Generic PLA"}};
     auto slots = u1c::conv::threemf_to_3mf_buffer(configured);
     check(slots.has_value(), "6.4 flat assembly slot options accepted", slots ? "" : slots.error().message());
@@ -1045,6 +1058,29 @@ int main(int argc, char** argv) {
       return false;
     };
     const std::vector<uint8_t> listed = make_source(true);
+
+    // Local settings precede migration; invalid or unmodified source values retain that baseline.
+    u1c::Json local_options = {
+        {"conversion_mode", "modified"},
+        {"process_config",
+         {{"wall_loops", "6"}, {"sparse_infill_density", "21%"}, {"host_only_field", "retained by host"}}}};
+    Out local = run_mode(listed, local_options);
+    check(local.ok && local.walls == "17" && local.density == "21%",
+          "local process baseline retains unmodified values and accepts valid source edits");
+    check(local.ok && local.report["process_config_keys"] == u1c::Json::array({"sparse_infill_density", "wall_loops"}),
+          "baseline report identifies accepted fields for host restoration");
+    Out local_only = run_mode(make_source(false), local_options);
+    check(local_only.ok && local_only.walls == "6" && local_only.density == "21%",
+          "missing source differences preserve the local baseline");
+    auto invalid_doc = u1c::ThreemfDoc::load_raw(listed.data(), listed.size());
+    auto invalid_cfg = invalid_doc.value().get_json("Metadata/project_settings.config").value();
+    invalid_cfg["wall_loops"] = "-1";
+    invalid_doc.value().set_json("Metadata/project_settings.config", invalid_cfg);
+    Out invalid_local = run_mode(invalid_doc.value().pack().value(), local_options);
+    check(invalid_local.ok && invalid_local.walls == "6", "invalid source value falls back to local process baseline");
+    local_options["wall_loops"] = "9";
+    Out local_override = run_mode(listed, local_options);
+    check(local_override.ok && local_override.walls == "9", "explicit overrides follow baseline and migration");
 
     Out def = run_mode(listed, u1c::Json::object());
     check(def.ok && def.walls != "17" && def.density != "33%" &&

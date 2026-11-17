@@ -56,6 +56,8 @@ struct ConversionContext {
   std::optional<std::vector<std::string>> preset_ids;
   // 当前工艺预设 ID，用于构建目标工艺基准
   std::string process_preset_id;
+  // Validated host process values applied before source migration.
+  Json process_config = Json::object();
   // 参数名到显式覆盖值的映射，在工艺迁移后写入，覆盖迁移结果
   std::map<std::string, Json> overrides;
   // 工艺迁移范围：System 不迁移，Modified 仅源差异项，Full 全部白名单项

@@ -150,6 +150,7 @@ struct Settings {
   std::string nozzle = "0.4";
   std::string filament_preset = "Generic PLA";
   std::string process_preset;
+  Json process_config = Json::object();  // Host baseline; not a final override.
   std::map<std::string, Json> overrides;
   std::optional<Json> space_info;
 };

@@ -55,7 +55,7 @@ struct ThreemfProbe {
   bool is_snapmaker() const { return slicer == SourceSlicer::SnapmakerOrca; }
 };
 
-/** @brief In-memory 3MF conversion with JSON selections and flat process overrides. */
+/** @brief In-memory 3MF conversion with JSON selections, optional process_config baseline, and flat process overrides. */
 struct ThreemfRequest {
   std::vector<uint8_t> source_bytes;
   Json options = Json::object();

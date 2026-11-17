@@ -639,6 +639,9 @@ Result<Settings> map_settings(const ThreemfOptions& req) {
     st.nozzle = p->nozzle;
   }
   if (req.process_preset) st.process_preset = *req.process_preset;
+  if (req.process_config) {
+    st.process_config = *req.process_config;
+  }
   if (req.filament_overrides) {
     return fail(u1c::ErrorCode::InvalidFilamentAssignment,
                 "generic 3MF has no source-project filament slots; filament_overrides is unavailable");

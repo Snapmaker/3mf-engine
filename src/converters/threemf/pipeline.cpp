@@ -418,6 +418,10 @@ Result<Json> convert(ConversionContext& ctx, const ThreemfOutput& output) {
 
   // 目标基准，用来比较配置差异
   Json& base_cfg = overlays.value().cfg;
+  const Json system_base_cfg = base_cfg;
+  for (auto it = ctx.process_config.begin(); it != ctx.process_config.end(); ++it) {
+    base_cfg[it.key()] = it.value();
+  }
   // 基准的副本，后续不断修改，最终写入输出文件
   Json out_cfg = base_cfg;
 
@@ -520,6 +524,9 @@ Result<Json> convert(ConversionContext& ctx, const ThreemfOutput& output) {
   // base-before-override). Deterministic map key order → reproducible
   // artifact/report
   std::vector<std::string> override_keys;
+  for (auto it = ctx.process_config.begin(); it != ctx.process_config.end(); ++it) {
+    override_keys.push_back(it.key());
+  }
   for (const auto& kv : ctx.overrides) {
     out_cfg[kv.first] = kv.second;
     override_keys.push_back(kv.first);
@@ -598,8 +605,8 @@ Result<Json> convert(ConversionContext& ctx, const ThreemfOutput& output) {
   // on open
 
   // 重建系统差异标记，写入混色设置，修改 out_cfg 中的 different_settings_to_system，同时返回差异重建的报告信息
-  auto diff = cmod::write_diff_to_system(out_cfg, ctx.process_preset_id, ctx.machine_id, eff_preset_ids, base_cfg,
-                                         craft_plan, events, override_keys);
+  auto diff = cmod::write_diff_to_system(out_cfg, ctx.process_preset_id, ctx.machine_id, eff_preset_ids,
+                                         system_base_cfg, craft_plan, events, override_keys);
   if (!diff) {
     return fail(diff.error());
   }
