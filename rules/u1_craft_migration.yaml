@@ -61,7 +61,7 @@ craft_fields:
   infill_anchor_max:           { action: copy, group: Infill }
   internal_solid_infill_pattern:
                                { action: enum_guard, group: Infill,
-                                 values: [rectilinear, monotonic, monotonicline, alignedrectilinear, concentric, zig-zag] }
+                                 values: [rectilinear, monotonic, monotonicline, alignedrectilinear, concentric, hilbertcurve, archimedeanchords, octagramspiral] }
   infill_direction:            { action: copy, group: Infill }
   infill_combination:          { action: copy, group: Infill }
   minimum_sparse_infill_area:  { action: copy, group: Infill }
@@ -147,10 +147,10 @@ craft_fields:
   raft_expansion:              { action: copy, group: Surfaces & extras }
   print_sequence:              { action: copy, group: Surfaces & extras }
   seam_position:               { action: enum_guard, group: Surfaces & extras,
-                                 values: [nearest, back, random, aligned] }
+                                 values: [nearest, back, random, aligned, aligned_back] }
   seam_gap:                    { action: copy, group: Surfaces & extras }
   skirt_type:                  { action: enum_guard, group: Surfaces & extras,
-                                 values: [combined, separate, perimeter] }
+                                 values: [combined, perobject] }
   skirt_distance:              { action: copy, group: Surfaces & extras }
   skirt_height:                { action: copy, group: Surfaces & extras }
   skirt_loops:                 { action: copy, group: Surfaces & extras }
@@ -161,9 +161,9 @@ craft_fields:
   ironing_pattern:             { action: copy, group: Surfaces & extras }
   # ── Other (bridging / motion details / surface patterns / dimensional compensation / slicing geometry) ──
   top_surface_pattern:         { action: enum_guard, group: Other,
-                                 values: [monotonic, monotonicline, rectilinear, alignedrectilinear, concentric, zig-zag] }
+                                 values: [monotonic, monotonicline, rectilinear, alignedrectilinear, concentric, hilbertcurve, archimedeanchords, octagramspiral] }
   bottom_surface_pattern:      { action: enum_guard, group: Other,
-                                 values: [monotonic, monotonicline, rectilinear, alignedrectilinear, concentric, zig-zag] }
+                                 values: [monotonic, monotonicline, rectilinear, alignedrectilinear, concentric, hilbertcurve, archimedeanchords, octagramspiral] }
   bridge_flow:                 { action: copy, group: Other }
   bridge_angle:                { action: copy, group: Other }
   max_bridge_length:           { action: copy, group: Other }
@@ -174,7 +174,7 @@ craft_fields:
   # would get overwritten by stale values. Report item 9 classifies them as "evaluated,
   # not migrated"; re-add to the table once Bambu exposes them.
   fuzzy_skin:                  { action: enum_guard, group: Other,
-                                 values: [none, all, external] }
+                                 values: [none, all, external, allwalls] }
   fuzzy_skin_thickness:        { action: copy, group: Other }
   fuzzy_skin_point_distance:   { action: copy, group: Other }
   xy_hole_compensation:        { action: copy, group: Other }
