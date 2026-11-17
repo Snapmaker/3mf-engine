@@ -103,7 +103,12 @@ std::string material_name(const std::string& value) {
 /** @return Recognized major category without applying the unknown-material PLA default */
 std::string source_category(const std::string& name, const Rules& rules) {
   for (auto it = rules.type_map.begin(); it != rules.type_map.end(); ++it) {
-    if (it.key() != "default" && name.rfind(material_name(it.key()), 0) == 0) {
+    if (it.key() == "default") {
+      continue;
+    }
+    const std::string prefix = material_name(it.key());
+    // Material tokens may have grade suffixes, but must not match brand prefixes such as Panchroma.
+    if (!prefix.empty() && name.rfind(prefix, 0) == 0 && (name.size() == prefix.size() || name[prefix.size()] == '-')) {
       return rules.category_of(rules.map_type(name));
     }
   }

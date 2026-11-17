@@ -579,6 +579,24 @@ void test_filament_mapping() {
   auto incompatible = u1c::pipe::apply_preset_selection(ctx, u1c::Json::array({"Generic PLA"}));
   check(!incompatible && incompatible.error().message().find("incompatible") != std::string::npos,
         "mapping rejects explicitly selected incompatible preset");
+  // Brand prefixes must not override an explicit PLA type or prevent same-name matching.
+  for (const std::string name : {"Panchroma PLA @Snapmaker U1", "Panchroma PLA Celestial @Snapmaker U1",
+                                 "PANCHROMA PLA @Snapmaker U1", "Panchroma @Snapmaker U1"}) {
+    slot = analyze("PLA", name);
+    check(slot.category == "PLA" && slot.source_category == "PLA", "mapping does not classify Panchroma as PA", name);
+    candidates = {candidate("Generic PA @U1"), candidate("Snapmaker PLA Basic @U1"), candidate("Generic PLA @U1")};
+    verify("Panchroma falls back to the PLA family", "Snapmaker PLA Basic @U1", "tier 2");
+  }
+  slot = analyze("PLA", "Panchroma PLA Celestial @Source Printer");
+  candidates.push_back(candidate("Panchroma PLA Celestial @U1"));
+  verify("Panchroma retains an available compatible same-name preset", "Panchroma PLA Celestial @U1", "");
+
+  for (const std::string type : {"PA", "PA6", "PA12", "PA-CF", "PA6-CF", "PA12-CF", "PAHT-CF"}) {
+    const auto nylon = analyze(type, "Generic " + type + " @Source Printer");
+    check(nylon.category == "PA", "mapping retains genuine nylon families", type);
+  }
+  const auto unknown_brand = analyze("", "Panchroma @Source Printer");
+  check(unknown_brand.category.empty(), "unknown Panchroma material is not inferred as PA");
 }
 
 /** @brief Checks sparse source indices and atomic category updates. */
