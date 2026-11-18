@@ -357,6 +357,9 @@ provenance rules and `tools/check_provenance.py` is the mechanical gate.
 project-settings-entry test (`Project` / `GenericModel`). `application` contains
 the trimmed root model Application metadata; `slicer` identifies the declared
 producer, and `is_snapmaker()` checks for `SourceSlicer::SnapmakerOrca`.
+The file probe indexes ZIP entry names and reads only the root relationships,
+root model, and project settings needed for legacy inference. Payload integrity
+checks apply to entries the probe reads.
 
 Explicit `Snapmaker_Orca-` and `Creality_Print` markers take priority over the
 shared `OrcaSlicer` metadata. Otherwise that metadata or an `OrcaSlicer-`

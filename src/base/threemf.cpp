@@ -1,6 +1,7 @@
 #include "base/threemf.h"
 
 #include <cstring>
+#include <unordered_map>
 
 #include <miniz.h>
 
@@ -10,6 +11,67 @@
 #include "util/text.h"
 
 namespace u1c {
+
+struct ThreemfZipReader::State {
+  mz_zip_archive zip{};
+  std::unique_ptr<std::FILE, decltype(&std::fclose)> file{nullptr, std::fclose};
+  std::unordered_map<std::string, mz_uint> entries;
+  std::string path;
+
+  ~State() {
+    if (zip.m_pState) {
+      mz_zip_reader_end(&zip);
+    }
+  }
+};
+
+ThreemfZipReader::ThreemfZipReader(std::unique_ptr<State> state) : state_(std::move(state)) {}
+ThreemfZipReader::ThreemfZipReader(ThreemfZipReader&&) noexcept = default;
+ThreemfZipReader::~ThreemfZipReader() = default;
+
+Result<ThreemfZipReader> ThreemfZipReader::open(const std::string& path) {
+  const std::string label = text::py_path_str(path);
+  if (!fsio::exists(path)) {
+    return fail(ErrorCode::InputFileNotFound, "file not found: " + label);
+  }
+  auto state = std::make_unique<State>();
+  state->path = label;
+  state->file.reset(fsio::open_read(path));
+  if (!state->file || fsio::is_dir(path)) {
+    return fail(ErrorCode::InputReadFailed, "unable to read file: " + label);
+  }
+  if (!mz_zip_reader_init_cfile(&state->zip, state->file.get(), 0, MZ_ZIP_FLAG_DO_NOT_SORT_CENTRAL_DIRECTORY)) {
+    return fail(ErrorCode::Invalid3mfArchive, "not a valid 3mf/zip: " + label);
+  }
+  const mz_uint count = mz_zip_reader_get_num_files(&state->zip);
+  for (mz_uint i = 0; i < count; ++i) {
+    mz_zip_archive_file_stat stat{};
+    if (!mz_zip_reader_file_stat(&state->zip, i, &stat)) {
+      return fail(ErrorCode::Invalid3mfArchive, "not a valid 3mf/zip: " + label);
+    }
+    if (!stat.m_is_directory && !state->entries.emplace(stat.m_filename, i).second) {
+      return fail(ErrorCode::Duplicate3mfEntry,
+                  "duplicate zip entry: " + std::string(stat.m_filename) + " in " + label);
+    }
+  }
+  return ThreemfZipReader(std::move(state));
+}
+
+bool ThreemfZipReader::has(const std::string& name) const { return state_->entries.count(name) != 0; }
+
+Result<std::string> ThreemfZipReader::read(const std::string& name) const {
+  const auto entry = state_->entries.find(name);
+  if (entry == state_->entries.end()) {
+    return fail(ErrorCode::Required3mfEntryMissing, "entry missing: " + name);
+  }
+  size_t size = 0;
+  std::unique_ptr<void, decltype(&mz_free)> data{mz_zip_reader_extract_to_heap(&state_->zip, entry->second, &size, 0),
+                                                 mz_free};
+  if (!data) {
+    return fail(ErrorCode::Invalid3mfArchive, "not a valid 3mf/zip: " + state_->path);
+  }
+  return std::string(static_cast<const char*>(data.get()), size);
+}
 
 bool ThreemfDoc::has(const std::string& name) const {
   for (const auto& e : entries)

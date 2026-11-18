@@ -302,11 +302,9 @@ FieldDiff apply_field(const FieldRule& rule, const Json& source, const Json& tmp
     return d;
   }
 
-  // Flow-variant process (baseline is a variant array, i.e. 0.20mm Standard in
-  // the snapshot): variant keys are not migrated as a group, preserving the
-  // chain baseline — source values have no variant dimension; migrating them
-  // would break the process chain's per-variant tuning
-  if (tpl_val.is_array() && !tpl_val.empty() && is_process_flow_variant(rule.name)) {
+  const bool flow_vector = tpl_val.is_array() && !tpl_val.empty() && is_process_flow_variant(rule.name);
+  // Source values do not distinguish between flow modes.
+  if (flow_vector && tpl_val.size() > 1) {
     FieldDiff d{rule.name, rule.group, "keep_template", src_val, tpl_val, tpl_val, "", ""};
     d.note = "flow-variant process, baseline kept";
     return d;
@@ -366,6 +364,13 @@ FieldDiff apply_field(const FieldRule& rule, const Json& source, const Json& tmp
     }
   }
 
+  if (flow_vector && !out_val.is_array()) {
+    // Project vectors store each value as a string.
+    if (out_val.is_boolean()) {
+      out_val = out_val.get<bool>() ? "1" : "0";
+    }
+    out_val = Json::array({fmt::py_str(out_val)});
+  }
   return FieldDiff{rule.name, rule.group, action, src_val, tpl_val, out_val, note, ""};
 }
 

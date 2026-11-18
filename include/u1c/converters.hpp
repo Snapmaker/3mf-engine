@@ -152,7 +152,8 @@ Result<ThreemfBuffer> threemf_to_3mf_buffer(const ThreemfRequest& req);
 /** @return Uncompressed converted document; report output is <memory> and includes the source path. */
 Result<ThreemfDocument> threemf_to_document(const std::string& source_path, const Json& options = Json::object());
 
-/** @return Source form and slicer metadata; legacy identification is heuristic. Requires no init. */
+/** @brief Read only the ZIP entries needed for source detection. Requires no init.
+ * @return Source form and slicer metadata; legacy identification is heuristic. */
 Result<ThreemfProbe> probe_3mf(const std::string& path);
 
 }  // namespace u1c::conv

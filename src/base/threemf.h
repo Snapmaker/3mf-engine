@@ -1,6 +1,7 @@
 // 3mf(zip) full extraction → in-memory entry table → full repack.
 #pragma once
 
+#include <memory>
 #include <string>
 #include <utility>
 #include <variant>
@@ -18,6 +19,24 @@ inline constexpr const char* MODEL_SETTINGS = "Metadata/model_settings.config";
 inline constexpr const char* SLICE_INFO = "Metadata/slice_info.config";
 inline constexpr const char* SPACE_INFO = "Metadata/space_info.json";
 inline constexpr const char* MODEL = "3D/3dmodel.model";
+
+/** @brief File-backed 3MF reader that decompresses entries on demand. */
+class ThreemfZipReader {
+ public:
+  /** @return An open reader with a validated ZIP directory and unique entry names. */
+  static Result<ThreemfZipReader> open(const std::string& path);
+  ThreemfZipReader(ThreemfZipReader&&) noexcept;
+  ~ThreemfZipReader();
+
+  bool has(const std::string& name) const;
+  /** @return The decompressed payload of one indexed entry. */
+  Result<std::string> read(const std::string& name) const;
+
+ private:
+  struct State;
+  explicit ThreemfZipReader(std::unique_ptr<State> state);
+  std::unique_ptr<State> state_;
+};
 
 class ThreemfDoc {
  public:

@@ -253,8 +253,9 @@ struct SrcScene {
 
 // ---- Root model discovery (_rels/.rels → fallback conventional paths) -------------------------------
 
-Result<std::string> find_root_model(const ThreemfDoc& doc) {
-  if (const std::string* rels = doc.get_text("_rels/.rels")) {
+template <class HasEntry>
+Result<std::string> find_root_model(const std::string* rels, HasEntry has_entry) {
+  if (rels) {
     pugi::xml_document d;
     if (d.load_string(rels->c_str())) {
       std::optional<std::string> target;
@@ -267,14 +268,20 @@ Result<std::string> find_root_model(const ThreemfDoc& doc) {
 
       if (target && !target->empty()) {
         std::string raw = lstrip_slash(*target);
-        if (doc.has(raw)) return raw;
+        if (has_entry(raw)) {
+          return raw;
+        }
         std::string dec = percent_decode(raw);
-        if (dec != raw && doc.has(dec)) return dec;
+        if (dec != raw && has_entry(dec)) {
+          return dec;
+        }
         return raw;  // Neither is in the package: keep the original name; the later "3MF entry missing" error is the same either way
       }
     }
   }
-  if (doc.has(MODEL)) return std::string(MODEL);
+  if (has_entry(MODEL)) {
+    return std::string(MODEL);
+  }
   return fail(u1c::ErrorCode::Required3mfEntryMissing,
               "missing 3D model (no 3dmodel relationship and no 3D/3dmodel.model)");
 }
@@ -830,7 +837,8 @@ Result<Json> convert_generic(const ThreemfOptions& req, const ThreemfDoc& doc, c
   if (req.conversion_mode != CraftMode::System)
     warnings.push_back("conversion_mode has no effect on a generic 3MF (source has no process settings)");
   SrcScene scene;
-  Result<std::string> root_r = find_root_model(doc);
+  Result<std::string> root_r =
+      find_root_model(doc.get_text("_rels/.rels"), [&](const std::string& name) { return doc.has(name); });
   if (!root_r) return fail(root_r.error());
   scene.root = std::move(root_r.value());
 
@@ -883,19 +891,29 @@ Result<Json> convert_generic(const ThreemfOptions& req, const ThreemfDoc& doc, c
 }  // namespace u1c::conv::detail
 
 namespace u1c::conv::detail {
+namespace {
 
-// 识别已加载 3MF 的文件形态和来源切片软件，供后续转换逻辑选择兼容处理方式
-Result<ThreemfProbe> probe_document(const ThreemfDoc& doc) {
+/** @brief Classify a 3MF using entry names and the metadata read from them. */
+template <class HasEntry, class ReadEntry>
+Result<ThreemfProbe> probe_entries(HasEntry has_entry, ReadEntry read_entry) {
   return guarded([&]() -> Result<ThreemfProbe> {
     ThreemfProbe probe;
-    probe.form = doc.has(PROJECT_SETTINGS) ? SourceForm::Project : SourceForm::GenericModel;
+    probe.form = has_entry(PROJECT_SETTINGS) ? SourceForm::Project : SourceForm::GenericModel;
 
-    auto root = find_root_model(doc);
+    auto rels = read_entry("_rels/.rels");
+    if (!rels) {
+      return fail(rels.error());
+    }
+    auto root = find_root_model(rels.value(), has_entry);
     if (!root) {
       return fail(root.error());
     }
 
-    const auto* model = doc.get_text(root.value());
+    auto model_entry = read_entry(root.value());
+    if (!model_entry) {
+      return fail(model_entry.error());
+    }
+    const auto* model = model_entry.value();
     if (!model) {
       return fail(u1c::ErrorCode::Required3mfEntryMissing, "3MF root model entry missing: " + root.value());
     }
@@ -931,13 +949,16 @@ Result<ThreemfProbe> probe_document(const ThreemfDoc& doc) {
       probe.slicer = SourceSlicer::BambuStudio;
 
       if (probe.form == SourceForm::Project) {
-        auto settings = doc.get_json(PROJECT_SETTINGS);
+        auto settings = read_entry(PROJECT_SETTINGS);
         if (!settings) {
           return fail(settings.error());
         }
 
         // 某些 Snapmaker 项目仍使用 BambuStudio- 标识，进一步进行判断
-        const auto& config = settings.value();
+        const auto config = Json::parse(*settings.value(), nullptr, false);
+        if (config.is_discarded()) {
+          return fail(u1c::ErrorCode::MalformedInput, std::string("entry ") + PROJECT_SETTINGS + " is not valid JSON");
+        }
         const auto printer = config.find("printer_model");
         const auto mixed = config.find("mixed_filament_definitions");
         const auto colour = config.find("filament_colour_mode");
@@ -955,17 +976,38 @@ Result<ThreemfProbe> probe_document(const ThreemfDoc& doc) {
   });
 }
 
+}  // namespace
+
+Result<ThreemfProbe> probe_document(const ThreemfDoc& doc) {
+  return probe_entries([&](const std::string& name) { return doc.has(name); },
+                       [&](const std::string& name) -> Result<const std::string*> { return doc.get_text(name); });
+}
+
 }  // namespace u1c::conv::detail
 
 namespace u1c::conv {
 
 Result<ThreemfProbe> probe_3mf(const std::string& path) {
   return guarded([&]() -> Result<ThreemfProbe> {
-    auto doc = ThreemfDoc::load_raw(path);
-    if (!doc) {
-      return fail(doc.error());
+    auto zip = ThreemfZipReader::open(path);
+    if (!zip) {
+      return fail(zip.error());
     }
-    return detail::probe_document(doc.value());
+    const auto& reader = zip.value();
+    const auto has_entry = [&](const std::string& name) { return reader.has(name); };
+    // A read's payload is valid until the next entry is requested.
+    std::string payload;
+    return detail::probe_entries(has_entry, [&](const std::string& name) -> Result<const std::string*> {
+      if (!has_entry(name)) {
+        return static_cast<const std::string*>(nullptr);
+      }
+      auto entry = reader.read(name);
+      if (!entry) {
+        return fail(entry.error());
+      }
+      payload = std::move(entry.value());
+      return &payload;
+    });
   });
 }
 

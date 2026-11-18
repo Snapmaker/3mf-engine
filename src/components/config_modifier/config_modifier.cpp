@@ -16,6 +16,7 @@
 #include "base/threemf.h"
 #include "components/config_modifier/config_modifier.h"
 #include "components/preset_reader/machine_presets.h"
+#include "components/preset_reader/override_fields.h"
 #include "components/preset_reader/presets.h"
 #include "components/preset_reader/process_presets.h"
 #include "util/et.h"
@@ -126,9 +127,16 @@ Result<std::vector<std::string>> process_diff_keys(const Json& out_cfg, const Js
     const std::string& key = it.key();
     const Json& val = it.value();
     const Json* out = jget(out_cfg, key);
-    if (diff_ignore_keys().count(key) || !out || out->is_array()) continue;
+    if (diff_ignore_keys().count(key) || !out) {
+      continue;
+    }
+    if (out->is_array() && (out->size() != 1 || !is_process_flow_variant(key))) {
+      continue;
+    }
     std::optional<std::string> pv = scalarize(val);
-    if (pv && values_differ(*out, *pv)) keys.insert(key);
+    if (pv && values_differ(out->is_array() ? out->front() : *out, *pv)) {
+      keys.insert(key);
+    }
   }
   // Keys in the migration key set whose value changed but are undefined in the
   // preset chain (system value unknown) are also listed: better to over-list

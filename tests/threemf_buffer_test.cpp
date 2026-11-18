@@ -472,6 +472,54 @@ void test_probe(const std::string& path) {
   doc.remove("3D/custom.model");
   check(doc.save(path).has_value(), "probe missing root saved");
   check(!probe_3mf(path), "probe rejects missing root");
+
+  u1c::ThreemfDoc selective;
+  selective.set_text("3D/Objects/unread.model", "unread object");
+  selective.set_text(u1c::MODEL, "<model><metadata name=\"Application\">Snapmaker_Orca-2.4.0</metadata></model>");
+  auto damaged = selective.pack();
+  check(damaged && !damaged.value().empty(), "probe selective fixture packed");
+  if (damaged && !damaged.value().empty()) {
+    // Corrupt the first entry's local header and leave its central directory record intact.
+    auto& bytes = damaged.value();
+    bytes.front() ^= 1;
+    check(u1c::fsio::write_file(path, {reinterpret_cast<const char*>(bytes.data()), bytes.size()}),
+          "probe selective fixture written");
+    auto probe = probe_3mf(path);
+    check(probe && probe.value().is_snapmaker() && probe.value().form == SourceForm::GenericModel,
+          "probe skips an unrelated object entry");
+    auto full = u1c::ThreemfDoc::load_raw(path);
+    check(!full && full.error().code() == u1c::ErrorCode::Invalid3mfArchive,
+          "full 3MF loading still rejects the damaged object entry");
+  }
+
+  for (const bool legacy_application : {false, true}) {
+    u1c::ThreemfDoc project;
+    project.set_json(u1c::PROJECT_SETTINGS, legacy);
+    const std::string application = legacy_application ? "BambuStudio-2.3.6" : "Snapmaker_Orca-2.4.0";
+    project.set_text(u1c::MODEL, "<model><metadata name=\"Application\">" + application + "</metadata></model>");
+    auto packed = project.pack();
+    check(packed && !packed.value().empty(), "probe project fixture packed");
+    if (packed && !packed.value().empty()) {
+      auto& bytes = packed.value();
+      bytes.front() ^= 1;
+      check(u1c::fsio::write_file(path, {reinterpret_cast<const char*>(bytes.data()), bytes.size()}),
+            "probe project fixture written");
+      auto probe = probe_3mf(path);
+      if (legacy_application) {
+        check(!probe && probe.error().code() == u1c::ErrorCode::Invalid3mfArchive,
+              "legacy inference requires readable project settings");
+      } else {
+        check(probe && probe.value().is_snapmaker() && probe.value().form == SourceForm::Project,
+              "explicit producer needs only the presence of project settings");
+      }
+    }
+  }
+
+  selective.entries.emplace_back("3D/Objects/unread.model", "duplicate object");
+  check(selective.save(path).has_value(), "probe duplicate entry fixture saved");
+  auto duplicate = probe_3mf(path);
+  check(!duplicate && duplicate.error().code() == u1c::ErrorCode::Duplicate3mfEntry,
+        "probe detects duplicate entry names from the ZIP directory");
   check(u1c::fsio::write_file(path, "not a zip"), "probe invalid ZIP saved");
   check(!probe_3mf(path), "probe rejects invalid ZIP");
 }
@@ -1099,6 +1147,41 @@ int main(int argc, char** argv) {
     local_options["wall_loops"] = "9";
     Out local_override = run_mode(listed, local_options);
     check(local_override.ok && local_override.walls == "9", "explicit overrides follow baseline and migration");
+
+    auto speed_doc = u1c::ThreemfDoc::load_raw(listed.data(), listed.size());
+    auto speed_cfg = speed_doc.value().get_json("Metadata/project_settings.config").value();
+    speed_cfg["support_speed"] = u1c::Json::array({"80", "150"});
+    speed_cfg["support_interface_speed"] = u1c::Json::array({60, 80});
+    speed_cfg["different_settings_to_system"][0] = "support_speed;support_interface_speed";
+    speed_doc.value().set_json("Metadata/project_settings.config", speed_cfg);
+    const auto speed_source = speed_doc.value().pack().value();
+    u1c::Json speed_options = {{"conversion_mode", "modified"},
+                               {"process_config",
+                                {{"process_flow_support", u1c::Json::array({"standard"})},
+                                 {"support_speed", u1c::Json::array({"150"})},
+                                 {"support_interface_speed", u1c::Json::array({"80"})}}}};
+    const Out single_flow = run_mode(speed_source, speed_options);
+    check(single_flow.ok && single_flow.config["support_speed"] == u1c::Json::array({"80"}) &&
+              single_flow.config["support_interface_speed"] == u1c::Json::array({"60"}) &&
+              single_flow.report["craft"]["actions"]["collapse_then_copy"] == 2,
+          "single-flow baseline accepts migrated support speeds as project vectors");
+    std::string process_diffs;
+    if (single_flow.ok && single_flow.config.contains("different_settings_to_system")) {
+      process_diffs = ";" + single_flow.config["different_settings_to_system"][0].get<std::string>() + ";";
+    }
+    check(process_diffs.find(";support_speed;") != std::string::npos &&
+              process_diffs.find(";support_interface_speed;") != std::string::npos,
+          "single-flow migration records support speeds for Orca preset merging");
+
+    auto& speed_baseline = speed_options["process_config"];
+    speed_baseline["process_flow_support"] = u1c::Json::array({"standard", "high_flow"});
+    speed_baseline["support_speed"] = u1c::Json::array({"150", "210"});
+    speed_baseline["support_interface_speed"] = u1c::Json::array({"80", "100"});
+    const Out dual_flow = run_mode(speed_source, speed_options);
+    check(dual_flow.ok && dual_flow.config["support_speed"] == speed_baseline["support_speed"] &&
+              dual_flow.config["support_interface_speed"] == speed_baseline["support_interface_speed"] &&
+              dual_flow.report["craft"]["actions"]["keep_template"] == 2,
+          "dual-flow baseline preserves both support speed variants");
 
     Out def = run_mode(listed, u1c::Json::object());
     check(def.ok && def.walls != "17" && def.density != "33%" &&
