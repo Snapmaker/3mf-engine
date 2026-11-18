@@ -6,7 +6,9 @@
 // the STL and 3mf migration converters alike.
 #pragma once
 
+#include <optional>
 #include <string>
+#include <string_view>
 #include <vector>
 
 #include "base/threemf.h"
@@ -15,6 +17,12 @@
 #include "u1c/json.hpp"
 
 namespace u1c::cmod {
+
+/** @return True for feature options that hold a filament number besides extruder. */
+bool is_feature_filament_key(std::string_view key);
+
+/** @return The mapped filament number, or nullopt for a default or unknown source number. */
+std::optional<int> mapped_filament_number(long long number, const std::vector<int>& source_numbers);
 
 Result<Json> write_diff_to_system(Json& out_cfg, const std::string& process_preset_id, const std::string& machine_id,
                                   const std::vector<std::string>& eff_preset_ids, const Json& base_cfg,

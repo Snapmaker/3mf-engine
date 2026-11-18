@@ -2,6 +2,7 @@
 
 #include <algorithm>
 #include <cmath>
+#include <limits>
 #include <map>
 #include <optional>
 #include <set>
@@ -113,8 +114,8 @@ std::string skip_category(const std::string& key) {
 // strings strip + rstrip("%") then float() (i.e. presets::py_num_percent)
 std::optional<double> to_num(const Json& v) { return presets::py_num_percent(v); }
 
-/** @return A validation failure, or an empty string after applying an explicit enum mapping. */
-std::string validate_migrated_value(Json& value, const OverrideField& field, const FieldRule& rule) {
+/** @return A validation failure, or an empty string after encoding the value for Orca. */
+std::string encode_migrated_value(Json& value, const OverrideField& field, const FieldRule& rule) {
   std::string type = field.type;
   if (type == "coFloats") {
     type = "coFloat";
@@ -153,6 +154,9 @@ std::string validate_migrated_value(Json& value, const OverrideField& field, con
   }
   if (type == "coBool") {
     if (value.is_boolean() || value == Json(0) || value == Json(1) || value == Json("0") || value == Json("1")) {
+      if (!value.is_string()) {
+        value = value == Json(true) || value == Json(1) ? "1" : "0";
+      }
       return "";
     }
     return "invalid boolean: expected true/false or 0/1";
@@ -198,6 +202,16 @@ std::string validate_migrated_value(Json& value, const OverrideField& field, con
     const std::string lower = field.min ? Json(*field.min).dump() : "-inf";
     const std::string upper = field.max ? Json(*field.max).dump() : "inf";
     return "source value out of range [" + lower + ", " + upper + "]";
+  }
+  if (type == "coInt" && (number < std::numeric_limits<int>::min() || number > std::numeric_limits<int>::max())) {
+    return "source value out of integer range";
+  }
+  if (value.is_number()) {
+    if (type == "coInt") {
+      value = std::to_string(static_cast<int>(number));
+    } else {
+      value = fmt::py_str(value) + (type == "coPercent" ? "%" : "");
+    }
   }
   return "";
 }
@@ -327,7 +341,7 @@ FieldDiff apply_field(const FieldRule& rule, const Json& source, const Json& tmp
   const size_t count = collapsed ? src_val.size() : 1;
   for (size_t i = 0; i < count; ++i) {
     Json candidate = collapsed ? src_val[i] : src_val;
-    const std::string reason = validate_migrated_value(candidate, *field.value(), rule);
+    const std::string reason = encode_migrated_value(candidate, *field.value(), rule);
     if (!reason.empty()) {
       return skip((collapsed ? "array element " + std::to_string(i) + ": " : "") + reason);
     }
@@ -356,7 +370,9 @@ FieldDiff apply_field(const FieldRule& rule, const Json& source, const Json& tmp
     bool bad = (action == "fix_zero" && num == 0.0) ||
                (action == "fix_negative" && num.has_value() && *num < 0);
     if (bad) {
-      out_val = !tpl_val.is_null() ? tpl_val : src_val;
+      if (!tpl_val.is_null()) {
+        out_val = tpl_val;
+      }
       note = "sentinel value " + fmt::py_repr(src_val) + " → template value " + fmt::py_repr(out_val);
     } else {
       action = "copy";

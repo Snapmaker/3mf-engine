@@ -656,7 +656,7 @@ Result<Json> convert(ConversionContext& ctx, const ThreemfOutput& output) {
           project_carry::carry_object_files(*ctx.source_doc, out_doc, {base_cfg, rules, ctx.mix_plan.numbers}, ctx.warnings);
       !carried)
     return fail(carried.error());
-  mixed::remap_documents(out_doc, ctx.mix_plan);
+  mixed::remap_documents(out_doc, ctx.mix_plan, ctx.warnings);
   validation::warn_paint_out_of_range(out_doc, plan.out_count + static_cast<int>(ctx.mix_plan.rows.size()),
                                       ctx.warnings);
   if (Result<void> finite = validation::reject_nonfinite_geometry(out_doc); !finite)

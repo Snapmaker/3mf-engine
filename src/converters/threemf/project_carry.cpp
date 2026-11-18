@@ -1,13 +1,14 @@
 #include "converters/threemf/project_carry.h"
 
 #include <algorithm>
+#include <charconv>
 #include <cmath>
 #include <cstdlib>
 #include <cstring>
 #include <set>
 #include <string_view>
 
-#include "components/config_modifier/migrate.h"
+#include "components/config_modifier/config_modifier.h"
 #include "components/preset_reader/override_fields.h"
 #include "pugixml.hpp"
 #include "util/fmt.h"
@@ -165,21 +166,42 @@ struct StringWriter final : pugi::xml_writer {
   void write(const void* data, size_t size) override { text.append(static_cast<const char*>(data), size); }
 };
 
+/** @return The mapped filament selector, preserving default or unknown numbers. */
+std::string remap_range_filament(const std::string& value, const std::vector<int>& source_numbers) {
+  std::string_view selector = trim(value);
+  if (!selector.empty() && selector.front() == '+') {
+    selector.remove_prefix(1);
+  }
+  if (selector.empty()) {
+    return value;
+  }
+  long long number = 0;
+  const char* end = selector.data() + selector.size();
+  const auto parsed = std::from_chars(selector.data(), end, number);
+  if (parsed.ec == std::errc{} && parsed.ptr == end) {
+    if (auto mapped = cmod::mapped_filament_number(number, source_numbers)) {
+      return std::to_string(*mapped);
+    }
+  }
+  return value;
+}
+
 /** @return The option value for the target; nullopt drops the option. */
 Result<std::optional<std::string>> translate_option(std::string& key, const std::string& value,
                                                     const CarryContext& context) {
-  if (key == "extruder") {
-    auto number = parse_finite(value);
-    if (number && *number >= 1 && *number < static_cast<double>(context.source_numbers.size()))
-      return std::optional<std::string>(std::to_string(context.source_numbers[static_cast<size_t>(*number)]));
-    return std::optional<std::string>(value);
-  }
   if (auto alias = context.rules.aliases.find(key); alias != context.rules.aliases.end() && alias->is_string())
     key = alias->get<std::string>();
+
+  if (key == "extruder") {
+    return std::make_optional(remap_range_filament(value, context.source_numbers));
+  }
 
   auto field = override_field(key);
   if (!field) return fail(field.error());
   if (!field.value() || !field.value()->role.empty()) return std::optional<std::string>();
+  if (cmod::is_feature_filament_key(key)) {
+    return std::make_optional(remap_range_filament(value, context.source_numbers));
+  }
 
   std::string translated = value;
   if (const FieldRule* rule = context.rules.find(key)) {

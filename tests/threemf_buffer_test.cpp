@@ -18,12 +18,15 @@
 #include <cstring>
 #include <filesystem>
 #include <future>
+#include <optional>
 #include <stdexcept>
 #include <type_traits>
 #include <string>
+#include <string_view>
 #include <vector>
 
 #include "platform.h"
+#include "pugixml.hpp"
 
 #include "base/threemf.h"
 #include "base/assets.h"
@@ -1271,16 +1274,23 @@ int main(int argc, char** argv) {
               "8.11 invalid migration reports reason and source", detail);
       }
     }
-    const std::vector<std::pair<std::string, u1c::Json>> legal_values = {
-        {"wall_loops", 17},
+    struct LegalValue {
+      std::string key;
+      u1c::Json value;
+      std::optional<u1c::Json> encoded = std::nullopt;
+    };
+    const std::vector<LegalValue> legal_values = {
+        {"wall_loops", 17, u1c::Json("17")},
+        {"wall_loops", 17.0, u1c::Json("17")},
         {"wall_loops", "+17"},
         {"wall_loops", u1c::Json::array({"17", "18"})},
         {"layer_height", "2e-1"},
-        {"layer_height", 0.2},
+        {"layer_height", 0.2, u1c::Json("0.2")},
         {"sparse_infill_density", "33%"},
-        {"enable_support", true},
-        {"enable_support", false},
-        {"enable_support", 1},
+        {"sparse_infill_density", 33, u1c::Json("33%")},
+        {"enable_support", true, u1c::Json("1")},
+        {"enable_support", false, u1c::Json("0")},
+        {"enable_support", 1, u1c::Json("1")},
         {"enable_support", "0"},
         {"wall_generator", "arachne"},
         // Preserve aligned-back semantics without degrading to rear-only placement.
@@ -1306,14 +1316,15 @@ int main(int argc, char** argv) {
         {"sparse_infill_pattern", "gyroid"},
         {"line_width", "0"},
     };
-    for (const auto& [key, value] : legal_values) {
+    for (const auto& [key, value, encoded] : legal_values) {
       auto doc = u1c::ThreemfDoc::load_raw(listed.data(), listed.size());
       auto cfg = doc.value().get_json("Metadata/project_settings.config").value();
       cfg[key] = value;
       cfg["different_settings_to_system"] = u1c::Json::array({key, "", ""});
       doc.value().set_json("Metadata/project_settings.config", cfg);
       Out legal = run_mode(doc.value().pack().value(), u1c::Json{{"conversion_mode", "modified"}});
-      u1c::Json expected = value.is_array() ? value[0] : value;
+      const u1c::Json original = value.is_array() ? value[0] : value;
+      u1c::Json expected = encoded.value_or(original);
       if (key == "support_type" && value == "tree_auto") {
         expected = "tree(auto)";
       } else if (key == "support_style" && value == "tree_organic") {
@@ -1323,6 +1334,11 @@ int main(int argc, char** argv) {
       }
       check(legal.ok && legal.config[key] == expected && legal.report["craft"]["diffs"][0]["action"] != "skip",
             "8.12 legal values and explicit mappings migrate", key + "=" + value.dump());
+      if (encoded) {
+        check(legal.ok && legal.report["craft"]["diffs"][0]["source_value"] == original &&
+                  legal.report["craft"]["diffs"][0]["out_value"] == expected,
+              "8.13 migration reports the original JSON type and the encoded output", key + "=" + value.dump());
+      }
     }
 
     // Invalid migrated values must leave the system baseline intact.
@@ -1643,8 +1659,17 @@ int main(int argc, char** argv) {
     };
     {
       // Split node with leaves: source 1 stays, source 2 becomes virtual number 4
-      auto out = convert_project(painted_model("841"), kSettings, kFourSlots,
-                                 {{"Metadata/custom_gcode_per_layer.xml", kLayers}});
+      const std::string ranges =
+          "<objects><object id=\"1\"><range min_z=\"0\" max_z=\"5\">"
+          "<option opt_key=\"extruder\">2</option><option opt_key=\"wall_filament\">2</option>"
+          "<option opt_key=\"sparse_infill_filament\">3</option>"
+          "<option opt_key=\"solid_infill_filament\">4</option>"
+          "<option opt_key=\"support_filament\">0</option>"
+          "<option opt_key=\"support_interface_filament\">2</option>"
+          "</range></object></objects>";
+      auto out = convert_project(
+          painted_model("841"), kSettings, kFourSlots,
+          {{"Metadata/custom_gcode_per_layer.xml", kLayers}, {"Metadata/layer_config_ranges.xml", ranges}});
       check(out.has_value(), "10.4 Bambu mixed slot converts", out ? "" : out.error().message());
       if (out) {
         const u1c::Json cfg = output_cfg(out.value());
@@ -1667,6 +1692,57 @@ int main(int argc, char** argv) {
         check(contains(layers, "top_z=\"5\" type=\"2\" extruder=\"4\"") &&
                   contains(layers, "top_z=\"6\" type=\"2\" extruder=\"2\""),
               "10.13 layer G-code extruders follow", layers ? *layers : "");
+        const std::string* range_entry = doc.get_text("Metadata/layer_config_ranges.xml");
+        check(contains(range_entry, "opt_key=\"extruder\">4</option>") &&
+                  contains(range_entry, "opt_key=\"wall_filament\">4</option>") &&
+                  contains(range_entry, "opt_key=\"sparse_infill_filament\">2</option>") &&
+                  contains(range_entry, "opt_key=\"solid_infill_filament\">3</option>") &&
+                  contains(range_entry, "opt_key=\"support_filament\">0</option>") &&
+                  contains(range_entry, "opt_key=\"support_interface_filament\">4</option>"),
+              "height ranges remap virtual and shifted physical slots and preserve inherited selectors",
+              range_entry ? *range_entry : "");
+      }
+      for (const std::string assignment : {"=\"", "='", " \t= \""}) {
+        const char quote = assignment.back();
+        std::string model = painted_model("8");
+        const std::string paint = "paint_color=\"8\"";
+        model.replace(model.find(paint), paint.size(),
+                      "paint_color" + assignment + "8" + quote + " preview_paint_color=\"8\"");
+        const std::string object = "<object id=";
+        model.replace(model.find(object), object.size(), "<object paint_color=\"8\" id=");
+
+        std::string layer_input = kLayers;
+        const std::string extruder = "extruder=\"2\"";
+        layer_input.replace(layer_input.find(extruder), extruder.size(),
+                            "extruder" + assignment + "2" + quote + " preview_extruder=\"2\"");
+        const std::string plate = "<plate>";
+        layer_input.replace(layer_input.find(plate), plate.size(), "<plate extruder=\"2\">");
+        auto remapped =
+            convert_project(model, kSettings, kFourSlots, {{"Metadata/custom_gcode_per_layer.xml", layer_input}});
+        check(remapped.has_value(), "mixed project with alternate XML attribute syntax converts",
+              remapped ? assignment : remapped.error().message());
+        if (remapped) {
+          const u1c::ThreemfDoc converted = output_doc(remapped.value());
+          const auto* model_text = converted.get_text(u1c::MODEL);
+          pugi::xml_document model_xml;
+          const bool model_ok = model_text && model_xml.load_buffer(model_text->data(), model_text->size());
+          const auto obj = model_xml.document_element().child("resources").child("object");
+          const auto triangle = obj.child("mesh").child("triangles").child("triangle");
+          check(model_ok && std::string_view(triangle.attribute("paint_color").value()) == "1C" &&
+                    std::string_view(triangle.attribute("preview_paint_color").value()) == "8" &&
+                    std::string_view(obj.attribute("paint_color").value()) == "8",
+                "only the triangle paint attribute remaps for each XML syntax", assignment);
+
+          const auto* layer_text = converted.get_text("Metadata/custom_gcode_per_layer.xml");
+          pugi::xml_document layer_xml;
+          const bool layers_ok = layer_text && layer_xml.load_buffer(layer_text->data(), layer_text->size());
+          const auto output_plate = layer_xml.document_element().child("plate");
+          const auto first_layer = output_plate.child("layer");
+          check(layers_ok && first_layer.attribute("extruder").as_int(-1) == 4 &&
+                    first_layer.attribute("preview_extruder").as_int(-1) == 2 &&
+                    output_plate.attribute("extruder").as_int(-1) == 2,
+                "only the layer extruder attribute remaps for each XML syntax", assignment);
+        }
       }
       u1c::Json gradient = kFourSlots;
       gradient["filament_mixed_gradient"] = {"0", "1", "0", "0"};

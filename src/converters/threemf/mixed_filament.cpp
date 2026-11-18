@@ -8,6 +8,9 @@
 #include <cstdlib>
 #include <optional>
 
+#include "components/config_modifier/config_modifier.h"
+#include "pugixml.hpp"
+
 namespace u1c::mixed {
 
 namespace {
@@ -588,28 +591,57 @@ std::optional<std::string> remap_paint(std::string_view code, const std::vector<
   return text;
 }
 
-/** @brief Replaces every attr="value" by rewrite(value); rewrite returns nullopt to keep it. */
+/** @return Whether the XML could be read; writes back only when an attribute changes. */
 template <typename Rewrite>
-void rewrite_attribute(std::string& xml, std::string_view attr, Rewrite rewrite) {
-  const std::string prefix = std::string(attr) + "=\"";
-  size_t pos = xml.find(prefix);
-  if (pos == std::string::npos) return;
-  std::string out;
-  out.reserve(xml.size());
-  size_t copied = 0;
-  while (pos != std::string::npos) {
-    const size_t begin = pos + prefix.size();
-    const size_t close = xml.find('"', begin);
-    if (close == std::string::npos) break;
-    if (auto value = rewrite(std::string_view(xml).substr(begin, close - begin))) {
-      out.append(xml, copied, begin - copied);
-      out += *value;
-      copied = close;
-    }
-    pos = xml.find(prefix, close + 1);
+bool rewrite_attribute(std::string& xml, std::string_view element, const char* attr, Rewrite rewrite) {
+  if (xml.find(attr) == std::string::npos) {
+    return true;
   }
-  out.append(xml, copied, std::string::npos);
-  xml = std::move(out);
+  pugi::xml_document doc;
+  auto parsed = doc.load_buffer(xml.data(), xml.size(), pugi::parse_full | pugi::parse_ws_pcdata);
+  if (!parsed) {
+    return false;
+  }
+  struct Rewriter final : pugi::xml_tree_walker {
+    std::string_view element;
+    const char* attr;
+    Rewrite& rewrite;
+    bool changed = false;
+
+    Rewriter(std::string_view element, const char* attr, Rewrite& rewrite)
+        : element(element), attr(attr), rewrite(rewrite) {}
+
+    bool for_each(pugi::xml_node& node) override {
+      std::string_view name = node.name();
+      if (const size_t colon = name.rfind(':'); colon != std::string_view::npos) {
+        name.remove_prefix(colon + 1);
+      }
+      if (name == element) {
+        if (auto attribute = node.attribute(attr)) {
+          const std::string_view old_value = attribute.value();
+          if (auto value = rewrite(old_value); value && std::string_view(*value) != old_value) {
+            if (!attribute.set_value(value->c_str())) {
+              return false;
+            }
+            changed = true;
+          }
+        }
+      }
+      return true;
+    }
+  } rewriter(element, attr, rewrite);
+  if (!doc.traverse(rewriter)) {
+    return false;
+  }
+  if (rewriter.changed) {
+    struct Writer final : pugi::xml_writer {
+      std::string text;
+      void write(const void* data, size_t size) override { text.append(static_cast<const char*>(data), size); }
+    } writer;
+    doc.save(writer, "", pugi::format_raw | pugi::format_no_declaration, parsed.encoding);
+    xml = std::move(writer.text);
+  }
+  return true;
 }
 
 bool is_model_entry(std::string_view name) {
@@ -693,17 +725,27 @@ void apply_config(Json& out_cfg, const Json& source_cfg, const Plan& plan) {
   out_cfg["mixed_filament_definitions"] = std::move(definitions);
 }
 
-void remap_documents(ThreemfDoc& doc, const Plan& plan) {
+void remap_documents(ThreemfDoc& doc, const Plan& plan, std::vector<std::string>& warnings) {
   if (!plan.renumbered) return;
   for (auto& [name, data] : doc.entries) {
     if (is_model_entry(name)) {
-      rewrite_attribute(data, "paint_color", [&](std::string_view code) { return remap_paint(code, plan.numbers); });
+      if (!rewrite_attribute(data, "triangle", "paint_color",
+                             [&](std::string_view code) { return remap_paint(code, plan.numbers); })) {
+        warnings.push_back("could not remap paint filament numbers in " + name);
+      }
     } else if (name == "Metadata/custom_gcode_per_layer.xml") {
-      rewrite_attribute(data, "extruder", [&](std::string_view value) -> std::optional<std::string> {
+      const auto remap_extruder = [&](std::string_view value) -> std::optional<std::string> {
         auto number = parse_int(value);
-        if (!number || *number < 1 || *number >= static_cast<long long>(plan.numbers.size())) return std::nullopt;
-        return std::to_string(plan.numbers[static_cast<size_t>(*number)]);
-      });
+        if (number) {
+          if (auto mapped = cmod::mapped_filament_number(*number, plan.numbers)) {
+            return std::to_string(*mapped);
+          }
+        }
+        return std::nullopt;
+      };
+      if (!rewrite_attribute(data, "layer", "extruder", remap_extruder)) {
+        warnings.push_back("could not remap layer filament numbers in " + name);
+      }
     }
   }
 }

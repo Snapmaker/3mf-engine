@@ -43,6 +43,6 @@ Plan make_plan(const Json& source_cfg, conv::SourceSlicer slicer, int slot_count
 void apply_config(Json& out_cfg, const Json& source_cfg, const Plan& plan);
 
 /** @brief Rewrites paint_color trees and layer G-code extruders when numbers changed. */
-void remap_documents(ThreemfDoc& doc, const Plan& plan);
+void remap_documents(ThreemfDoc& doc, const Plan& plan, std::vector<std::string>& warnings);
 
 }  // namespace u1c::mixed
