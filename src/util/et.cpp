@@ -1,5 +1,7 @@
 #include "util/et.h"
 
+#include <cstdint>
+
 namespace u1c::et {
 
 const std::string* Node::get(const std::string& name) const {
@@ -45,7 +47,7 @@ bool append_entity(std::string_view body, std::string& out) {
     return true;
   }
   if (body.size() >= 2 && body[0] == '#') {
-    uint64_t cp = 0;
+    std::uint64_t cp = 0;
     bool ok = false;
     if (body.size() > 2 && (body[1] == 'x' || body[1] == 'X')) {
       ok = true;
@@ -58,7 +60,7 @@ bool append_entity(std::string_view body, std::string& out) {
           ok = false;
           break;
         }
-        cp = cp * 16 + static_cast<uint64_t>(d);
+        cp = cp * 16 + static_cast<std::uint64_t>(d);
         if (cp > 0x10FFFF) break;  // only the range is checked later, stop early
       }
     } else if (body.size() > 1) {
@@ -69,7 +71,7 @@ bool append_entity(std::string_view body, std::string& out) {
           ok = false;
           break;
         }
-        cp = cp * 10 + static_cast<uint64_t>(c - '0');
+        cp = cp * 10 + static_cast<std::uint64_t>(c - '0');
         if (cp > 0x10FFFF) break;
       }
     }

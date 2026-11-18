@@ -167,6 +167,19 @@ if(U1C_BUILD_DLL)
   add_subdirectory(bindings/cabi)
 endif()
 
+# yaml-cpp 0.8.0 relies on the transitive <cstdint> include dropped by GCC 15.
+if(CMAKE_CXX_COMPILER_ID STREQUAL "GNU" AND CMAKE_CXX_COMPILER_VERSION VERSION_GREATER_EQUAL "15")
+  if(U1C_MONOLITH)
+    set(_u1c_yaml_target 3mf_engine)
+  else()
+    set(_u1c_yaml_target yaml-cpp)
+  endif()
+  set_property(SOURCE "${CMAKE_CURRENT_SOURCE_DIR}/third_party/yaml-cpp/src/emitterutils.cpp"
+    TARGET_DIRECTORY ${_u1c_yaml_target}
+    APPEND PROPERTY COMPILE_OPTIONS -include cstdint)
+  unset(_u1c_yaml_target)
+endif()
+
 # ---------------------------------------------------------------- tests mounting
 if(U1C_BUILD_TESTS)
   enable_testing()
