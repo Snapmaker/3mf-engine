@@ -964,7 +964,7 @@ Result<ThreemfProbe> probe_entries(HasEntry has_entry, ReadEntry read_entry) {
         const auto colour = config.find("filament_colour_mode");
         
         if (printer != config.end() && printer->is_string() &&
-            printer->get<std::string>().rfind("Snapmaker ", 0) == 0 && mixed != config.end() && mixed->is_string() &&
+            printer->template get<std::string>().rfind("Snapmaker ", 0) == 0 && mixed != config.end() && mixed->is_string() &&
             colour != config.end() && colour->is_array()) {
           probe.slicer = SourceSlicer::SnapmakerOrca;
           probe.slicer_inferred = true;

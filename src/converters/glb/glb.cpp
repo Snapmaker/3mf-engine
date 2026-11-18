@@ -1015,14 +1015,19 @@ std::set<std::pair<size_t, size_t>> compute_texture_paint(GlbScene& s, size_t ca
         double vcs[4][3] = {{1, 1, 1}, {1, 1, 1}, {1, 1, 1}, {1, 1, 1}};
         if (uv) {
           for (int corner = 0; corner < 3; ++corner) {
-            uvs[corner][0] = uv[2 * ix[corner]];
-            uvs[corner][1] = uv[2 * ix[corner] + 1];
+            const size_t uv_offset = 2 * static_cast<size_t>(ix[corner]);
+            uvs[corner][0] = uv[uv_offset];
+            uvs[corner][1] = uv[uv_offset + 1];
           }
           uvs[3][0] = (uvs[0][0] + uvs[1][0] + uvs[2][0]) / 3;
           uvs[3][1] = (uvs[0][1] + uvs[1][1] + uvs[2][1]) / 3;
         }
-        for (int corner = 0; corner < 3 && vc; ++corner)
-          for (int c = 0; c < 3; ++c) vcs[corner][c] = vc[3 * ix[corner] + c];
+        for (int corner = 0; corner < 3 && vc; ++corner) {
+          const size_t color_offset = 3 * static_cast<size_t>(ix[corner]);
+          for (size_t c = 0; c < 3; ++c) {
+            vcs[corner][c] = vc[color_offset + c];
+          }
+        }
         if (vc)
           for (int c = 0; c < 3; ++c)
             vcs[3][c] = (vcs[0][c] + vcs[1][c] + vcs[2][c]) / 3;
@@ -1251,7 +1256,8 @@ SceneBounds scene_bounds(const GlbScene& s, const std::vector<PartPlacement>& pl
     const auto& [mi, pi] = s.geom_src[p.asset];
     const Mesh& mesh = s.decoded[mi].prims[pi].mesh;
     for (uint32_t ix : mesh.idx) {
-      const double x = mesh.pos[3 * ix], y = mesh.pos[3 * ix + 1], z = mesh.pos[3 * ix + 2];
+      const size_t offset = 3 * static_cast<size_t>(ix);
+      const double x = mesh.pos[offset], y = mesh.pos[offset + 1], z = mesh.pos[offset + 2];
       for (int c = 0; c < 3; ++c) {
         const double w = x * m[c] + y * m[3 + c] + z * m[6 + c] + m[9 + c];
         if (b.empty || w < b.mn[c]) b.mn[c] = w;
