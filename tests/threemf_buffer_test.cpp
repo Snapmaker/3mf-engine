@@ -1155,19 +1155,22 @@ int main(int argc, char** argv) {
     auto speed_cfg = speed_doc.value().get_json("Metadata/project_settings.config").value();
     speed_cfg["support_speed"] = u1c::Json::array({"80", "150"});
     speed_cfg["support_interface_speed"] = u1c::Json::array({60, 80});
-    speed_cfg["different_settings_to_system"][0] = "support_speed;support_interface_speed";
+    speed_cfg["slow_down_layers"] = "4";
+    speed_cfg["different_settings_to_system"][0] = "support_speed;support_interface_speed;slow_down_layers";
     speed_doc.value().set_json("Metadata/project_settings.config", speed_cfg);
     const auto speed_source = speed_doc.value().pack().value();
     u1c::Json speed_options = {{"conversion_mode", "modified"},
                                {"process_config",
                                 {{"process_flow_support", u1c::Json::array({"standard"})},
                                  {"support_speed", u1c::Json::array({"150"})},
-                                 {"support_interface_speed", u1c::Json::array({"80"})}}}};
+                                 {"support_interface_speed", u1c::Json::array({"80"})},
+                                 {"slow_down_layers", u1c::Json::array({"2"})}}}};
     const Out single_flow = run_mode(speed_source, speed_options);
     check(single_flow.ok && single_flow.config["support_speed"] == u1c::Json::array({"80"}) &&
               single_flow.config["support_interface_speed"] == u1c::Json::array({"60"}) &&
+              single_flow.config["slow_down_layers"] == u1c::Json::array({"4"}) &&
               single_flow.report["craft"]["actions"]["collapse_then_copy"] == 2,
-          "single-flow baseline accepts migrated support speeds as project vectors");
+          "single-flow baseline accepts migrated flow fields as project vectors");
     std::string process_diffs;
     if (single_flow.ok && single_flow.config.contains("different_settings_to_system")) {
       process_diffs = ";" + single_flow.config["different_settings_to_system"][0].get<std::string>() + ";";
@@ -1180,11 +1183,13 @@ int main(int argc, char** argv) {
     speed_baseline["process_flow_support"] = u1c::Json::array({"standard", "high_flow"});
     speed_baseline["support_speed"] = u1c::Json::array({"150", "210"});
     speed_baseline["support_interface_speed"] = u1c::Json::array({"80", "100"});
+    speed_baseline["slow_down_layers"] = u1c::Json::array({"2", "3"});
     const Out dual_flow = run_mode(speed_source, speed_options);
     check(dual_flow.ok && dual_flow.config["support_speed"] == speed_baseline["support_speed"] &&
               dual_flow.config["support_interface_speed"] == speed_baseline["support_interface_speed"] &&
-              dual_flow.report["craft"]["actions"]["keep_template"] == 2,
-          "dual-flow baseline preserves both support speed variants");
+              dual_flow.config["slow_down_layers"] == speed_baseline["slow_down_layers"] &&
+              dual_flow.report["craft"]["actions"]["keep_template"] == 3,
+          "dual-flow baseline preserves both values for each flow field");
 
     Out def = run_mode(listed, u1c::Json::object());
     check(def.ok && def.walls != "17" && def.density != "33%" &&
@@ -1293,6 +1298,20 @@ int main(int argc, char** argv) {
         {"enable_support", 1, u1c::Json("1")},
         {"enable_support", "0"},
         {"wall_generator", "arachne"},
+        {"wall_transition_angle", "20"},
+        {"min_feature_size", "30%"},
+        {"support_bottom_interface_spacing", "0"},
+        {"support_object_first_layer_gap", "0.3"},
+        {"support_interface_loop_pattern", true, u1c::Json("1")},
+        {"enforce_support_layers", "3"},
+        {"raft_first_layer_expansion", "-1"},
+        {"slicing_mode", "even_odd"},
+        {"min_skirt_length", "42"},
+        {"ironing_inset", "0"},
+        {"ironing_inset", "0.3"},
+        {"counterbore_hole_bridging", "partiallybridge"},
+        {"extra_solid_infills", "5#2"},
+        {"seam_slope_start_height", "15%"},
         // Preserve aligned-back semantics without degrading to rear-only placement.
         {"seam_position", "aligned_back"},
         {"seam_position", "back"},
@@ -1340,6 +1359,25 @@ int main(int argc, char** argv) {
               "8.13 migration reports the original JSON type and the encoded output", key + "=" + value.dump());
       }
     }
+
+    auto anchor_doc = u1c::ThreemfDoc::load_raw(listed.data(), listed.size());
+    auto anchor_cfg = anchor_doc.value().get_json("Metadata/project_settings.config").value();
+    anchor_cfg.erase("infill_anchor_max");
+    anchor_cfg["sparse_infill_anchor_max"] = "300%";
+    anchor_cfg["different_settings_to_system"] = u1c::Json::array({"sparse_infill_anchor_max", "", ""});
+    anchor_doc.value().set_json("Metadata/project_settings.config", anchor_cfg);
+    const u1c::Json modified_options = {{"conversion_mode", "modified"}};
+    Out aliased_anchor = run_mode(anchor_doc.value().pack().value(), modified_options);
+    check(aliased_anchor.ok && aliased_anchor.config["infill_anchor_max"] == "300%" &&
+              aliased_anchor.report["craft"]["diffs"][0]["field"] == "infill_anchor_max",
+          "modified mode migrates maximum infill anchor through the Bambu alias");
+
+    anchor_cfg["infill_anchor_max"] = "8";
+    anchor_cfg["different_settings_to_system"][0] = "infill_anchor_max;sparse_infill_anchor_max";
+    anchor_doc.value().set_json("Metadata/project_settings.config", anchor_cfg);
+    Out direct_anchor = run_mode(anchor_doc.value().pack().value(), modified_options);
+    check(direct_anchor.ok && direct_anchor.config["infill_anchor_max"] == "8",
+          "direct maximum infill anchor takes precedence over its alias");
 
     // Invalid migrated values must leave the system baseline intact.
     for (const std::string mode : {"modified", "full"}) {

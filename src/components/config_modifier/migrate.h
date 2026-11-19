@@ -1,4 +1,4 @@
-// Whitelist migration plan collection + rule application (115 keys, 7 actions).
+// Whitelist migration plan collection and rule application.
 #pragma once
 
 #include "u1c/result.hpp"

@@ -9,7 +9,7 @@ for self-testing is also supported.
 
 This is not a format converter: the U1 official template provides identity and
 hardware fields, and the kernel migrates only the **process whitelist +
-geometry + filament**. The 115 whitelist fields (action: copy / remap_enum /
+geometry + filament**. The 221 whitelist fields (action: copy / remap_enum /
 enum_guard / fix_zero / fix_negative / collapse_then_copy / skip) are defined in
 `rules/u1_craft_migration.yaml` — this repo's core asset.
 
@@ -90,6 +90,8 @@ flat settings and color/painting options. 3MF options accept:
   - `modified`: migrate whitelisted keys listed in the source's
     `different_settings_to_system`;
   - `full`: migrate every whitelisted key the source defines;
+- migration aliases apply when the source lacks the target spelling. For
+  example, `sparse_infill_anchor_max` can supply `infill_anchor_max`;
 - flat process keys such as `wall_loops` and `layer_height`, validated by
   `rules/orca_override_fields.json`. Values use their on-disk types, usually
   strings; numeric values are not automatically converted to strings.
@@ -113,6 +115,11 @@ before collapsing to their first value; empty or invalid arrays are skipped.
 This check applies to migrated source values, not explicit flat overrides.
 Hosts supplying the field table must refresh its bounds when parameter
 definitions change.
+
+Flow-dependent process fields can migrate into a single-value target preset.
+Targets with multiple flow values keep the entire baseline vector. Fields
+that store per-nozzle values, tool indices, or calibration curves require
+field-specific handling to preserve their structure.
 
 For example:
 
