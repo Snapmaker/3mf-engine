@@ -139,6 +139,40 @@ void test_asset_failures(const std::string& tmp) {
         "existing incompatible process differs from unknown process");
 }
 
+/** @brief Exercise generic assembly with a snapshot containing only nozzle-qualified filament IDs. */
+void test_qualified_default_filament(const std::string& assets, const std::string& tmp,
+                                     u1c::conv::ThreemfRequest request) {
+  namespace fs = std::filesystem;
+  const auto nonce = std::chrono::steady_clock::now().time_since_epoch().count();
+  const auto dir = fs::u8path(tmp) / ("qualified-filament-" + std::to_string(nonce));
+  const std::string printer = u1c::mpres::default_machine();
+  const std::string filament = "Generic PLA @U1 0.4 nozzle";
+  auto write_preset = [&](const char* group, const std::string& id, u1c::Json config) {
+    fs::create_directories(dir / group);
+    config["instantiation"] = "true";
+    return u1c::fsio::write_file((dir / group / (id + ".json")).u8string(), config.dump());
+  };
+  const bool written =
+      write_preset("machine", printer, {{"nozzle_diameter", {"0.4"}}}) &&
+      write_preset("process", u1c::ppres::default_process_preset(),
+                   {{"compatible_printers", {printer}}, {"layer_height", "0.2"}}) &&
+      write_preset("filament", "Generic PLA @U1 0.2 nozzle",
+                   {{"compatible_printers", {"Snapmaker U1 (0.2 nozzle)"}}, {"filament_type", {"PLA"}}}) &&
+      write_preset("filament", filament, {{"compatible_printers", {printer}}, {"filament_type", {"PLA"}}});
+  check(written, "write nozzle-qualified preset fixture");
+  if (written) {
+    u1c::init(assets, dir.u8string());
+    auto converted = u1c::conv::threemf_to_3mf_buffer(request);
+    check(converted && converted.value().report.at("settings").at("filament_preset") == filament,
+          "generic assembly selects the compatible Generic PLA variant", converted ? "" : converted.error().message());
+    request.options = {{"filament_presets", {"Generic PLA"}}};
+    auto missing = u1c::conv::threemf_to_3mf_buffer(request);
+    check(!missing && missing.error().code() == u1c::ErrorCode::UnknownFilamentPreset,
+          "an explicitly requested missing preset still fails exact lookup");
+  }
+  fs::remove_all(dir);
+}
+
 /** @brief Check structured failures, forwarding, exception funnels, and container error codes. */
 void test_error_contract() {
   using u1c::ErrKind;
@@ -706,7 +740,13 @@ int main(int argc, char** argv) {
   u1c::fsio::make_dirs(tmp);
   test_probe(tmp + "/probe.3mf");
   test_asset_failures(tmp);
-  u1c::init(argc > 1 ? argv[1] : exe_asset_root(), argc > 2 ? argv[2] : exe_presets_dir());
+  std::string src = tmp + "/src.3mf";
+  make_3mf(src, wrap_model("<object id=\"1\" type=\"model\">" + cube_mesh() + "</object>", "<item objectid=\"1\"/>"));
+  u1c::conv::ThreemfRequest br;
+  br.source_bytes = file_bytes(src);
+  const std::string assets = argc > 1 ? argv[1] : exe_asset_root();
+  test_qualified_default_filament(assets, tmp, br);
+  u1c::init(assets, argc > 2 ? argv[2] : exe_presets_dir());
 
   {
     const u1c::Json cfg{{"filament_flow_step_size", {"3", "2", "1"}}};
@@ -718,13 +758,6 @@ int main(int argc, char** argv) {
   }
   test_filament_mapping();
   test_filament_override_validation();
-
-  std::string src = tmp + "/src.3mf";
-  make_3mf(src, wrap_model("<object id=\"1\" type=\"model\">" + cube_mesh() + "</object>",
-                           "<item objectid=\"1\"/>"));
-
-  u1c::conv::ThreemfRequest br;
-  br.source_bytes = file_bytes(src);
 
   // ---- 1. file entry ≡ buffer entry -------------------------------------------------
   const std::string file_output = tmp + "/out_file.3mf";

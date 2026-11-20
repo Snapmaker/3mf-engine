@@ -291,14 +291,28 @@ Result<ResolvedSettings> resolve_settings(const Settings& s,
   // special Support/Breakaway/Benchy entries, Snapmaker brand preferred); if
   // still none, keep the original preset's parameters (step 4, same
   // semantics)
-  auto fp_result = presets::find_fil_preset(s.filament_preset);
+  const std::string filament_id = s.filament_preset.value_or("Generic PLA");
+  auto fp_result = presets::find_fil_preset(filament_id);
   if (!fp_result) {
     return fail(fp_result.error());
   }
   const presets::FilamentPreset* fp = fp_result.value();
   if (!fp) {
-    return fail(u1c::ErrorCode::UnknownFilamentPreset,
-                "manifest settings.filament_preset: unknown filament preset: " + s.filament_preset);
+    if (s.filament_preset) {
+      return fail(u1c::ErrorCode::UnknownFilamentPreset,
+                  "manifest settings.filament_preset: unknown filament preset: " + filament_id);
+    }
+    // Some snapshots publish Generic PLA only under nozzle-qualified IDs.
+    auto compatible = presets::resolve_compatible(filament_id, out.machine.id);
+    if (!compatible) {
+      return fail(compatible.error());
+    }
+    if (!compatible.value()) {
+      return fail(u1c::ErrorCode::NoCompatibleFilamentPreset,
+                  "no compatible default Generic PLA preset for " + out.machine.id);
+    }
+    out.filament_id = *compatible.value();
+    return out;
   }
   out.filament_id = fp->id;
   auto compat_with = [&](const presets::FilamentPreset& p) {
@@ -312,7 +326,7 @@ Result<ResolvedSettings> resolve_settings(const Settings& s,
     if (!sibling) {
       return fail(sibling.error());
     }
-    if (std::optional<std::string> sib = sibling.value()) {
+    if (const std::optional<std::string>& sib = sibling.value()) {
       out.filament_id = *sib;
       warnings.push_back("preset " + fp->id + " is incompatible with " + out.machine.id +
                          ", switching to the same-family nozzle variant " + *sib);
@@ -1039,7 +1053,7 @@ Result<bool> printable_volume_of(const std::string& nozzle, double size[3]) {
   if (!machine_result) {
     return fail(machine_result.error());
   }
-  const mpres::MachinePreset machine = machine_result.value();
+  const mpres::MachinePreset& machine = machine_result.value();
   double bb[4], center[2];
   bool ok = false;
   plate_area_of(machine.config, bb, center, ok);
@@ -1444,8 +1458,14 @@ Result<Json> assemble(const Scene& sc, const ThreemfOutput& output,
       paint_lut[p] = distinct_of(fil::normalize_color(sc.paint_palette[p]));
   std::vector<fil::SourceSlot> slots;
   slots.reserve(distinct_colors.size());
-  for (size_t k = 0; k < distinct_colors.size(); ++k)
-    slots.push_back(fil::SourceSlot{static_cast<int>(k), "PLA", "PLA", "PLA", distinct_colors[k]});
+  for (size_t k = 0; k < distinct_colors.size(); ++k) {
+    auto& slot = slots.emplace_back();
+    slot.index = static_cast<int>(k);
+    slot.type_raw = "PLA";
+    slot.subtype = "PLA";
+    slot.category = "PLA";
+    slot.color = distinct_colors[k];
+  }
   const int target_m = sc.max_colors > 0 ? sc.max_colors : template_m;
   fil::FilamentPlan plan = fil::align_count(slots, target_m, rules.cluster_max_delta_e);
   std::vector<int> src_to_out(plan.slots.empty() ? 0 : slots.size(), 0);
@@ -1552,8 +1572,9 @@ Result<Json> assemble(const Scene& sc, const ThreemfOutput& output,
     double pitch_w = (bed_bb[2] - bed_bb[0]) * 1.2;  // pitch factor same as geo::kPlateGapRatio
     double pitch_h = (bed_bb[3] - bed_bb[1]) * 1.2;
     for (int p = 1; p <= plate_count; ++p) {
+      const auto row = (p - 1) / cols;
       plate_dx[p - 1] = ((p - 1) % cols) * pitch_w;
-      plate_dy[p - 1] = -((p - 1) / cols) * pitch_h;  // rows run along -Y (PartPlate grid)
+      plate_dy[p - 1] = -row * pitch_h;  // rows run along -Y (PartPlate grid)
     }
   }
   std::vector<std::array<double, 3>> shift_of(plate_count, {0.0, 0.0, 0.0});

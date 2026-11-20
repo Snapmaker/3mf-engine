@@ -81,8 +81,10 @@ flat settings and color/painting options. 3MF options accept:
   (project migration only). Indices must identify existing physical source slots;
   normalized duplicate indices are rejected. Values must be category strings
   listed in the rules table's `filament_subtypes` values (case-sensitive);
-- `filament_presets`: an array of output-slot preset IDs (generic models accept
-  a single preset);
+- `filament_presets`: an array of output-slot preset IDs. Generic models accept
+  one explicit preset ID. When omitted, assembly defaults to Generic PLA. If the
+  snapshot only provides nozzle-qualified variants, it selects the one compatible
+  with the target printer;
 - `conversion_mode`: process migration scope for project 3MFs; filaments always
   map to system presets, and the report echoes the mode. No effect on generic
   models:

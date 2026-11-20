@@ -148,7 +148,7 @@ inline void mul12(const double a[12], const double b[12], double out[12]) {
 
 struct Settings {
   std::string nozzle = "0.4";
-  std::string filament_preset = "Generic PLA";
+  std::optional<std::string> filament_preset;
   std::string process_preset;
   Json process_config = Json::object();  // Host baseline; not a final override.
   std::map<std::string, Json> overrides;
