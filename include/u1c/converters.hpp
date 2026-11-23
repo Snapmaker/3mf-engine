@@ -156,6 +156,12 @@ struct EntryEdit {
   std::vector<std::string> warnings;
 };
 
+/** @brief Project settings edit and fields supplied or migrated by the kernel. */
+struct ProjectSettingsEdit {
+  EntryEdit edit;
+  std::vector<std::string> kernel_process_keys;
+};
+
 /** @brief Immutable analysis shared by the entries of one source project. */
 class EntryConversionPlan {
  public:
@@ -170,7 +176,8 @@ class EntryConversionPlan {
   std::shared_ptr<const Data> data_;
 
   friend Result<EntryConversionPlan> prepare_entry_conversion(const ProjectInput& source, const Json& options);
-  friend Result<EntryEdit> convert_project_settings(std::string_view source, const EntryConversionPlan& plan);
+  friend Result<ProjectSettingsEdit> convert_project_settings_with_process(std::string_view source,
+                                                                           const EntryConversionPlan& plan);
   friend Result<EntryEdit> convert_model_settings(std::string_view source, const EntryConversionPlan& plan);
   friend Result<EntryEdit> convert_model(EntryView source, const EntryConversionPlan& plan);
   friend Result<EntryEdit> convert_project_metadata(EntryView source, const EntryConversionPlan& plan);
@@ -206,6 +213,10 @@ Result<EntryConversionPlan> prepare_entry_conversion(const ProjectInput& source,
 
 /** @return On-demand edit for the source project settings, including shared planning warnings. */
 Result<EntryEdit> convert_project_settings(std::string_view source, const EntryConversionPlan& plan);
+
+/** @return Project settings edit and process keys to preserve during host merge. */
+Result<ProjectSettingsEdit> convert_project_settings_with_process(std::string_view source,
+                                                                  const EntryConversionPlan& plan);
 
 /** @return On-demand edit for the supplied model settings; skip the call when the entry is absent. */
 Result<EntryEdit> convert_model_settings(std::string_view source, const EntryConversionPlan& plan);

@@ -218,6 +218,11 @@ class ThreemfEngineImpl final : public u1c::ThreemfEngine {
                                                              const u1c::conv::EntryConversionPlan& plan) override {
     return u1c::conv::convert_project_metadata(source, plan);
   }
+
+  u1c::Result<u1c::conv::ProjectSettingsEdit> convert_project_settings_with_process(
+      std::string_view source, const u1c::conv::EntryConversionPlan& plan) override {
+    return u1c::conv::convert_project_settings_with_process(source, plan);
+  }
 };
 }  // namespace
 #endif  // U1C_FEATURE_CONVERT

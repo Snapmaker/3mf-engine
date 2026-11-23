@@ -496,7 +496,8 @@ Result<SettingsPlan> analyze_settings(ConversionContext& ctx) {
 
 /** @return Migrated configuration produced from the source settings and shared selections. */
 Result<Json> apply_settings(const ConversionContext& ctx, const SettingsPlan& settings, const Json& source_cfg,
-                            Json& report, Json& events, std::vector<std::string>& warnings) {
+                            Json& report, Json& events, std::vector<std::string>& warnings,
+                            std::set<std::string>* kernel_process_keys = nullptr) {
   const auto& rules = ctx.rules;
   const auto& base_cfg = settings.overlays.cfg;
   const auto& plan = settings.filaments;
@@ -557,6 +558,8 @@ Result<Json> apply_settings(const ConversionContext& ctx, const SettingsPlan& se
   for (const auto& diff : diffs) {
     if (diff.action == "skip") {
       warnings.push_back("process parameter " + diff.field + ": " + diff.note);
+    } else if (kernel_process_keys && diff.action != "keep_template") {
+      kernel_process_keys->insert(diff.field);
     }
   }
   // (2¼) User pass-through overrides (ThreemfRequest process keys): written
@@ -568,10 +571,16 @@ Result<Json> apply_settings(const ConversionContext& ctx, const SettingsPlan& se
   std::vector<std::string> override_keys;
   for (auto it = ctx.process_config.begin(); it != ctx.process_config.end(); ++it) {
     override_keys.push_back(it.key());
+    if (kernel_process_keys) {
+      kernel_process_keys->insert(it.key());
+    }
   }
   for (const auto& kv : ctx.overrides) {
     out_cfg[kv.first] = kv.second;
     override_keys.push_back(kv.first);
+    if (kernel_process_keys) {
+      kernel_process_keys->insert(kv.first);
+    }
     events.push_back(Json{{"stage", "overrides"}, {"key", kv.first}, {"to", kv.second}});
   }
   {
@@ -755,8 +764,8 @@ Result<EntryPlan> prepare_entry_plan(ConversionContext& ctx, const conv::Project
   return plan;
 }
 
-Result<conv::EntryEdit> convert_project_entry(const ConversionContext& ctx, const EntryPlan& plan,
-                                              std::string_view source) {
+Result<conv::ProjectSettingsEdit> convert_project_entry(const ConversionContext& ctx, const EntryPlan& plan,
+                                                        std::string_view source) {
   auto original = parse_project_settings(source);
   if (!original) {
     return fail(original.error());
@@ -767,7 +776,8 @@ Result<conv::EntryEdit> convert_project_entry(const ConversionContext& ctx, cons
   Json report = Json::object();
   Json events = Json::array();
   auto warnings = ctx.warnings;
-  auto target = apply_settings(ctx, plan.settings, original.value(), report, events, warnings);
+  std::set<std::string> process_keys;
+  auto target = apply_settings(ctx, plan.settings, original.value(), report, events, warnings, &process_keys);
   if (!target) {
     return fail(target.error());
   }
@@ -778,10 +788,14 @@ Result<conv::EntryEdit> convert_project_entry(const ConversionContext& ctx, cons
       return fail(tower.error());
     }
   }
+  conv::ProjectSettingsEdit result;
+  result.kernel_process_keys.assign(process_keys.begin(), process_keys.end());
   if (target.value() == original.value() || nlohmann::json(target.value()) == nlohmann::json(original.value())) {
-    return conv::EntryEdit{conv::EntryOperation::Keep, {}, std::move(warnings)};
+    result.edit = {conv::EntryOperation::Keep, {}, std::move(warnings)};
+  } else {
+    result.edit = make_entry_edit(source, fmt::json_dump_py(target.value()), std::move(warnings));
   }
-  return make_entry_edit(source, fmt::json_dump_py(target.value()), std::move(warnings));
+  return result;
 }
 
 Result<conv::EntryEdit> convert_model_settings_entry(const ConversionContext& ctx, const EntryPlan& plan,

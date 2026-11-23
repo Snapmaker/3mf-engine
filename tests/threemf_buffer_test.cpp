@@ -357,6 +357,8 @@ void test_entry_library(u1c::ThreemfEngine& engine, const u1c::ThreemfDoc& archi
   if (plan) {
     check(engine.convert_project_settings(*project, plan.value()).has_value(),
           "shared library converts project settings");
+    check(engine.convert_project_settings_with_process(*project, plan.value()).has_value(),
+          "shared library converts project settings with process keys");
     check(engine.convert_model_settings(*model_settings, plan.value()).has_value(),
           "shared library converts model settings");
     check(engine.convert_model(source.root_model, plan.value()).has_value(), "shared library converts a model entry");
@@ -1223,6 +1225,40 @@ int main(int argc, char** argv) {
           "local process baseline retains unmodified values and accepts valid source edits");
     check(local.ok && local.report["process_config_keys"] == u1c::Json::array({"sparse_infill_density", "wall_loops"}),
           "baseline report identifies accepted fields for host restoration");
+    {
+      using namespace u1c::conv;
+      auto archive = u1c::ThreemfDoc::load_raw(listed.data(), listed.size()).value();
+      auto settings = archive.get_json(u1c::PROJECT_SETTINGS).value();
+      settings["top_shell_layers"] = "9";
+      settings["different_settings_to_system"][0] = "wall_loops;top_shell_layers;not_a_whitelist_key";
+      const auto bytes = settings.dump();
+      const auto* model_settings = archive.get_text(u1c::MODEL_SETTINGS);
+      const ProjectInput input{bytes,
+                               model_settings ? std::optional<std::string_view>(*model_settings) : std::nullopt,
+                               {u1c::MODEL, *archive.get_text(u1c::MODEL)},
+                               [&](std::string_view path) -> u1c::Result<std::string_view> {
+                                 if (const auto* model = archive.get_text(std::string(path))) {
+                                   return std::string_view(*model);
+                                 }
+                                 return u1c::fail(u1c::ErrorCode::Required3mfEntryMissing, std::string(path));
+                               }};
+      auto plan = prepare_entry_conversion(input, local_options);
+      check(plan.has_value(), "entry plan accepts a local process baseline", plan ? "" : plan.error().message());
+      if (plan) {
+        auto result = convert_project_settings_with_process(bytes, plan.value());
+        check(result && result.value().edit.operation == EntryOperation::Replace,
+              "entry conversion returns settings using the local baseline");
+        if (result && result.value().edit.operation == EntryOperation::Replace) {
+          const auto converted = u1c::Json::parse(result.value().edit.bytes);
+          check(converted["wall_loops"] == "17" && converted["sparse_infill_density"] == "21%" &&
+                    converted["top_shell_layers"] == "9",
+                "entry conversion prioritizes migrated fields and retains the local baseline for unmodified fields");
+          check(result.value().kernel_process_keys ==
+                    std::vector<std::string>{"sparse_infill_density", "top_shell_layers", "wall_loops"},
+                "entry conversion identifies accepted local and migrated keys for the host");
+        }
+      }
+    }
     Out local_only = run_mode(make_source(false), local_options);
     check(local_only.ok && local_only.walls == "6" && local_only.density == "21%",
           "missing source differences preserve the local baseline");

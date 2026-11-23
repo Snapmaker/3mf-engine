@@ -42,8 +42,8 @@ Result<void> open_source_entries(ConversionContext& ctx, const conv::ProjectInpu
 /** @return Shared preset and placement analysis for on-demand entry conversion. */
 Result<EntryPlan> prepare_entry_plan(ConversionContext& ctx, const conv::ProjectInput& source);
 
-Result<conv::EntryEdit> convert_project_entry(const ConversionContext& ctx, const EntryPlan& plan,
-                                              std::string_view source);
+Result<conv::ProjectSettingsEdit> convert_project_entry(const ConversionContext& ctx, const EntryPlan& plan,
+                                                        std::string_view source);
 Result<conv::EntryEdit> convert_model_settings_entry(const ConversionContext& ctx, const EntryPlan& plan,
                                                      std::string_view source);
 Result<conv::EntryEdit> convert_model_entry(const ConversionContext& ctx, const EntryPlan& plan,
