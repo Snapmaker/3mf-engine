@@ -45,6 +45,9 @@ void apply_config(Json& out_cfg, const Json& source_cfg, const Plan& plan);
 /** @return Whether the triangle paint in one model could be remapped. */
 bool remap_model(std::string& xml, const Plan& plan);
 
+/** @return Whether the layer G-code's extruder selectors could be remapped. */
+bool remap_layer_gcode(std::string& xml, const Plan& plan);
+
 /** @brief Rewrites paint_color trees and layer G-code extruders when numbers changed. */
 void remap_documents(ThreemfDoc& doc, const Plan& plan, std::vector<std::string>& warnings);
 

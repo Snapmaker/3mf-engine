@@ -3,13 +3,20 @@
 #pragma once
 
 #include <optional>
+#include <set>
 #include <string>
+#include <string_view>
 #include <vector>
 
 #include "base/threemf.h"
 #include "components/preset_reader/rules.h"
+#include "u1c/converters.hpp"
 #include "u1c/json.hpp"
 #include "u1c/result.hpp"
+
+namespace u1c::mixed {
+struct Plan;
+}
 
 namespace u1c::project_carry {
 
@@ -24,7 +31,14 @@ struct ApplicationChange {
   std::string to;
 };
 
-/** @brief Copies the per-layer entry verbatim; warns on template and custom G-code items. */
+/** @return Plate IDs referenced by the project's model settings. */
+std::set<std::string> project_plate_ids(std::string_view model_settings);
+
+/** @return Edit for an entry carried by project migration. */
+Result<conv::EntryEdit> convert_project_metadata(conv::EntryView source, const CarryContext& context,
+                                                 const std::set<std::string>& plate_ids, const mixed::Plan& mix_plan);
+
+/** @brief Carries per-layer G-code after filtering stale plates. */
 void carry_layer_gcode(const ThreemfDoc& source, ThreemfDoc& out, std::vector<std::string>& warnings);
 
 /**

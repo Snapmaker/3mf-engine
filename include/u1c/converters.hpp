@@ -173,6 +173,7 @@ class EntryConversionPlan {
   friend Result<EntryEdit> convert_project_settings(std::string_view source, const EntryConversionPlan& plan);
   friend Result<EntryEdit> convert_model_settings(std::string_view source, const EntryConversionPlan& plan);
   friend Result<EntryEdit> convert_model(EntryView source, const EntryConversionPlan& plan);
+  friend Result<EntryEdit> convert_project_metadata(EntryView source, const EntryConversionPlan& plan);
 };
 
 Result<Json> stl_to_3mf(const std::string& manifest_path, const std::string& out_path = "");
@@ -211,6 +212,9 @@ Result<EntryEdit> convert_model_settings(std::string_view source, const EntryCon
 
 /** @return On-demand edit for the supplied root or child model from the same source project. */
 Result<EntryEdit> convert_model(EntryView source, const EntryConversionPlan& plan);
+
+/** @return Edit for a supported project metadata entry, or Keep for other paths. */
+Result<EntryEdit> convert_project_metadata(EntryView source, const EntryConversionPlan& plan);
 
 /** @brief Read only the ZIP entries needed for source detection. Requires no init.
  * @return Source form and slicer metadata; legacy identification is heuristic. */

@@ -5,11 +5,13 @@
 #include <cmath>
 #include <cstdlib>
 #include <cstring>
+#include <iterator>
 #include <set>
 #include <string_view>
 
 #include "components/config_modifier/config_modifier.h"
 #include "components/preset_reader/override_fields.h"
+#include "converters/threemf/mixed_filament.h"
 #include "pugixml.hpp"
 #include "util/fmt.h"
 
@@ -60,13 +62,17 @@ std::optional<double> parse_finite(std::string_view text) {
   return value;
 }
 
-const std::string* find_entry(const ThreemfDoc& doc, std::string_view name) {
+bool entry_name_equals(std::string_view entry, std::string_view name) {
   auto lower = [](char c) { return c >= 'A' && c <= 'Z' ? static_cast<char>(c + 32) : c; };
+  return std::equal(entry.begin(), entry.end(), name.begin(), name.end(),
+                    [&](char x, char y) { return lower(x) == lower(y); });
+}
+
+const std::string* find_entry(const ThreemfDoc& doc, std::string_view name) {
   for (const auto& [entry, data] : doc.entries) {
-    if (entry.size() == name.size() && std::equal(entry.begin(), entry.end(), name.begin(), [&](char x, char y) {
-          return lower(x) == lower(y);
-        }))
+    if (entry_name_equals(entry, name)) {
       return &data;
+    }
   }
   return nullptr;
 }
@@ -138,7 +144,7 @@ bool is_unsigned_text(const char* text) {
 }
 
 /** @brief The importer throws on missing cut_id or connector attributes, so all are required. */
-bool valid_cut_information(const std::string& source) {
+bool valid_cut_information(std::string_view source) {
   pugi::xml_document doc;
   if (!doc.load_buffer(source.data(), source.size())) return false;
   pugi::xml_node root = doc.child("objects");
@@ -222,7 +228,7 @@ struct RangesResult {
 };
 
 /** @brief Filters range options; unknown keys and bad enum values abort the slicer's import. */
-Result<RangesResult> filter_ranges(const std::string& source, const CarryContext& context, const LayerLimits& limits) {
+Result<RangesResult> filter_ranges(std::string_view source, const CarryContext& context, const LayerLimits& limits) {
   RangesResult result;
   pugi::xml_document doc;
   if (!doc.load_buffer(source.data(), source.size())) return result;
@@ -265,7 +271,7 @@ Result<RangesResult> filter_ranges(const std::string& source, const CarryContext
     }
   }
   if (!changed) {
-    result.text = source;
+    result.text = std::string(source);
     return result;
   }
   StringWriter writer;
@@ -297,23 +303,12 @@ constexpr std::string_view kLayerGcode = "Metadata/custom_gcode_per_layer.xml";
 constexpr const char* kTypeTemplate = "3";
 constexpr const char* kTypeCustom = "4";
 
-/** @return plater_id values from model_settings; empty when the project has no plate table. */
-std::set<std::string> project_plate_ids(const ThreemfDoc& source) {
-  std::set<std::string> ids;
-  const std::string* settings = find_entry(source, MODEL_SETTINGS);
-  pugi::xml_document doc;
-  if (!settings || !doc.load_buffer(settings->data(), settings->size())) return ids;
-  for (pugi::xml_node plate : doc.document_element().children("plate"))
-    for (pugi::xml_node metadata : plate.children("metadata"))
-      if (std::strcmp(metadata.attribute("key").value(), "plater_id") == 0)
-        ids.insert(std::string(trim(metadata.attribute("value").value())));
-  return ids;
-}
-
 /** @brief Cuts plate blocks by text span, so kept entries stay byte-identical. */
-std::string drop_stale_plates(const std::string& xml, const std::set<std::string>& plate_ids, int& stale_items) {
+std::string drop_stale_plates(std::string_view xml, const std::set<std::string>& plate_ids, int& stale_items) {
   constexpr std::string_view kOpen = "<plate", kClose = "</plate>", kInfo = "<plate_info", kId = "id=\"";
-  if (plate_ids.empty()) return xml;
+  if (plate_ids.empty()) {
+    return std::string(xml);
+  }
   std::string kept;
   size_t copied = 0;
   size_t pos = 0;
@@ -337,12 +332,12 @@ std::string drop_stale_plates(const std::string& xml, const std::set<std::string
     if (plate_ids.count(std::string(trim(value)))) continue;
 
     for (size_t at = block.find("<layer"); at != std::string_view::npos; at = block.find("<layer", at + 1)) ++stale_items;
-    kept.append(xml, copied, end - block.size() - copied);
+    kept.append(xml.substr(copied, end - block.size() - copied));
     copied = end;
     while (copied < xml.size() && (xml[copied] == '\n' || xml[copied] == '\r')) ++copied;
     pos = copied;
   }
-  kept.append(xml, copied, std::string::npos);
+  kept.append(xml.substr(copied));
   return kept;
 }
 
@@ -353,6 +348,82 @@ int count_items(const pugi::xml_document& doc, const char* type) {
     for (pugi::xml_node layer : plate.children("layer"))
       count += std::strcmp(layer.attribute("type").value(), type) == 0;
   return count;
+}
+
+/** @return The carried layer G-code, or no entry when no layer commands remain. */
+std::optional<std::string> filter_layer_gcode(std::string_view text, const std::set<std::string>& plate_ids,
+                                              std::vector<std::string>& warnings) {
+  int stale_items = 0;
+  std::string carried = drop_stale_plates(text, plate_ids, stale_items);
+  if (stale_items > 0) {
+    warnings.push_back(std::to_string(stale_items) +
+                       " per-layer entries on plates the project no longer has were dropped");
+  }
+  if (carried.find("<layer") == std::string::npos) {
+    return std::nullopt;
+  }
+
+  pugi::xml_document doc;
+  if (doc.load_buffer(carried.data(), carried.size())) {
+    if (int items = count_items(doc, kTypeTemplate); items > 0) {
+      warnings.push_back(std::to_string(items) +
+                         " per-layer template G-code entries now run the U1 template G-code; please review");
+    }
+    if (int items = count_items(doc, kTypeCustom); items > 0) {
+      warnings.push_back(std::to_string(items) +
+                         " per-layer custom G-code entries were written for the source printer; please review");
+    }
+  }
+  return carried;
+}
+
+conv::EntryEdit metadata_edit(std::string_view source, std::optional<std::string> output,
+                              std::vector<std::string> warnings) {
+  if (!output) {
+    return {conv::EntryOperation::Remove, {}, std::move(warnings)};
+  }
+  if (source == *output) {
+    return {conv::EntryOperation::Keep, {}, std::move(warnings)};
+  }
+  return {conv::EntryOperation::Replace, std::move(*output), std::move(warnings)};
+}
+
+Result<conv::EntryEdit> convert_object_file(conv::EntryView source, const CarryContext& context) {
+  const LayerLimits limits{first_number(context.target_cfg, "min_layer_height"),
+                           first_number(context.target_cfg, "max_layer_height")};
+  std::vector<std::string> warnings;
+  if (entry_name_equals(source.path, kLayerHeights)) {
+    auto outside = check_layer_heights(source.bytes, limits);
+    if (!outside) {
+      return conv::EntryEdit{
+          conv::EntryOperation::Remove, {}, {"variable layer height profile is malformed and was dropped"}};
+    }
+    if (*outside > 0) {
+      warnings.push_back(outside_message(*outside, "the variable layer height profile", limits));
+    }
+  } else if (entry_name_equals(source.path, kLayerRanges)) {
+    auto ranges = filter_ranges(source.bytes, context, limits);
+    if (!ranges) {
+      return fail(ranges.error());
+    }
+    if (!ranges.value().text) {
+      return conv::EntryEdit{
+          conv::EntryOperation::Remove, {}, {"height range modifiers are malformed and were dropped"}};
+    }
+    if (!ranges.value().dropped.empty()) {
+      warnings.push_back("height range options not supported by the target were dropped: " +
+                         join_keys(ranges.value().dropped));
+    }
+    if (ranges.value().outside > 0) {
+      warnings.push_back(outside_message(ranges.value().outside, "height range modifiers", limits));
+    }
+    return metadata_edit(source.bytes, std::move(ranges.value().text), std::move(warnings));
+  } else if (entry_name_equals(source.path, kBrimEars) && !valid_brim_ears(source.bytes)) {
+    return conv::EntryEdit{conv::EntryOperation::Remove, {}, {"brim ear points are malformed and were dropped"}};
+  } else if (entry_name_equals(source.path, kCutInformation) && !valid_cut_information(source.bytes)) {
+    return conv::EntryEdit{conv::EntryOperation::Remove, {}, {"cut information is malformed and was dropped"}};
+  }
+  return conv::EntryEdit{conv::EntryOperation::Keep, {}, std::move(warnings)};
 }
 
 // ---- Application -------------------------------------------------------------------------
@@ -461,64 +532,66 @@ std::string target_application(const ThreemfDoc& template_doc) {
 
 }  // namespace
 
-void carry_layer_gcode(const ThreemfDoc& source, ThreemfDoc& out, std::vector<std::string>& warnings) {
-  const std::string* source_text = find_entry(source, kLayerGcode);
-  if (!source_text) return;
-  int stale_items = 0;
-  const std::string carried = drop_stale_plates(*source_text, project_plate_ids(source), stale_items);
-  if (stale_items > 0)
-    warnings.push_back(std::to_string(stale_items) +
-                       " per-layer entries on plates the project no longer has were dropped");
-  if (carried.find("<layer") == std::string::npos) return;
-  out.set_text(std::string(kLayerGcode), carried);
-
+std::set<std::string> project_plate_ids(std::string_view model_settings) {
+  std::set<std::string> ids;
   pugi::xml_document doc;
-  if (!doc.load_buffer(carried.data(), carried.size())) return;
-  if (int items = count_items(doc, kTypeTemplate); items > 0)
-    warnings.push_back(std::to_string(items) +
-                       " per-layer template G-code entries now run the U1 template G-code; please review");
-  if (int items = count_items(doc, kTypeCustom); items > 0)
-    warnings.push_back(std::to_string(items) +
-                       " per-layer custom G-code entries were written for the source printer; please review");
+  if (model_settings.empty() || !doc.load_buffer(model_settings.data(), model_settings.size())) {
+    return ids;
+  }
+  for (pugi::xml_node plate : doc.document_element().children("plate")) {
+    for (pugi::xml_node metadata : plate.children("metadata")) {
+      if (std::strcmp(metadata.attribute("key").value(), "plater_id") == 0) {
+        ids.insert(std::string(trim(metadata.attribute("value").value())));
+      }
+    }
+  }
+  return ids;
+}
+
+Result<conv::EntryEdit> convert_project_metadata(conv::EntryView source, const CarryContext& context,
+                                                 const std::set<std::string>& plate_ids, const mixed::Plan& mix_plan) {
+  if (!entry_name_equals(source.path, kLayerGcode)) {
+    return convert_object_file(source, context);
+  }
+  std::vector<std::string> warnings;
+  auto carried = filter_layer_gcode(source.bytes, plate_ids, warnings);
+  if (carried && !mixed::remap_layer_gcode(*carried, mix_plan)) {
+    warnings.push_back("could not remap layer filament numbers in " + std::string(kLayerGcode));
+  }
+  return metadata_edit(source.bytes, std::move(carried), std::move(warnings));
+}
+
+void carry_layer_gcode(const ThreemfDoc& source, ThreemfDoc& out, std::vector<std::string>& warnings) {
+  const auto* text = find_entry(source, kLayerGcode);
+  if (!text) {
+    return;
+  }
+  const auto* settings = find_entry(source, MODEL_SETTINGS);
+  const auto ids = project_plate_ids(settings ? std::string_view(*settings) : std::string_view{});
+  if (auto carried = filter_layer_gcode(*text, ids, warnings)) {
+    out.set_text(std::string(kLayerGcode), std::move(*carried));
+  }
 }
 
 Result<void> carry_object_files(const ThreemfDoc& source, ThreemfDoc& out, const CarryContext& context,
-                   std::vector<std::string>& warnings) {
-  const LayerLimits limits{first_number(context.target_cfg, "min_layer_height"),
-                           first_number(context.target_cfg, "max_layer_height")};
-
-  if (const std::string* text = find_entry(source, kLayerHeights)) {
-    if (auto outside = check_layer_heights(*text, limits)) {
-      out.set_text(std::string(kLayerHeights), *text);
-      if (*outside > 0) warnings.push_back(outside_message(*outside, "the variable layer height profile", limits));
-    } else {
-      warnings.push_back("variable layer height profile is malformed and was dropped");
+                                std::vector<std::string>& warnings) {
+  for (auto path : {kLayerHeights, kLayerRanges, kBrimEars, kCutInformation}) {
+    const auto* text = find_entry(source, path);
+    if (!text) {
+      continue;
     }
-  }
-
-  if (const std::string* text = find_entry(source, kLayerRanges)) {
-    Result<RangesResult> ranges = filter_ranges(*text, context, limits);
-    if (!ranges) return fail(ranges.error());
-    if (ranges.value().text) {
-      out.set_text(std::string(kLayerRanges), std::move(*ranges.value().text));
-      if (!ranges.value().dropped.empty())
-        warnings.push_back("height range options not supported by the target were dropped: " +
-                           join_keys(ranges.value().dropped));
-      if (ranges.value().outside > 0)
-        warnings.push_back(outside_message(ranges.value().outside, "height range modifiers", limits));
-    } else {
-      warnings.push_back("height range modifiers are malformed and were dropped");
+    auto converted = convert_object_file({path, *text}, context);
+    if (!converted) {
+      return fail(converted.error());
     }
-  }
-
-  if (const std::string* text = find_entry(source, kBrimEars)) {
-    if (valid_brim_ears(*text)) out.set_text(std::string(kBrimEars), *text);
-    else warnings.push_back("brim ear points are malformed and were dropped");
-  }
-
-  if (const std::string* text = find_entry(source, kCutInformation)) {
-    if (valid_cut_information(*text)) out.set_text(std::string(kCutInformation), *text);
-    else warnings.push_back("cut information is malformed and was dropped");
+    auto& edit = converted.value();
+    if (edit.operation == conv::EntryOperation::Keep) {
+      out.set_text(std::string(path), *text);
+    } else if (edit.operation == conv::EntryOperation::Replace) {
+      out.set_text(std::string(path), std::move(edit.bytes));
+    }
+    warnings.insert(warnings.end(), std::make_move_iterator(edit.warnings.begin()),
+                    std::make_move_iterator(edit.warnings.end()));
   }
   return {};
 }

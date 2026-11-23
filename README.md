@@ -228,7 +228,7 @@ and a `ReadModel` callback if the root references child models. Paths use the
 package spelling without a leading slash. Callback errors propagate to the caller.
 The source views and reader must remain valid through preparation only.
 
-The plan owns the preset selections, filament numbering, and placement offsets.
+The plan owns the preset selections, filament numbering, plate IDs, and placement offsets.
 It can be reused in any order or shared between readers. Each conversion takes
 the source bytes from the same project and produces the requested edit on demand.
 
@@ -237,12 +237,23 @@ the source bytes from the same project and produces the requested edit on demand
 | `convert_project_settings(source, plan)` | `Metadata/project_settings.config` |
 | `convert_model_settings(source, plan)` | `Metadata/model_settings.config`, when present |
 | `convert_model({path, source}, plan)` | One root or child `.model` |
+| `convert_project_metadata({path, source}, plan)` | One additional project metadata entry |
+
+`convert_project_metadata` handles these paths under `Metadata/`.
+
+| Entry | Possible edit |
+|---|---|
+| `custom_gcode_per_layer.xml` | Filter stale plates and remap extruders. Remove the entry when no layer items remain. |
+| `layer_config_ranges.xml` | Translate and filter overrides and remap filament selectors. Remove malformed entries. |
+| `layer_heights_profile.txt` | Keep valid profiles and warn about out-of-range heights. Remove malformed entries. |
+| `brim_ear_points.txt` | Remove malformed entries. |
+| `cut_information.xml` | Remove malformed entries. |
 
 `EntryEdit` carries warnings and an operation. `Keep` preserves the original
-bytes. `Replace` owns the replacement's complete uncompressed bytes. Callers
-apply related edits from one plan together, update other affected entries such
-as per-layer overrides and stale slicing data, and own any archive reads and
-writes. These entry APIs are available to C++ consumers of the kernel.
+bytes, including paths outside the metadata list. `Replace` owns the complete
+uncompressed replacement. `Remove` tells the caller to skip the entry. Apply
+related edits from the same plan together. Callers own archive I/O and decide
+which stale slicing data to discard.
 
 ### Dynamic-loading C++ hosts
 
@@ -260,8 +271,8 @@ message. No vendored JSON value crosses the document interface.
 For entry conversion, resolve `u1c_threemf_engine_abi_version` from the same
 module and require its return value to match `u1c::threemf_engine_abi_version`.
 The `ThreemfEngine` vtable appends `prepare_entry_conversion`,
-`convert_project_settings`, `convert_model_settings`, and `convert_model`
-after the original methods. The preparation options are serialized JSON
+`convert_project_settings`, `convert_model_settings`, `convert_model`,
+`probe_project`, and `convert_project_metadata` after the original methods. The preparation options are serialized JSON
 (an empty string uses defaults). The methods return the same typed plans,
 edits, warnings, and errors as the in-memory kernel API above.
 `ThreemfEngine::probe_project` takes the root model and project settings as
@@ -272,10 +283,9 @@ Rebuild and deploy the host and DLL together. They must use compatible tools,
 standard libraries, CRTs, and build settings. Keep the module loaded until all
 returned values, including plans and edits, are destroyed.
 
-This API supplies the kernel side of direct import. Orca must add an entry reader
-and import route before it can consume these documents without an intermediate
-archive. The [design](docs/design/3mf-document-import.md) and
-[Chinese translation](docs/design/3mf-document-import.zh-CN.md) describe that work.
+The [document import design](docs/design/3mf-document-import.md) and its
+[Chinese translation](docs/design/3mf-document-import.zh-CN.md) describe the
+whole-document handoff.
 
 ## Asset Contract and init
 

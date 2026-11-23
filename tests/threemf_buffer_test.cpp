@@ -360,6 +360,9 @@ void test_entry_library(u1c::ThreemfEngine& engine, const u1c::ThreemfDoc& archi
     check(engine.convert_model_settings(*model_settings, plan.value()).has_value(),
           "shared library converts model settings");
     check(engine.convert_model(source.root_model, plan.value()).has_value(), "shared library converts a model entry");
+    auto brim = engine.convert_project_metadata({"Metadata/brim_ear_points.txt", "object_id=1|1 2 0"}, plan.value());
+    check(brim && brim.value().operation == u1c::conv::EntryOperation::Remove && !brim.value().warnings.empty(),
+          "shared library returns a removal and warning for malformed project metadata");
   }
 }
 
@@ -1836,6 +1839,29 @@ int main(int argc, char** argv) {
           archive.set_text(u1c::MODEL, root);
           archive.set_text(child_path, child);
           archive.set_text("_rels/.rels", kRels);
+          const std::string stale_plate = "<plate><plate_info id=\"99\"/><layer extruder=\"2\" type=\"2\"/></plate>";
+          const std::string stale_gcode = "<custom_gcodes_per_layer>" + stale_plate + "</custom_gcodes_per_layer>";
+          std::string layers = kLayers;
+          layers.insert(layers.find("</custom_gcodes_per_layer>"), stale_plate);
+          struct MetadataCase {
+            std::string_view path;
+            std::string_view source;
+            EntryOperation operation;
+          };
+          const MetadataCase metadata[] = {
+              {"Metadata/custom_gcode_per_layer.xml", layers, EntryOperation::Replace},
+              {"Metadata/layer_config_ranges.xml",
+               "<objects><object id=\"1\"><range min_z=\"0\" max_z=\"5\">"
+               "<option opt_key=\"extruder\">2</option><option opt_key=\"bbl_only_key\">1</option>"
+               "</range></object></objects>",
+               EntryOperation::Replace},
+              {"Metadata/layer_heights_profile.txt", "object_id=1|0;0.5;5;0.5;10;0.2", EntryOperation::Keep},
+              {"Metadata/brim_ear_points.txt", "object_id=1|1 2 0 3 4 5 0 3", EntryOperation::Keep},
+              {"Metadata/cut_information.xml", "<objects><object", EntryOperation::Remove},
+          };
+          for (const auto& entry : metadata) {
+            archive.set_text(std::string(entry.path), std::string(entry.source));
+          }
           auto packed = threemf_to_3mf_buffer({archive.pack().value(), u1c::Json::object()});
           check(packed.has_value(), "full conversion of the memory fixture succeeds");
           if (packed) {
@@ -1845,7 +1871,29 @@ int main(int argc, char** argv) {
                   "memory project settings match full conversion, including wipe tower coordinates");
             check(root_model && root_model.value().bytes == *expected.get_text(u1c::MODEL),
                   "memory root model matches full conversion");
+            for (const auto& entry : metadata) {
+              const std::string path(entry.path);
+              auto edit = convert_project_metadata({entry.path, entry.source}, plan.value());
+              const auto* full = expected.get_text(path);
+              check(edit && edit.value().operation == entry.operation, "memory metadata operation", path);
+              if (edit && edit.value().operation == entry.operation) {
+                if (entry.operation == EntryOperation::Remove) {
+                  check(!full && !edit.value().warnings.empty(), "removed metadata matches full conversion", path);
+                } else {
+                  const std::string_view bytes =
+                      entry.operation == EntryOperation::Keep ? entry.source : std::string_view(edit.value().bytes);
+                  check(full && *full == bytes, "memory metadata bytes match full conversion", path);
+                }
+              }
+            }
           }
+          auto removed = convert_project_metadata({"Metadata/custom_gcode_per_layer.xml", stale_gcode}, plan.value());
+          check(removed && removed.value().operation == EntryOperation::Remove && !removed.value().warnings.empty(),
+                "memory layer G-code removes the entry when every plate is stale");
+          auto untouched = convert_project_metadata({"Metadata/plate_1.png", "image"}, plan.value());
+          check(untouched && untouched.value().operation == EntryOperation::Keep && untouched.value().bytes.empty() &&
+                    reads == 1,
+                "unrelated metadata is kept and entry conversion does not consult the model reader");
           auto wrong_project = convert_project_settings("{}", plan.value());
           check(!wrong_project && wrong_project.error().code() == u1c::ErrorCode::ConflictingOptions,
                 "memory project settings reject bytes from a different plan");

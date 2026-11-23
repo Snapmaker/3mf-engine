@@ -16,7 +16,7 @@
 
 namespace u1c {
 
-inline constexpr std::uint32_t threemf_engine_abi_version = 3;
+inline constexpr std::uint32_t threemf_engine_abi_version = 4;
 
 /** @brief Owned uncompressed entries and a serialized report for native hosts. */
 struct ThreemfDocumentResult {
@@ -63,6 +63,10 @@ struct ThreemfEngine {
 
   /** @return Source metadata from already-read project entries. Requires no init. */
   virtual Result<conv::ThreemfProbe> probe_project(std::string_view root_model, std::string_view project_settings) = 0;
+
+  /** @return Edit for one layer, brim, or cut metadata entry. */
+  virtual Result<conv::EntryEdit> convert_project_metadata(conv::EntryView source,
+                                                           const conv::EntryConversionPlan& plan) = 0;
 
  protected:
   ~ThreemfEngine() = default;  // Library-owned instance; never deleted through this interface

@@ -336,4 +336,13 @@ Result<EntryEdit> convert_model(EntryView source, const EntryConversionPlan& pla
   });
 }
 
+Result<EntryEdit> convert_project_metadata(EntryView source, const EntryConversionPlan& plan) {
+  return guarded([&]() -> Result<EntryEdit> {
+    if (!plan.data_) {
+      return fail(ErrorCode::InvalidSession, "3MF entry conversion plan is empty");
+    }
+    return pipe::convert_project_metadata_entry(plan.data_->context, plan.data_->plan, source);
+  });
+}
+
 }  // namespace u1c::conv

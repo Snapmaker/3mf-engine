@@ -730,6 +730,21 @@ bool remap_model(std::string& xml, const Plan& plan) {
                                                [&](std::string_view code) { return remap_paint(code, plan.numbers); });
 }
 
+bool remap_layer_gcode(std::string& xml, const Plan& plan) {
+  if (!plan.renumbered) {
+    return true;
+  }
+  return rewrite_attribute(xml, "layer", "extruder", [&](std::string_view value) -> std::optional<std::string> {
+    auto number = parse_int(value);
+    if (number) {
+      if (auto mapped = cmod::mapped_filament_number(*number, plan.numbers)) {
+        return std::to_string(*mapped);
+      }
+    }
+    return std::nullopt;
+  });
+}
+
 void remap_documents(ThreemfDoc& doc, const Plan& plan, std::vector<std::string>& warnings) {
   if (!plan.renumbered) return;
   for (auto& [name, data] : doc.entries) {
@@ -738,16 +753,7 @@ void remap_documents(ThreemfDoc& doc, const Plan& plan, std::vector<std::string>
         warnings.push_back("could not remap paint filament numbers in " + name);
       }
     } else if (name == "Metadata/custom_gcode_per_layer.xml") {
-      const auto remap_extruder = [&](std::string_view value) -> std::optional<std::string> {
-        auto number = parse_int(value);
-        if (number) {
-          if (auto mapped = cmod::mapped_filament_number(*number, plan.numbers)) {
-            return std::to_string(*mapped);
-          }
-        }
-        return std::nullopt;
-      };
-      if (!rewrite_attribute(data, "layer", "extruder", remap_extruder)) {
+      if (!remap_layer_gcode(data, plan)) {
         warnings.push_back("could not remap layer filament numbers in " + name);
       }
     }

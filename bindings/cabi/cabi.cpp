@@ -213,6 +213,11 @@ class ThreemfEngineImpl final : public u1c::ThreemfEngine {
                                                      std::string_view project_settings) override {
     return u1c::conv::probe_project(root_model, project_settings);
   }
+
+  u1c::Result<u1c::conv::EntryEdit> convert_project_metadata(u1c::conv::EntryView source,
+                                                             const u1c::conv::EntryConversionPlan& plan) override {
+    return u1c::conv::convert_project_metadata(source, plan);
+  }
 };
 }  // namespace
 #endif  // U1C_FEATURE_CONVERT

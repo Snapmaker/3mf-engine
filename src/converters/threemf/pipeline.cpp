@@ -710,6 +710,7 @@ Result<EntryPlan> prepare_entry_plan(ConversionContext& ctx, const conv::Project
   EntryPlan plan;
   plan.settings = std::move(settings.value());
   plan.root_path = source.root_model.path;
+  plan.plate_ids = project_carry::project_plate_ids(source.model_settings.value_or(std::string_view{}));
   const auto& base = plan.settings.overlays.cfg;
   plan.bed = geo::parse_printable_bbox(base);
   if (!plan.bed) {
@@ -830,6 +831,12 @@ Result<conv::EntryEdit> convert_model_entry(const ConversionContext& ctx, const 
     warnings.insert(warnings.end(), plan.geometry_warnings.begin(), plan.geometry_warnings.end());
   }
   return make_entry_edit(source.bytes, std::move(target), std::move(warnings));
+}
+
+Result<conv::EntryEdit> convert_project_metadata_entry(const ConversionContext& ctx, const EntryPlan& plan,
+                                                       conv::EntryView source) {
+  return project_carry::convert_project_metadata(source, {plan.settings.overlays.cfg, ctx.rules, ctx.mix_plan.numbers},
+                                                 plan.plate_ids, ctx.mix_plan);
 }
 
 Result<Json> convert(ConversionContext& ctx, const ThreemfOutput& output) {
