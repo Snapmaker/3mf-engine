@@ -893,12 +893,78 @@ Result<Json> convert_generic(const ThreemfOptions& req, const ThreemfDoc& doc, c
 namespace u1c::conv::detail {
 namespace {
 
+/** @return Whether project settings identify a legacy Snapmaker producer. */
+bool legacy_snapmaker(const Json& config) {
+  const auto printer = config.find("printer_model");
+  const auto mixed = config.find("mixed_filament_definitions");
+  const auto colour = config.find("filament_colour_mode");
+  return printer != config.end() && printer->is_string() && printer->get<std::string>().rfind("Snapmaker ", 0) == 0 &&
+         mixed != config.end() && mixed->is_string() && colour != config.end() && colour->is_array();
+}
+
+/** @return Legacy Snapmaker identification from a project settings entry. */
+Result<bool> infer_legacy_snapmaker(std::string_view settings) {
+  const auto config = Json::parse(settings, nullptr, false);
+  if (config.is_discarded()) {
+    return fail(ErrorCode::MalformedInput, std::string("entry ") + PROJECT_SETTINGS + " is not valid JSON");
+  }
+  return legacy_snapmaker(config);
+}
+
+/** @return Source producer identified from root model metadata and optional legacy settings. */
+template <class InferLegacy>
+Result<ThreemfProbe> probe_model_bytes(std::string_view model, SourceForm form, InferLegacy infer_legacy) {
+  ThreemfProbe probe;
+  probe.form = form;
+  pugi::xml_document xml;
+  if (!xml.load_buffer(model.data(), model.size())) {
+    return fail(u1c::ErrorCode::MalformedInput, "invalid 3MF root model XML");
+  }
+
+  bool orca = false;
+  for (auto node : xml.document_element().children()) {
+    const char* name = node.name();
+    const char* colon = std::strrchr(name, ':');
+    if (std::strcmp(colon ? colon + 1 : name, "metadata") != 0) {
+      continue;
+    }
+    const std::string key = node.attribute("name").value();
+    if (key == "Application") {
+      probe.application = text::py_strip(node.child_value());
+    } else if (key == "OrcaSlicer") {
+      orca = true;
+    }
+  }
+
+  const auto starts = [&](const char* prefix) { return probe.application.rfind(prefix, 0) == 0; };
+  if (starts("Snapmaker_Orca-")) {
+    probe.slicer = SourceSlicer::SnapmakerOrca;
+  } else if (starts("Creality_Print")) {
+    probe.slicer = SourceSlicer::Creality;
+  } else if (starts("OrcaSlicer-") || orca) {
+    probe.slicer = SourceSlicer::OrcaSlicer;
+  } else if (starts("BambuStudio-")) {
+    probe.slicer = SourceSlicer::BambuStudio;
+
+    if (probe.form == SourceForm::Project) {
+      auto inferred = infer_legacy();
+      if (!inferred) {
+        return fail(inferred.error());
+      }
+      if (inferred.value()) {
+        probe.slicer = SourceSlicer::SnapmakerOrca;
+        probe.slicer_inferred = true;
+      }
+    }
+  }
+  return probe;
+}
+
 /** @brief Classify a 3MF using entry names and the metadata read from them. */
 template <class HasEntry, class ReadEntry>
 Result<ThreemfProbe> probe_entries(HasEntry has_entry, ReadEntry read_entry) {
   return guarded([&]() -> Result<ThreemfProbe> {
-    ThreemfProbe probe;
-    probe.form = has_entry(PROJECT_SETTINGS) ? SourceForm::Project : SourceForm::GenericModel;
+    const auto form = has_entry(PROJECT_SETTINGS) ? SourceForm::Project : SourceForm::GenericModel;
 
     auto rels = read_entry("_rels/.rels");
     if (!rels) {
@@ -918,65 +984,22 @@ Result<ThreemfProbe> probe_entries(HasEntry has_entry, ReadEntry read_entry) {
       return fail(u1c::ErrorCode::Required3mfEntryMissing, "3MF root model entry missing: " + root.value());
     }
 
-    pugi::xml_document xml;
-    if (!xml.load_buffer(model->data(), model->size())) {
-      return fail(u1c::ErrorCode::MalformedInput, "invalid 3MF root model XML");
-    }
-
-    bool orca = false;
-    for (auto node : xml.document_element().children()) {
-      const char* name = node.name();
-      const char* colon = std::strrchr(name, ':');
-      if (std::strcmp(colon ? colon + 1 : name, "metadata") != 0) {
-        continue;
+    return probe_model_bytes(*model, form, [&]() -> Result<bool> {
+      auto settings = read_entry(PROJECT_SETTINGS);
+      if (!settings) {
+        return fail(settings.error());
       }
-      const std::string key = node.attribute("name").value();
-      if (key == "Application") {
-        probe.application = text::py_strip(node.child_value());
-      } else if (key == "OrcaSlicer") {
-        orca = true;
-      }
-    }
-
-    const auto starts = [&](const char* prefix) { return probe.application.rfind(prefix, 0) == 0; };
-    if (starts("Snapmaker_Orca-")) {
-      probe.slicer = SourceSlicer::SnapmakerOrca;
-    } else if (starts("Creality_Print")) {
-      probe.slicer = SourceSlicer::Creality;
-    } else if (starts("OrcaSlicer-") || orca) {
-      probe.slicer = SourceSlicer::OrcaSlicer;
-    } else if (starts("BambuStudio-")) {
-      probe.slicer = SourceSlicer::BambuStudio;
-
-      if (probe.form == SourceForm::Project) {
-        auto settings = read_entry(PROJECT_SETTINGS);
-        if (!settings) {
-          return fail(settings.error());
-        }
-
-        // 某些 Snapmaker 项目仍使用 BambuStudio- 标识，进一步进行判断
-        const auto config = Json::parse(*settings.value(), nullptr, false);
-        if (config.is_discarded()) {
-          return fail(u1c::ErrorCode::MalformedInput, std::string("entry ") + PROJECT_SETTINGS + " is not valid JSON");
-        }
-        const auto printer = config.find("printer_model");
-        const auto mixed = config.find("mixed_filament_definitions");
-        const auto colour = config.find("filament_colour_mode");
-        
-        if (printer != config.end() && printer->is_string() &&
-            printer->template get<std::string>().rfind("Snapmaker ", 0) == 0 && mixed != config.end() && mixed->is_string() &&
-            colour != config.end() && colour->is_array()) {
-          probe.slicer = SourceSlicer::SnapmakerOrca;
-          probe.slicer_inferred = true;
-        }
-      }
-    }
-
-    return probe;
+      return infer_legacy_snapmaker(*settings.value());
+    });
   });
 }
 
 }  // namespace
+
+Result<ThreemfProbe> probe_project_model(std::string_view model, const Json& project_settings) {
+  return probe_model_bytes(model, SourceForm::Project,
+                           [&]() -> Result<bool> { return legacy_snapmaker(project_settings); });
+}
 
 Result<ThreemfProbe> probe_document(const ThreemfDoc& doc) {
   return probe_entries([&](const std::string& name) { return doc.has(name); },
@@ -986,6 +1009,13 @@ Result<ThreemfProbe> probe_document(const ThreemfDoc& doc) {
 }  // namespace u1c::conv::detail
 
 namespace u1c::conv {
+
+Result<ThreemfProbe> probe_project(std::string_view root_model, std::string_view project_settings) {
+  return guarded([&] {
+    return detail::probe_model_bytes(root_model, SourceForm::Project,
+                                     [&] { return detail::infer_legacy_snapmaker(project_settings); });
+  });
+}
 
 Result<ThreemfProbe> probe_3mf(const std::string& path) {
   return guarded([&]() -> Result<ThreemfProbe> {

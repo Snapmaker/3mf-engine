@@ -173,7 +173,7 @@ by the host repo's `tests/replay.py` (this repo's exes land in the host's
 
 The 3MF executable also checks uncompressed document output against ZIP output,
 including binary entries, path filtering, migration fixtures, and concurrent calls.
-To exercise file and document APIs through the runtime-loaded `ThreemfEngine`, pass the
+To exercise file, document, and entry APIs through the runtime-loaded `ThreemfEngine`, pass the
 asset root, preset root, and DLL path explicitly:
 
 ```powershell

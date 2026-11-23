@@ -22,8 +22,11 @@
 #pragma once
 
 #include <cstdint>
+#include <functional>
+#include <memory>
 #include <optional>
 #include <string>
+#include <string_view>
 #include <vector>
 
 #include "u1c/json.hpp"
@@ -127,6 +130,51 @@ struct ThreemfBuffer {
   std::vector<uint8_t> data;
 };
 
+/** @brief Borrowed uncompressed bytes and package-relative path. */
+struct EntryView {
+  std::string_view path;
+  std::string_view bytes;
+};
+
+/** @return Referenced model bytes, or an error if the model cannot be read. */
+using ReadModel = std::function<Result<std::string_view>(std::string_view path)>;
+
+/** @brief Source views and optional model reader used only during preparation. */
+struct ProjectInput {
+  std::string_view project_settings;
+  std::optional<std::string_view> model_settings;
+  EntryView root_model;
+  ReadModel read_model;
+};
+
+enum class EntryOperation { Keep, Replace, Remove };
+
+/** @brief One entry's conversion result; replacement bytes belong to the caller. */
+struct EntryEdit {
+  EntryOperation operation = EntryOperation::Keep;
+  std::string bytes;
+  std::vector<std::string> warnings;
+};
+
+/** @brief Immutable analysis shared by the entries of one source project. */
+class EntryConversionPlan {
+ public:
+  EntryConversionPlan(const EntryConversionPlan&) = default;
+  EntryConversionPlan(EntryConversionPlan&&) noexcept = default;
+  EntryConversionPlan& operator=(const EntryConversionPlan&) = default;
+  EntryConversionPlan& operator=(EntryConversionPlan&&) noexcept = default;
+
+ private:
+  struct Data;
+  explicit EntryConversionPlan(std::shared_ptr<const Data> data);
+  std::shared_ptr<const Data> data_;
+
+  friend Result<EntryConversionPlan> prepare_entry_conversion(const ProjectInput& source, const Json& options);
+  friend Result<EntryEdit> convert_project_settings(std::string_view source, const EntryConversionPlan& plan);
+  friend Result<EntryEdit> convert_model_settings(std::string_view source, const EntryConversionPlan& plan);
+  friend Result<EntryEdit> convert_model(EntryView source, const EntryConversionPlan& plan);
+};
+
 Result<Json> stl_to_3mf(const std::string& manifest_path, const std::string& out_path = "");
 
 Result<ThreemfBuffer> stl_to_3mf_buffer(const StlRequest& request);
@@ -152,8 +200,23 @@ Result<ThreemfBuffer> threemf_to_3mf_buffer(const ThreemfRequest& req);
 /** @return Uncompressed converted document; report output is <memory> and includes the source path. */
 Result<ThreemfDocument> threemf_to_document(const std::string& source_path, const Json& options = Json::object());
 
+/** @return Analyzed state for one editable project. Source views must outlive this call only. */
+Result<EntryConversionPlan> prepare_entry_conversion(const ProjectInput& source, const Json& options = Json::object());
+
+/** @return On-demand edit for the source project settings, including shared planning warnings. */
+Result<EntryEdit> convert_project_settings(std::string_view source, const EntryConversionPlan& plan);
+
+/** @return On-demand edit for the supplied model settings; skip the call when the entry is absent. */
+Result<EntryEdit> convert_model_settings(std::string_view source, const EntryConversionPlan& plan);
+
+/** @return On-demand edit for the supplied root or child model from the same source project. */
+Result<EntryEdit> convert_model(EntryView source, const EntryConversionPlan& plan);
+
 /** @brief Read only the ZIP entries needed for source detection. Requires no init.
  * @return Source form and slicer metadata; legacy identification is heuristic. */
 Result<ThreemfProbe> probe_3mf(const std::string& path);
+
+/** @return Source metadata for an editable project from uncompressed entry bytes. */
+Result<ThreemfProbe> probe_project(std::string_view root_model, std::string_view project_settings);
 
 }  // namespace u1c::conv

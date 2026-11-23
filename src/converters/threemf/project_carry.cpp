@@ -524,25 +524,30 @@ Result<void> carry_object_files(const ThreemfDoc& source, ThreemfDoc& out, const
 }
 
 std::optional<ApplicationChange> normalize_application(ThreemfDoc& doc, const ThreemfDoc& template_doc) {
-  const std::string* model = doc.get_text(MODEL);
-  if (!model) return std::nullopt;
-  ModelHeader header = scan_header(*model);
+  for (auto& [path, bytes] : doc.entries) {
+    if (path == MODEL) {
+      return normalize_application(bytes, template_doc);
+    }
+  }
+  return std::nullopt;
+}
+
+std::optional<ApplicationChange> normalize_application(std::string& model, const ThreemfDoc& template_doc) {
+  ModelHeader header = scan_header(model);
   if (header.application && is_recognised(header.application->value)) return std::nullopt;
   if (!header.application && !header.root_end) return std::nullopt;
 
   const std::string target = target_application(template_doc);
   const std::string element = "<metadata name=\"Application\">" + target + "</metadata>";
-  std::string rewritten = *model;
   ApplicationChange change;
   change.to = target;
   if (header.application) {
     change.from = header.application->value;
-    rewritten.replace(header.application->tag_begin, header.application->element_end - header.application->tag_begin,
-                      element);
+    model.replace(header.application->tag_begin, header.application->element_end - header.application->tag_begin,
+                  element);
   } else {
-    rewritten.insert(*header.root_end, element);
+    model.insert(*header.root_end, element);
   }
-  doc.set_text(MODEL, std::move(rewritten));
   return change;
 }
 

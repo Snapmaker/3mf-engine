@@ -725,12 +725,16 @@ void apply_config(Json& out_cfg, const Json& source_cfg, const Plan& plan) {
   out_cfg["mixed_filament_definitions"] = std::move(definitions);
 }
 
+bool remap_model(std::string& xml, const Plan& plan) {
+  return !plan.renumbered || rewrite_attribute(xml, "triangle", "paint_color",
+                                               [&](std::string_view code) { return remap_paint(code, plan.numbers); });
+}
+
 void remap_documents(ThreemfDoc& doc, const Plan& plan, std::vector<std::string>& warnings) {
   if (!plan.renumbered) return;
   for (auto& [name, data] : doc.entries) {
     if (is_model_entry(name)) {
-      if (!rewrite_attribute(data, "triangle", "paint_color",
-                             [&](std::string_view code) { return remap_paint(code, plan.numbers); })) {
+      if (!remap_model(data, plan)) {
         warnings.push_back("could not remap paint filament numbers in " + name);
       }
     } else if (name == "Metadata/custom_gcode_per_layer.xml") {

@@ -322,6 +322,49 @@ Json action_counts(const std::vector<FieldDiff>& diffs) {
   return counts;
 }
 
+/** @return Machine, process, and mixed-filament selections from source settings. */
+Result<void> initialize_source(ConversionContext& ctx, conv::SourceSlicer slicer) {
+  // 创建混色处理的plan
+  ctx.mix_plan = mixed::make_plan(ctx.source_cfg, slicer, static_cast<int>(ctx.slots.size()));
+  // 添加混色分析的 warning
+  ctx.warnings.insert(ctx.warnings.end(), ctx.mix_plan.warnings.begin(), ctx.mix_plan.warnings.end());
+  for (auto it = ctx.mix_plan.removed_slots.rbegin(); it != ctx.mix_plan.removed_slots.rend(); ++it) {
+    ctx.slots.erase(ctx.slots.begin() + *it);
+  }
+
+  if (ctx.slots.empty()) {
+    return fail(u1c::ErrorCode::UnrecognizedFilamentConfiguration, "source file has no recognizable filament slots");
+  }
+
+  // 确定目标机器和工艺预设
+  ctx.source_printer = str_or(ctx.source_cfg, "printer_settings_id", "");
+  ctx.detected_nozzle = mpres::detect_nozzle(ctx.source_cfg, &ctx.warnings);
+  auto machine = mpres::variant_for_nozzle(ctx.detected_nozzle, &ctx.warnings);
+  if (!machine) {
+    return fail(machine.error());
+  }
+  ctx.machine_id = machine.value().id;
+  auto process = ppres::suggest_for(ctx.source_cfg, ctx.machine_id);
+  if (!process) {
+    return fail(process.error());
+  }
+  ctx.process_preset_id = process.value()->id;
+
+  return {};
+}
+
+/** @return Parsed editable project settings from one memory entry. */
+Result<Json> parse_project_settings(std::string_view bytes) {
+  if (bytes.empty()) {
+    return fail(ErrorCode::Required3mfEntryMissing, "editable 3MF requires Metadata/project_settings.config");
+  }
+  auto settings = Json::parse(bytes.begin(), bytes.end(), nullptr, false);
+  if (!settings.is_object()) {
+    return fail(ErrorCode::MalformedInput, "Metadata/project_settings.config must contain a JSON object");
+  }
+  return settings;
+}
+
 }  // namespace
 
 Result<void> open_source(ConversionContext& ctx) {
@@ -347,33 +390,27 @@ Result<void> open_source_doc(ConversionContext& ctx, ThreemfDoc doc) {
     return fail(source.error());
   }
 
-  // 创建混色处理的plan
-  ctx.mix_plan = mixed::make_plan(ctx.source_cfg, source.value().slicer, static_cast<int>(ctx.slots.size()));
-  // 添加混色分析的 warning 
-  ctx.warnings.insert(ctx.warnings.end(), ctx.mix_plan.warnings.begin(), ctx.mix_plan.warnings.end());
-  
-  for (auto it = ctx.mix_plan.removed_slots.rbegin(); it != ctx.mix_plan.removed_slots.rend(); ++it)
-    ctx.slots.erase(ctx.slots.begin() + *it);
+  return initialize_source(ctx, source.value().slicer);
+}
 
-  if (ctx.slots.empty()) {
-    return fail(u1c::ErrorCode::UnrecognizedFilamentConfiguration, "source file has no recognizable filament slots");
+Result<void> open_source_entries(ConversionContext& ctx, const conv::ProjectInput& source) {
+  auto settings = parse_project_settings(source.project_settings);
+  if (!settings) {
+    return fail(settings.error());
   }
-
-  // 确定目标机器和工艺预设
-  ctx.source_printer = str_or(ctx.source_cfg, "printer_settings_id", "");
-  ctx.detected_nozzle = mpres::detect_nozzle(ctx.source_cfg, &ctx.warnings);
-  auto machine = mpres::variant_for_nozzle(ctx.detected_nozzle, &ctx.warnings);
-  if (!machine) {
-    return fail(machine.error());
+  if (source.root_model.path.empty() || source.root_model.bytes.empty()) {
+    return fail(ErrorCode::Required3mfEntryMissing, "editable 3MF requires a root model entry");
   }
-  ctx.machine_id = machine.value().id;
-  auto process = ppres::suggest_for(ctx.source_cfg, ctx.machine_id);
-  if (!process) {
-    return fail(process.error());
+  if (source.root_model.path.front() == '/' || source.root_model.path.find('\\') != std::string_view::npos) {
+    return fail(ErrorCode::InvalidInputPath, "expected a package-relative 3MF root model path");
   }
-  ctx.process_preset_id = process.value()->id;
-
-  return {};
+  ctx.source_cfg = std::move(settings.value());
+  ctx.slots = fil::analyze_source(ctx.source_cfg, ctx.rules);
+  auto probe = conv::detail::probe_project_model(source.root_model.bytes, ctx.source_cfg);
+  if (!probe) {
+    return fail(probe.error());
+  }
+  return initialize_source(ctx, probe.value().slicer);
 }
 
 fil::FilamentPlan build_plan(ConversionContext& ctx) {
@@ -401,16 +438,11 @@ Result<Json> convert(ConversionContext& ctx, const std::string& out_path,
   return convert(ctx, out_buf ? ThreemfOutput(*out_buf) : ThreemfOutput(out_path));
 }
 
-Result<Json> convert(ConversionContext& ctx, const ThreemfOutput& output) {
-  const Rules& rules = ctx.rules;
-  Json events = Json::array();
-  Json report = Json::object();
-  if (!ctx.source_path.empty()) report["source"] = ctx.source_path;
-  report["template"] = ctx.template_path;
-  report["output"] = output.label();
+namespace {
 
-  ThreemfDoc out_doc;
-  out_doc.entries = ctx.template_doc->entries;  // dict(shallow copy) semantics: entry-table snapshot
+/** @return Target baseline, filament numbering, and preset selections. */
+Result<SettingsPlan> analyze_settings(ConversionContext& ctx) {
+  const auto& rules = ctx.rules;
   // 叠加目标机器和工艺预设
   Result<tgen::Overlays> overlays =
       tgen::apply_overlays(ctx.template_cfg, ctx.machine_id, ctx.process_preset_id);
@@ -418,13 +450,10 @@ Result<Json> convert(ConversionContext& ctx, const ThreemfOutput& output) {
 
   // 目标基准，用来比较配置差异
   Json& base_cfg = overlays.value().cfg;
-  const Json system_base_cfg = base_cfg;
+  Json system_base_cfg = base_cfg;
   for (auto it = ctx.process_config.begin(); it != ctx.process_config.end(); ++it) {
     base_cfg[it.key()] = it.value();
   }
-  // 基准的副本，后续不断修改，最终写入输出文件
-  Json out_cfg = base_cfg;
-
   // (1) Source slots 1:1 + dynamic filament preset generation (presets fall back per machine)
   // 建立耗材方案并确定实际预设
   fil::FilamentPlan plan = build_plan(ctx);
@@ -461,11 +490,24 @@ Result<Json> convert(ConversionContext& ctx, const ThreemfOutput& output) {
       return fail(warned.error());
     }
   }
-  if (Result<void> applied =
-          fil::apply_filaments(out_cfg, plan, &eff_preset_ids, rules, ctx.template_cfg,
-                               ctx.machine_id, ctx.source_cfg, &ctx.warnings, events);
-      !applied)
+  return SettingsPlan{std::move(overlays.value()), std::move(system_base_cfg), std::move(plan),
+                      std::move(eff_preset_ids),   std::move(mapping_tiers),   preset_ids.has_value()};
+}
+
+/** @return Migrated configuration produced from the source settings and shared selections. */
+Result<Json> apply_settings(const ConversionContext& ctx, const SettingsPlan& settings, const Json& source_cfg,
+                            Json& report, Json& events, std::vector<std::string>& warnings) {
+  const auto& rules = ctx.rules;
+  const auto& base_cfg = settings.overlays.cfg;
+  const auto& plan = settings.filaments;
+  const auto& eff_preset_ids = settings.preset_ids;
+  const auto& mapping_tiers = settings.mapping_tiers;
+  Json out_cfg = base_cfg;
+  if (Result<void> applied = fil::apply_filaments(out_cfg, plan, &eff_preset_ids, rules, ctx.template_cfg,
+                                                  ctx.machine_id, source_cfg, &warnings, events);
+      !applied) {
     return fail(applied.error());
+  }
 
   {
     Json ca = Json::object();
@@ -492,7 +534,7 @@ Result<Json> convert(ConversionContext& ctx, const ThreemfOutput& output) {
       const auto& source_slot = plan.slots[static_cast<size_t>(i)];
       j["source_name"] = source_slot.source_name.empty() ? source_slot.type_raw : source_slot.source_name;
       j["mapping_tier"] = mapping_tiers[static_cast<size_t>(i)];
-      j["selection"] = preset_ids ? "manual" : "automatic";
+      j["selection"] = settings.manual_presets ? "manual" : "automatic";
       slots.push_back(std::move(j));
     }
     report["filament_slots"] = std::move(slots);
@@ -502,19 +544,19 @@ Result<Json> convert(ConversionContext& ctx, const ThreemfOutput& output) {
   // baseline = template + machine chain + process chain
   // 按规则迁移工艺参数
   // 源配置中有哪些参数被迁移规则允许处理
-  CraftPlan craft_plan = collect_craft_keys(ctx.source_cfg, rules);
+  CraftPlan craft_plan = collect_craft_keys(source_cfg, rules);
   // 	本次模式允许迁移其中哪些参数
-  scope_craft_plan(craft_plan, ctx.source_cfg, ctx.craft_mode, ctx.warnings);
+  scope_craft_plan(craft_plan, source_cfg, ctx.craft_mode, warnings);
 
   // 每个参数按什么规则处理，并把结果写到哪里
-  auto diffs_result = migrate_craft(ctx.source_cfg, base_cfg, out_cfg, craft_plan);
+  auto diffs_result = migrate_craft(source_cfg, base_cfg, out_cfg, craft_plan);
   if (!diffs_result) {
     return fail(diffs_result.error());
   }
   auto diffs = std::move(diffs_result).value();
   for (const auto& diff : diffs) {
     if (diff.action == "skip") {
-      ctx.warnings.push_back("process parameter " + diff.field + ": " + diff.note);
+      warnings.push_back("process parameter " + diff.field + ": " + diff.note);
     }
   }
   // (2¼) User pass-through overrides (ThreemfRequest process keys): written
@@ -555,8 +597,8 @@ Result<Json> convert(ConversionContext& ctx, const ThreemfOutput& output) {
   const ppres::ProcessPreset* preset = preset_result.value();
   {
     Json pp = Json::object();
-    pp["source"] = str_or(ctx.source_cfg, "print_settings_id", "(unlabeled)");
-    const Json* lh = jget(ctx.source_cfg, "layer_height");
+    pp["source"] = str_or(source_cfg, "print_settings_id", "(unlabeled)");
+    const Json* lh = jget(source_cfg, "layer_height");
     pp["source_layer_height"] = lh ? *lh : Json(nullptr);
     pp["id"] = preset ? preset->id : "";
     pp["label"] = preset ? preset->label : "(template as-is)";
@@ -579,12 +621,12 @@ Result<Json> convert(ConversionContext& ctx, const ThreemfOutput& output) {
     mm["selection"] = ctx.machine_manual ? "manual" : "detected";
     mm["default_print_profile"] = machine ? machine->default_print_profile : "";
     Json ok = Json::object();
-    ok["machine"] = overlays.value().mkeys.size();
-    ok["process"] = overlays.value().pkeys.size();
+    ok["machine"] = settings.overlays.mkeys.size();
+    ok["process"] = settings.overlays.pkeys.size();
     mm["overlay_keys"] = std::move(ok);
     // sorted(those in set(mkeys)|set(pkeys) where str(base[k]) != str(tmpl[k]))[:20]
-    std::set<std::string> uk(overlays.value().mkeys.begin(), overlays.value().mkeys.end());
-    uk.insert(overlays.value().pkeys.begin(), overlays.value().pkeys.end());
+    std::set<std::string> uk(settings.overlays.mkeys.begin(), settings.overlays.mkeys.end());
+    uk.insert(settings.overlays.pkeys.begin(), settings.overlays.pkeys.end());
     std::vector<std::string> sample;
     for (const auto& k : uk) {
       const Json* bv = jget(base_cfg, k);
@@ -606,18 +648,214 @@ Result<Json> convert(ConversionContext& ctx, const ThreemfOutput& output) {
 
   // 重建系统差异标记，写入混色设置，修改 out_cfg 中的 different_settings_to_system，同时返回差异重建的报告信息
   auto diff = cmod::write_diff_to_system(out_cfg, ctx.process_preset_id, ctx.machine_id, eff_preset_ids,
-                                         system_base_cfg, craft_plan, events, override_keys);
+                                         settings.system_base, craft_plan, events, override_keys);
   if (!diff) {
     return fail(diff.error());
   }
   report["diff_to_system"] = std::move(diff).value();
   // 写入虚拟混色耗材定义及相关设置
-  mixed::apply_config(out_cfg, ctx.source_cfg, ctx.mix_plan);
+  mixed::apply_config(out_cfg, source_cfg, ctx.mix_plan);
   if (!ctx.overrides.empty()) {  // Echoed as-is after validation (empty ≡ default: key not emitted)
     Json ov = Json::object();
     for (const auto& kv : ctx.overrides) ov[kv.first] = kv.second;
     report["overrides"] = std::move(ov);
   }
+
+  return out_cfg;
+}
+
+/** @brief Records placement warnings and annotates the geometry report. */
+void report_geometry_warnings(Json& info, const Json& base_cfg, std::vector<std::string>& warnings) {
+  if (const Json* ovf = jget(info, "overflow"); ovf && truthy(*ovf)) {
+    warnings.push_back(
+        "model groups on some plates exceed the U1 bed and only partially fit; please rearrange or scale manually "
+        "after import");
+  }
+  std::optional<double> ph = geo::parse_printable_height(base_cfg);
+  const Json* max_z = jget(info, "max_z");
+  if (ph && max_z && !max_z->is_null() && max_z->get<double>() > *ph) {
+    info["too_tall"] = true;  // report["geometry"] and info are the same dict; the mutation is visible
+    warnings.push_back("max model height Z=" + fmt::py_str(*max_z) + "mm exceeds the U1 printable height " +
+                       fmt::g(*ph) + "mm and cannot be sliced; please scale manually or split into parts");
+  }
+  if (const Json* mv = jget(info, "membership_valid"); mv && mv->is_boolean() && !mv->get<bool>()) {
+    warnings.push_back(
+        "model_settings plate membership is inconsistent with build instances (instance_id "
+        "out of range or sparse); plate assignment has degraded to geometry clustering and "
+        "results may be inaccurate");
+  }
+  if (const Json* outside = jget(info, "outside"); outside && truthy(*outside)) {
+    int b = info.value("boundary", 0);
+    warnings.push_back("source project has " + std::to_string(outside->get<long long>()) + " off-plate instances" +
+                       (b != 0 ? " (" + std::to_string(b) + " crossing plate boundaries)" : "") +
+                       "; consolidated outside the target's last plate (10mm gap), not sliced");
+  }
+}
+
+/** @return Replacement bytes only when the supplied entry changed. */
+conv::EntryEdit make_entry_edit(std::string_view source, std::string target, std::vector<std::string> warnings) {
+  if (target == source) {
+    return {conv::EntryOperation::Keep, {}, std::move(warnings)};
+  }
+  return {conv::EntryOperation::Replace, std::move(target), std::move(warnings)};
+}
+
+}  // namespace
+
+Result<EntryPlan> prepare_entry_plan(ConversionContext& ctx, const conv::ProjectInput& source) {
+  auto settings = analyze_settings(ctx);
+  if (!settings) {
+    return fail(settings.error());
+  }
+  EntryPlan plan;
+  plan.settings = std::move(settings.value());
+  plan.root_path = source.root_model.path;
+  const auto& base = plan.settings.overlays.cfg;
+  plan.bed = geo::parse_printable_bbox(base);
+  if (!plan.bed) {
+    plan.geometry_warnings.push_back(
+        "template is missing printable_area; geometry coordinates not relocated (source coordinates kept)");
+    return plan;
+  }
+  std::optional<std::string> model_settings;
+  if (source.model_settings) {
+    model_settings.emplace(*source.model_settings);
+  }
+  auto memberships = geo::plate_memberships(model_settings);
+  if (!memberships) {
+    return fail(memberships.error());
+  }
+  const geo::ModelReader reader = [&](std::string_view path) -> Result<std::string_view> {
+    if (path == source.root_model.path) {
+      return source.root_model.bytes;
+    }
+    if (!source.read_model) {
+      return fail(ErrorCode::Required3mfEntryMissing, "3MF referenced model entry missing: " + std::string(path));
+    }
+    return source.read_model(path);
+  };
+  auto placement = geo::analyze_placement(source.root_model.bytes, geo::parse_printable_bbox(ctx.source_cfg), *plan.bed,
+                                          reader, memberships.value());
+  if (!placement) {
+    return fail(placement.error());
+  }
+  plan.placement = std::move(placement.value());
+  report_geometry_warnings(plan.placement.info, base, plan.geometry_warnings);
+  bool moved = false;
+  for (auto& delta : plan.placement.item_deltas) {
+    if (delta && delta->first == 0.0 && delta->second == 0.0) {
+      delta.reset();
+    }
+    moved = moved || delta.has_value();
+  }
+  if (!moved) {
+    plan.placement.item_deltas.clear();
+  }
+  return plan;
+}
+
+Result<conv::EntryEdit> convert_project_entry(const ConversionContext& ctx, const EntryPlan& plan,
+                                              std::string_view source) {
+  auto original = parse_project_settings(source);
+  if (!original) {
+    return fail(original.error());
+  }
+  if (original.value() != ctx.source_cfg && nlohmann::json(original.value()) != nlohmann::json(ctx.source_cfg)) {
+    return fail(ErrorCode::ConflictingOptions, "3MF project settings do not match the conversion plan");
+  }
+  Json report = Json::object();
+  Json events = Json::array();
+  auto warnings = ctx.warnings;
+  auto target = apply_settings(ctx, plan.settings, original.value(), report, events, warnings);
+  if (!target) {
+    return fail(target.error());
+  }
+  if (plan.bed) {
+    auto tower = relocate_wipe_tower(target.value(), original.value(), plan.placement.info,
+                                     plan.placement.plate_grid_shifts, *plan.bed, warnings);
+    if (!tower) {
+      return fail(tower.error());
+    }
+  }
+  if (target.value() == original.value() || nlohmann::json(target.value()) == nlohmann::json(original.value())) {
+    return conv::EntryEdit{conv::EntryOperation::Keep, {}, std::move(warnings)};
+  }
+  return make_entry_edit(source, fmt::json_dump_py(target.value()), std::move(warnings));
+}
+
+Result<conv::EntryEdit> convert_model_settings_entry(const ConversionContext& ctx, const EntryPlan& plan,
+                                                     std::string_view source) {
+  ThreemfDoc entry;
+  entry.set_text(MODEL_SETTINGS, std::string(source));
+  std::vector<std::string> warnings;
+  auto remapped =
+      cmod::remap_model_settings(entry, plan.settings.filaments, ctx.machine_id, ctx.template_cfg, warnings, true);
+  if (!remapped) {
+    return fail(remapped.error());
+  }
+  return make_entry_edit(source, std::move(entry.entries.front().second), std::move(warnings));
+}
+
+Result<conv::EntryEdit> convert_model_entry(const ConversionContext& ctx, const EntryPlan& plan,
+                                            conv::EntryView source) {
+  const bool is_root = source.path == plan.root_path;
+  constexpr std::string_view extension = ".model";
+  if (source.path.empty() || source.path.front() == '/' || source.path.find('\\') != std::string_view::npos ||
+      (!is_root && (source.path.size() <= extension.size() ||
+                    source.path.substr(source.path.size() - extension.size()) != extension))) {
+    return fail(ErrorCode::InvalidInputPath, "expected a package-relative 3MF model entry path");
+  }
+  if (source.bytes.empty()) {
+    return fail(ErrorCode::MalformedInput, "3MF model entry is empty: " + std::string(source.path));
+  }
+  if (auto valid = validation::reject_nonfinite_model(source.path, source.bytes); !valid) {
+    return fail(valid.error());
+  }
+  const int slot_count = plan.settings.filaments.out_count + static_cast<int>(ctx.mix_plan.rows.size());
+  std::vector<std::string> warnings;
+  if (!is_root && !ctx.mix_plan.renumbered) {
+    validation::warn_model_paint_out_of_range(source.bytes, slot_count, warnings);
+    return conv::EntryEdit{conv::EntryOperation::Keep, {}, std::move(warnings)};
+  }
+  std::string target(source.bytes);
+  if (!mixed::remap_model(target, ctx.mix_plan)) {
+    warnings.push_back("could not remap paint filament numbers in " + std::string(source.path));
+  }
+  validation::warn_model_paint_out_of_range(target, slot_count, warnings);
+  if (is_root) {
+    project_carry::normalize_application(target, *ctx.template_doc);
+    if (!plan.placement.item_deltas.empty()) {
+      target = geo::apply_placement(target, plan.placement);
+    }
+    warnings.insert(warnings.end(), plan.geometry_warnings.begin(), plan.geometry_warnings.end());
+  }
+  return make_entry_edit(source.bytes, std::move(target), std::move(warnings));
+}
+
+Result<Json> convert(ConversionContext& ctx, const ThreemfOutput& output) {
+  const Rules& rules = ctx.rules;
+  Json events = Json::array();
+  Json report = Json::object();
+  if (!ctx.source_path.empty()) {
+    report["source"] = ctx.source_path;
+  }
+  report["template"] = ctx.template_path;
+  report["output"] = output.label();
+
+  ThreemfDoc out_doc;
+  out_doc.entries = ctx.template_doc->entries;  // dict(shallow copy) semantics: entry-table snapshot
+  auto analyzed = analyze_settings(ctx);
+  if (!analyzed) {
+    return fail(analyzed.error());
+  }
+  const auto& settings = analyzed.value();
+  auto target = apply_settings(ctx, settings, ctx.source_cfg, report, events, ctx.warnings);
+  if (!target) {
+    return fail(target.error());
+  }
+  Json out_cfg = std::move(target.value());
+  const auto& base_cfg = settings.overlays.cfg;
+  const auto& plan = settings.filaments;
 
   // (3) Geometry carry-over: source 3D/* + object mapping (extruder remap) +
   // thumbnails + project info attachments. The template only provides the
@@ -691,31 +929,8 @@ Result<Json> convert(ConversionContext& ctx, const ThreemfOutput& output) {
       if (!geo_r) return fail(geo_r.error());
       auto [xml, info] = std::move(geo_r.value());
       out_doc.set_text(MODEL, std::move(xml));
+      report_geometry_warnings(info, base_cfg, ctx.warnings);
       report["geometry"] = info;
-      if (const Json* ovf = jget(info, "overflow"); ovf && truthy(*ovf))
-        ctx.warnings.push_back("model groups on some plates exceed the U1 bed and only partially fit; please rearrange or scale manually after import");
-      std::optional<double> ph = geo::parse_printable_height(base_cfg);
-      const Json* max_z = jget(info, "max_z");
-      if (ph && max_z && !max_z->is_null() && max_z->get<double>() > *ph) {
-        info["too_tall"] = true;  // report["geometry"] and info are the same dict; the mutation is visible
-        report["geometry"] = info;
-        ctx.warnings.push_back("max model height Z=" + fmt::py_str(*max_z) +
-                               "mm exceeds the U1 printable height " + fmt::g(*ph) +
-                               "mm and cannot be sliced; please scale manually or split into parts");
-      }
-      if (const Json* mv = jget(info, "membership_valid"); mv && mv->is_boolean() && !mv->get<bool>())
-        ctx.warnings.push_back(
-            "model_settings plate membership is inconsistent with build instances (instance_id "
-            "out of range or sparse); plate assignment has degraded to geometry clustering and "
-            "results may be inaccurate");
-      if (const Json* outside = jget(info, "outside"); outside && truthy(*outside)) {
-        int b = info.value("boundary", 0);
-        ctx.warnings.push_back(
-            "source project has " + std::to_string(outside->get<long long>()) +
-            " off-plate instances" +
-            (b != 0 ? " (" + std::to_string(b) + " crossing plate boundaries)" : "") +
-            "; consolidated outside the target's last plate (10mm gap), not sliced");
-      }
       Result<void> wt =
           relocate_wipe_tower(out_cfg, ctx.source_cfg, info, grid_shifts, *bed, ctx.warnings);
       if (!wt) return fail(wt.error());

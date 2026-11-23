@@ -118,9 +118,20 @@ u1c::conv::SceneNode fill_scene_node(const u1c::Json& j, const std::string& wher
 }  // namespace
 
 #if U1C_FEATURE_CONVERT
-// ThreemfEngine vtable backing (include/u1c/threemf_engine.hpp): forwards to
-// the kernel free functions; errors carry the public Json payload across the DLL boundary.
 namespace {
+
+/** @return Parsed native engine options or a typed JSON parse error. */
+u1c::Result<u1c::Json> parse_engine_options(const std::string& options_json) {
+  if (options_json.empty()) {
+    return u1c::Json::object();
+  }
+  try {
+    return u1c::Json::parse(options_json);
+  } catch (const u1c::Json::exception& e) {
+    return u1c::fail(u1c::ErrorCode::MalformedInput, std::string("options_json: ") + e.what());
+  }
+}
+
 class ThreemfEngineImpl final : public u1c::ThreemfEngine {
  public:
   std::string version() const override { return u1c::version(); }
@@ -159,21 +170,48 @@ class ThreemfEngineImpl final : public u1c::ThreemfEngine {
   u1c::Result<u1c::ThreemfDocumentResult> threemf_to_document(const std::string& source_path,
                                                               const std::string& options_json) override {
     return u1c::guarded([&]() -> u1c::Result<u1c::ThreemfDocumentResult> {
-      u1c::Json options = u1c::Json::object();
-      if (!options_json.empty()) {
-        try {
-          options = u1c::Json::parse(options_json);
-        } catch (const u1c::Json::exception& e) {
-          return u1c::fail(u1c::ErrorCode::MalformedInput, std::string("options_json: ") + e.what());
-        }
+      auto options = parse_engine_options(options_json);
+      if (!options) {
+        return u1c::fail(options.error());
       }
-      auto result = u1c::conv::threemf_to_document(source_path, options);
+      auto result = u1c::conv::threemf_to_document(source_path, options.value());
       if (!result) {
         return u1c::fail(result.error());
       }
       return u1c::ThreemfDocumentResult{result.value().report.dump(2, ' ', false, u1c::Json::error_handler_t::replace),
                                         std::move(result.value().entries)};
     });
+  }
+
+  u1c::Result<u1c::conv::EntryConversionPlan> prepare_entry_conversion(const u1c::conv::ProjectInput& source,
+                                                                       const std::string& options_json) override {
+    return u1c::guarded([&]() -> u1c::Result<u1c::conv::EntryConversionPlan> {
+      auto options = parse_engine_options(options_json);
+      if (!options) {
+        return u1c::fail(options.error());
+      }
+      return u1c::conv::prepare_entry_conversion(source, options.value());
+    });
+  }
+
+  u1c::Result<u1c::conv::EntryEdit> convert_project_settings(std::string_view source,
+                                                             const u1c::conv::EntryConversionPlan& plan) override {
+    return u1c::conv::convert_project_settings(source, plan);
+  }
+
+  u1c::Result<u1c::conv::EntryEdit> convert_model_settings(std::string_view source,
+                                                           const u1c::conv::EntryConversionPlan& plan) override {
+    return u1c::conv::convert_model_settings(source, plan);
+  }
+
+  u1c::Result<u1c::conv::EntryEdit> convert_model(u1c::conv::EntryView source,
+                                                  const u1c::conv::EntryConversionPlan& plan) override {
+    return u1c::conv::convert_model(source, plan);
+  }
+
+  u1c::Result<u1c::conv::ThreemfProbe> probe_project(std::string_view root_model,
+                                                     std::string_view project_settings) override {
+    return u1c::conv::probe_project(root_model, project_settings);
   }
 };
 }  // namespace
@@ -671,14 +709,11 @@ U1C_API int U1C_CALL u1c_probe_3mf(const char* path, char* err_message, size_t e
 U1C_API void U1C_CALL u1c_free(void* p) { std::free(p); }
 
 #if U1C_FEATURE_CONVERT
-// C++ delivery face (include/u1c/threemf_engine.hpp): the one symbol C++
-// hosts resolve by name; all further calls go through the vtable. The
-// instance has static storage in this DLL and is never freed. Export is
-// feature-gated (no export when U1C_FEATURE_CONVERT=OFF -- bridge-level #if
-// is position-tolerant)
 U1C_API u1c::ThreemfEngine* U1C_CALL u1c_make_threemf_engine() {
   static ThreemfEngineImpl engine;
   return &engine;
 }
+
+U1C_API std::uint32_t U1C_CALL u1c_threemf_engine_abi_version() { return u1c::threemf_engine_abi_version; }
 #endif  // U1C_FEATURE_CONVERT
 }

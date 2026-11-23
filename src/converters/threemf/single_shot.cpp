@@ -113,11 +113,8 @@ Result<ThreemfOptions> parse_options(const Json& options) {
   return req;
 }
 
-/** @param source_bytes Null for file input; otherwise reads the supplied bytes directly. */
-Result<Json> run_threemf(const ThreemfOptions& req, const std::string& source_path, const ThreemfOutput& output,
-                         const std::vector<uint8_t>* source_bytes = nullptr) {
-  ConversionContext ctx;
-  ctx.source_path = source_path;
+/** @brief Loads the shared rules and request settings before reading the source. */
+Result<void> configure_request(ConversionContext& ctx, const ThreemfOptions& req) {
   ctx.craft_mode = req.conversion_mode;
   if (req.process_config) {
     ctx.process_config = *req.process_config;
@@ -126,29 +123,11 @@ Result<Json> run_threemf(const ThreemfOptions& req, const std::string& source_pa
   Result<Rules> rules = load_rules(req.rules_path);  // rules before source (error-order contract)
   if (!rules) return fail(rules.error());
   ctx.rules = std::move(rules.value());
-  
-  Result<ThreemfDoc> doc = source_bytes
-                               ? ThreemfDoc::load_raw(source_bytes->data(), source_bytes->size())
-                               : ThreemfDoc::load_raw(source_path);
-  if (!doc) return fail(doc.error());
+  return {};
+}
 
-  // 源文件没有 project_settings.config
-  if (!doc.value().has(PROJECT_SETTINGS)) {
-    auto report = detail::convert_generic(req, doc.value(), output);
-    if (report && req.process_config) {
-      report.value()["process_config_keys"] = Json::array();
-      for (auto it = req.process_config->begin(); it != req.process_config->end(); ++it) {
-        report.value()["process_config_keys"].push_back(it.key());
-      }
-    }
-    if (report && !source_path.empty()) report.value()["source"] = source_path;
-    return report;
-  }
-
-  // 初始化ctx
-  if (Result<void> opened = pipe::open_source_doc(ctx, std::move(doc.value())); !opened)
-    return fail(opened.error());
-  
+/** @brief Loads the target template and applies validated project selections. */
+Result<void> configure_target(ConversionContext& ctx, const ThreemfOptions& req) {
   auto tmpl_r = tgen::load_template(
       req.template_path.empty() ? std::nullopt : std::optional<std::string>(req.template_path));
   if (!tmpl_r) return fail(tmpl_r.error());
@@ -196,6 +175,47 @@ Result<Json> run_threemf(const ThreemfOptions& req, const std::string& source_pa
                                                             "through request fields (machine_id/process_preset/"
                                                             "filament_presets); override keys are not supported");
     }
+  }
+  return {};
+}
+
+/** @param source_bytes Null for file input; otherwise reads the supplied bytes directly. */
+Result<Json> run_threemf(const ThreemfOptions& req, const std::string& source_path, const ThreemfOutput& output,
+                         const std::vector<uint8_t>* source_bytes = nullptr) {
+  ConversionContext ctx;
+  ctx.source_path = source_path;
+  if (auto configured = configure_request(ctx, req); !configured) {
+    return fail(configured.error());
+  }
+
+  Result<ThreemfDoc> doc = source_bytes ? ThreemfDoc::load_raw(source_bytes->data(), source_bytes->size())
+                                        : ThreemfDoc::load_raw(source_path);
+  if (!doc) {
+    return fail(doc.error());
+  }
+
+  // 源文件没有 project_settings.config
+  if (!doc.value().has(PROJECT_SETTINGS)) {
+    auto report = detail::convert_generic(req, doc.value(), output);
+    if (report && req.process_config) {
+      report.value()["process_config_keys"] = Json::array();
+      for (auto it = req.process_config->begin(); it != req.process_config->end(); ++it) {
+        report.value()["process_config_keys"].push_back(it.key());
+      }
+    }
+    if (report && !source_path.empty()) {
+      report.value()["source"] = source_path;
+    }
+    return report;
+  }
+
+  // 初始化ctx
+  if (Result<void> opened = pipe::open_source_doc(ctx, std::move(doc.value())); !opened) {
+    return fail(opened.error());
+  }
+
+  if (auto configured = configure_target(ctx, req); !configured) {
+    return fail(configured.error());
   }
 
   Result<Json> report = pipe::convert(ctx, output);
@@ -253,6 +273,66 @@ Result<ThreemfDocument> threemf_to_document(const std::string& source_path, cons
       return fail(report.error());
     }
     return ThreemfDocument{std::move(report.value()), std::move(entries)};
+  });
+}
+
+struct EntryConversionPlan::Data {
+  ConversionContext context;
+  pipe::EntryPlan plan;
+};
+
+EntryConversionPlan::EntryConversionPlan(std::shared_ptr<const Data> data) : data_(std::move(data)) {}
+
+Result<EntryConversionPlan> prepare_entry_conversion(const ProjectInput& source, const Json& options) {
+  return guarded([&]() -> Result<EntryConversionPlan> {
+    auto request = parse_options(options);
+    if (!request) {
+      return fail(request.error());
+    }
+    auto data = std::make_shared<EntryConversionPlan::Data>();
+    auto& ctx = data->context;
+    if (auto configured = configure_request(ctx, request.value()); !configured) {
+      return fail(configured.error());
+    }
+    if (auto opened = pipe::open_source_entries(ctx, source); !opened) {
+      return fail(opened.error());
+    }
+    if (auto configured = configure_target(ctx, request.value()); !configured) {
+      return fail(configured.error());
+    }
+    auto plan = pipe::prepare_entry_plan(ctx, source);
+    if (!plan) {
+      return fail(plan.error());
+    }
+    data->plan = std::move(plan.value());
+    return EntryConversionPlan(std::move(data));
+  });
+}
+
+Result<EntryEdit> convert_project_settings(std::string_view source, const EntryConversionPlan& plan) {
+  return guarded([&]() -> Result<EntryEdit> {
+    if (!plan.data_) {
+      return fail(ErrorCode::InvalidSession, "3MF entry conversion plan is empty");
+    }
+    return pipe::convert_project_entry(plan.data_->context, plan.data_->plan, source);
+  });
+}
+
+Result<EntryEdit> convert_model_settings(std::string_view source, const EntryConversionPlan& plan) {
+  return guarded([&]() -> Result<EntryEdit> {
+    if (!plan.data_) {
+      return fail(ErrorCode::InvalidSession, "3MF entry conversion plan is empty");
+    }
+    return pipe::convert_model_settings_entry(plan.data_->context, plan.data_->plan, source);
+  });
+}
+
+Result<EntryEdit> convert_model(EntryView source, const EntryConversionPlan& plan) {
+  return guarded([&]() -> Result<EntryEdit> {
+    if (!plan.data_) {
+      return fail(ErrorCode::InvalidSession, "3MF entry conversion plan is empty");
+    }
+    return pipe::convert_model_entry(plan.data_->context, plan.data_->plan, source);
   });
 }
 

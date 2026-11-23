@@ -7,13 +7,45 @@
 #include <vector>
 
 #include "converters/threemf/context.h"
+#include "converters/threemf/geometry.h"
 #include "components/config_modifier/config_modifier.h"
 #include "components/config_modifier/filament.h"
 #include "components/template_gen/template_gen.h"
+#include "u1c/converters.hpp"
 #include "u1c/json.hpp"
 #include "u1c/result.hpp"
 
 namespace u1c::pipe {
+
+struct SettingsPlan {
+  tgen::Overlays overlays;
+  Json system_base;
+  fil::FilamentPlan filaments;
+  std::vector<std::string> preset_ids;
+  std::vector<int> mapping_tiers;
+  bool manual_presets = false;
+};
+
+struct EntryPlan {
+  SettingsPlan settings;
+  std::string root_path;
+  std::optional<geo::Bed> bed;
+  geo::Placement placement;
+  std::vector<std::string> geometry_warnings;
+};
+
+/** @brief Reads source settings and producer metadata directly from borrowed entries. */
+Result<void> open_source_entries(ConversionContext& ctx, const conv::ProjectInput& source);
+
+/** @return Shared preset and placement analysis for on-demand entry conversion. */
+Result<EntryPlan> prepare_entry_plan(ConversionContext& ctx, const conv::ProjectInput& source);
+
+Result<conv::EntryEdit> convert_project_entry(const ConversionContext& ctx, const EntryPlan& plan,
+                                              std::string_view source);
+Result<conv::EntryEdit> convert_model_settings_entry(const ConversionContext& ctx, const EntryPlan& plan,
+                                                     std::string_view source);
+Result<conv::EntryEdit> convert_model_entry(const ConversionContext& ctx, const EntryPlan& plan,
+                                            conv::EntryView source);
 
 // Parse the source 3mf: filament slots + machine (nozzle detection) + process
 // suggestion. Failure (container/config read, no recognizable filament slot) →

@@ -219,11 +219,36 @@ and events are unchanged. Keep the document alive while a host parser uses views
 into its entries. The source ZIP still needs decompression and the host still
 needs to parse model/configuration content.
 
+### In-memory project entry conversion
+
+Call `u1c::init` and pass the source entry views to
+`prepare_entry_conversion(ProjectInput, options)`. Supply raw project settings,
+optional model settings, the root model's package-relative path and XML bytes,
+and a `ReadModel` callback if the root references child models. Paths use the
+package spelling without a leading slash. Callback errors propagate to the caller.
+The source views and reader must remain valid through preparation only.
+
+The plan owns the preset selections, filament numbering, and placement offsets.
+It can be reused in any order or shared between readers. Each conversion takes
+the source bytes from the same project and produces the requested edit on demand.
+
+| Function | Source bytes |
+|---|---|
+| `convert_project_settings(source, plan)` | `Metadata/project_settings.config` |
+| `convert_model_settings(source, plan)` | `Metadata/model_settings.config`, when present |
+| `convert_model({path, source}, plan)` | One root or child `.model` |
+
+`EntryEdit` carries warnings and an operation. `Keep` preserves the original
+bytes. `Replace` owns the replacement's complete uncompressed bytes. Callers
+apply related edits from one plan together, update other affected entries such
+as per-layer overrides and stale slicing data, and own any archive reads and
+writes. These entry APIs are available to C++ consumers of the kernel.
+
 ### Dynamic-loading C++ hosts
 
 Include `u1c/threemf_engine.hpp` and resolve the existing
 `u1c_make_threemf_engine` factory. The returned `ThreemfEngine` exposes version,
-initialization, probing, file conversion, and path-based document conversion.
+initialization, probing, file conversion, document conversion, and entry conversion.
 Call its `init` before conversion. The instance is DLL-owned and must not be deleted.
 
 `ThreemfEngine::threemf_to_document` accepts a source file path
@@ -232,15 +257,20 @@ plus serialized JSON options (empty string uses defaults). It returns
 JSON options return `Parse`; conversion failures preserve their error kind and
 message. No vendored JSON value crosses the document interface.
 
-The document method is appended to the existing vtable; no separate document
-engine or factory is needed. Rebuild and deploy the host and DLL together before
-using this method. An older DLL exposes the same factory symbol but lacks the
-new method, so symbol lookup alone cannot establish compatibility. Calling the
-new method against that DLL is unsupported. Existing method order is retained;
-this is not a general cross-version C++ ABI guarantee.
+For entry conversion, resolve `u1c_threemf_engine_abi_version` from the same
+module and require its return value to match `u1c::threemf_engine_abi_version`.
+The `ThreemfEngine` vtable appends `prepare_entry_conversion`,
+`convert_project_settings`, `convert_model_settings`, and `convert_model`
+after the original methods. The preparation options are serialized JSON
+(an empty string uses defaults). The methods return the same typed plans,
+edits, warnings, and errors as the in-memory kernel API above.
+`ThreemfEngine::probe_project` takes the root model and project settings as
+uncompressed byte views so hosts can reuse their existing archive readers.
+It needs no initialization and shares the source classifier used by `probe_3mf`.
 
-Host and DLL must use compatible toolsets, standard libraries, CRTs, and build
-settings. Keep the module loaded until all returned values are destroyed.
+Rebuild and deploy the host and DLL together. They must use compatible tools,
+standard libraries, CRTs, and build settings. Keep the module loaded until all
+returned values, including plans and edits, are destroyed.
 
 This API supplies the kernel side of direct import. Orca must add an entry reader
 and import route before it can consume these documents without an intermediate

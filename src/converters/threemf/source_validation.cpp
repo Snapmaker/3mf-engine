@@ -163,46 +163,74 @@ std::string source_preset_name(const Json& source_cfg, int slot) {
   return name.is_string() ? name.get<std::string>() : "";
 }
 
+int model_max_paint_state(std::string_view xml) {
+  int max_state = 0;
+  size_t pos = 0;
+  while ((pos = xml.find(kPaintColorAttr, pos)) != std::string_view::npos) {
+    size_t begin = pos + kPaintColorAttr.size();
+    size_t close = xml.find('"', begin);
+    if (close == std::string_view::npos) {
+      break;
+    }
+    max_state = std::max(max_state, max_paint_state(xml.substr(begin, close - begin)));
+    pos = close + 1;
+  }
+  return max_state;
+}
+
+void warn_paint_state(int max_state, int slot_count, std::vector<std::string>& warnings) {
+  if (max_state > slot_count) {
+    warnings.push_back("face painting references filament " + std::to_string(max_state) + " but the output has only " +
+                       std::to_string(slot_count) + " filament slots; those faces may print with the wrong filament");
+  }
+}
+
 }  // namespace
 
 void warn_paint_out_of_range(const ThreemfDoc& doc, int slot_count, std::vector<std::string>& warnings) {
   int max_state = 0;
   for (const auto& [name, data] : doc.entries) {
-    if (!is_model_entry(name)) continue;
-    std::string_view xml = data;
-    size_t pos = 0;
-    while ((pos = xml.find(kPaintColorAttr, pos)) != std::string_view::npos) {
-      size_t begin = pos + kPaintColorAttr.size();
-      size_t close = xml.find('"', begin);
-      if (close == std::string_view::npos) break;
-      max_state = std::max(max_state, max_paint_state(xml.substr(begin, close - begin)));
-      pos = close + 1;
+    if (is_model_entry(name)) {
+      max_state = std::max(max_state, model_max_paint_state(data));
     }
   }
-  if (max_state > slot_count)
-    warnings.push_back("face painting references filament " + std::to_string(max_state) +
-                       " but the output has only " + std::to_string(slot_count) +
-                       " filament slots; those faces may print with the wrong filament");
+  warn_paint_state(max_state, slot_count, warnings);
+}
+
+void warn_model_paint_out_of_range(std::string_view xml, int slot_count, std::vector<std::string>& warnings) {
+  warn_paint_state(model_max_paint_state(xml), slot_count, warnings);
+}
+
+Result<void> reject_nonfinite_model(std::string_view entry_name, std::string_view xml) {
+  std::optional<std::string> found;
+  for_each_tag(xml, [&](std::string_view tag, size_t attrs) {
+    const bool vertex = tag == "vertex";
+    if (found || (!vertex && tag != "component" && tag != "item")) {
+      return;
+    }
+    for_each_attr(xml, attrs, [&](std::string_view name, std::string_view value) {
+      if (found) {
+        return;
+      }
+      const bool bad = vertex ? (name == "x" || name == "y" || name == "z") && is_nonfinite_number(value)
+                              : name == "transform" && has_nonfinite_field(value);
+      if (bad) {
+        found = std::string(tag) + " " + std::string(name) + "=\"" + std::string(value) + "\"";
+      }
+    });
+  });
+  if (found) {
+    return fail(ErrorCode::InvalidGeometry, "non-finite geometry in " + std::string(entry_name) + ": " + *found);
+  }
+  return {};
 }
 
 Result<void> reject_nonfinite_geometry(const ThreemfDoc& doc) {
   for (const auto& [entry_name, data] : doc.entries) {
-    if (!is_model_entry(entry_name)) continue;
-    std::string_view xml = data;
-    std::optional<std::string> found;
-    for_each_tag(xml, [&](std::string_view tag, size_t attrs) {
-      if (found) return;
-      const bool vertex = tag == "vertex";
-      if (!vertex && tag != "component" && tag != "item") return;
-      for_each_attr(xml, attrs, [&](std::string_view name, std::string_view value) {
-        if (found) return;
-        const bool bad = vertex ? (name == "x" || name == "y" || name == "z") && is_nonfinite_number(value)
-                                : name == "transform" && has_nonfinite_field(value);
-        if (bad) found = std::string(tag) + " " + std::string(name) + "=\"" + std::string(value) + "\"";
-      });
-    });
-    if (found) {
-      return fail(u1c::ErrorCode::InvalidGeometry, "non-finite geometry in " + entry_name + ": " + *found);
+    if (is_model_entry(entry_name)) {
+      if (auto valid = reject_nonfinite_model(entry_name, data); !valid) {
+        return fail(valid.error());
+      }
     }
   }
   return {};

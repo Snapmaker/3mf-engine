@@ -301,7 +301,8 @@ Result<Json> write_diff_to_system(Json& out_cfg, const std::string& process_pres
 }
 
 Result<void> remap_model_settings(ThreemfDoc& out_doc, const fil::FilamentPlan& plan, const std::string& machine_id,
-                                  const Json& template_cfg, std::vector<std::string>& warnings) {
+                                  const Json& template_cfg, std::vector<std::string>& warnings,
+                                  bool preserve_unchanged) {
   if (!out_doc.has(MODEL_SETTINGS)) {
     return {};
   }
@@ -330,6 +331,14 @@ Result<void> remap_model_settings(ThreemfDoc& out_doc, const fil::FilamentPlan& 
   }
 
   int remapped = 0;
+  bool changed = false;
+  const auto set_value = [&](et::Node& meta, std::string value) {
+    const auto* previous = meta.get("value");
+    if (!previous || *previous != value) {
+      changed = true;
+      meta.set("value", std::move(value));
+    }
+  };
   et::iter(root, "object", [&](et::Node& obj) {
     et::iter(obj, "metadata", [&](et::Node& meta) {
       const std::string* key = meta.get("key");
@@ -352,7 +361,7 @@ Result<void> remap_model_settings(ThreemfDoc& out_doc, const fil::FilamentPlan& 
         if (*number != *e) {
           ++remapped;
         }
-        meta.set("value", std::to_string(*number));
+        set_value(meta, std::to_string(*number));
         return;
       }
       if (!is_extruder) {
@@ -366,7 +375,7 @@ Result<void> remap_model_settings(ThreemfDoc& out_doc, const fil::FilamentPlan& 
       }();
       int newv = out0 + 1;
       if (newv != *e) ++remapped;
-      meta.set("value", std::to_string(newv));
+      set_value(meta, std::to_string(newv));
     });
   });
 
@@ -382,12 +391,13 @@ Result<void> remap_model_settings(ThreemfDoc& out_doc, const fil::FilamentPlan& 
         if (i) v += ' ';
         v += std::to_string((i % toolheads) + 1);
       }
-      meta.set("value", std::move(v));
+      set_value(meta, std::move(v));
     });
   });
 
-  out_doc.set_text(MODEL_SETTINGS,
-                   "<?xml version=\"1.0\" encoding=\"UTF-8\"?>\n" + et::tostring(root));
+  if (changed || !preserve_unchanged) {
+    out_doc.set_text(MODEL_SETTINGS, "<?xml version=\"1.0\" encoding=\"UTF-8\"?>\n" + et::tostring(root));
+  }
   if (remapped)
     warnings.push_back("object extruder remapping " + std::to_string(remapped) +
                        " places (source slot → merged output slot)");

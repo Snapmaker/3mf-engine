@@ -2,17 +2,21 @@
 // Hosts resolve the factory with GetProcAddress or dlsym.
 // Host and library must share the compiler, C++ standard-library ABI and runtime.
 // Error carries a typed code and message; rebuild both sides after changing its layout.
-// Document methods extend the vtable: rebuild and deploy host and library together.
-// The unchanged factory symbol alone does not detect an older interface.
+// Rebuild and deploy host and library together. Resolve the ABI version symbol
+// before using the entry methods appended to the original vtable.
 #pragma once
 
+#include <cstdint>
 #include <string>
+#include <string_view>
 
 #include "u1c/converters.hpp"
 #include "u1c/export.hpp"
 #include "u1c/result.hpp"
 
 namespace u1c {
+
+inline constexpr std::uint32_t threemf_engine_abi_version = 3;
 
 /** @brief Owned uncompressed entries and a serialized report for native hosts. */
 struct ThreemfDocumentResult {
@@ -42,6 +46,24 @@ struct ThreemfEngine {
   virtual Result<ThreemfDocumentResult> threemf_to_document(const std::string& source_path,
                                                             const std::string& options_json = "") = 0;
 
+  /** @return Analyzed state for one project. Source views must outlive this call only. */
+  virtual Result<conv::EntryConversionPlan> prepare_entry_conversion(const conv::ProjectInput& source,
+                                                                     const std::string& options_json = "") = 0;
+
+  /** @return Edit for the supplied project settings, including shared planning warnings. */
+  virtual Result<conv::EntryEdit> convert_project_settings(std::string_view source,
+                                                           const conv::EntryConversionPlan& plan) = 0;
+
+  /** @return Edit for the supplied model settings, when present in the source project. */
+  virtual Result<conv::EntryEdit> convert_model_settings(std::string_view source,
+                                                         const conv::EntryConversionPlan& plan) = 0;
+
+  /** @return Edit for the supplied root or child model. */
+  virtual Result<conv::EntryEdit> convert_model(conv::EntryView source, const conv::EntryConversionPlan& plan) = 0;
+
+  /** @return Source metadata from already-read project entries. Requires no init. */
+  virtual Result<conv::ThreemfProbe> probe_project(std::string_view root_model, std::string_view project_settings) = 0;
+
  protected:
   ~ThreemfEngine() = default;  // Library-owned instance; never deleted through this interface
 };
@@ -50,3 +72,6 @@ struct ThreemfEngine {
 
 /** @return A library-owned engine; all subsequent calls use its vtable. */
 extern "C" U1C_API u1c::ThreemfEngine* U1C_CALL u1c_make_threemf_engine();
+
+/** @return The loaded library's ThreemfEngine vtable ABI version. */
+extern "C" U1C_API std::uint32_t U1C_CALL u1c_threemf_engine_abi_version();

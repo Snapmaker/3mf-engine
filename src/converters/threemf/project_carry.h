@@ -42,4 +42,7 @@ Result<void> carry_object_files(const ThreemfDoc& source, ThreemfDoc& out, const
  */
 std::optional<ApplicationChange> normalize_application(ThreemfDoc& doc, const ThreemfDoc& template_doc);
 
+/** @return The change made to one supplied root model, if any. */
+std::optional<ApplicationChange> normalize_application(std::string& model, const ThreemfDoc& template_doc);
+
 }  // namespace u1c::project_carry

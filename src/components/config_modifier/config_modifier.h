@@ -30,5 +30,6 @@ Result<Json> write_diff_to_system(Json& out_cfg, const std::string& process_pres
                                   const std::vector<std::string>& user_override_keys = {});
 
 Result<void> remap_model_settings(ThreemfDoc& out_doc, const fil::FilamentPlan& plan, const std::string& machine_id,
-                                  const Json& template_cfg, std::vector<std::string>& warnings);
+                                  const Json& template_cfg, std::vector<std::string>& warnings,
+                                  bool preserve_unchanged = false);
 }

@@ -333,24 +333,61 @@ void check_document_parity(const u1c::conv::ThreemfRequest& request,
   check(document.value().report == packed.value().report, "document report matches buffer report except source");
 }
 
-/** @brief Exercise file and document conversion through the same runtime-loaded engine. */
-void test_document_library(const std::string& library_path, const std::string& assets, const std::string& presets,
-                           const std::string& source, const std::string& output,
-                           const u1c::conv::ThreemfRequest& request) {
+/** @brief Exercise entry conversion on a project created by the loaded engine. */
+void test_entry_library(u1c::ThreemfEngine& engine, const u1c::ThreemfDoc& archive) {
+  const auto* project = archive.get_text(u1c::PROJECT_SETTINGS);
+  const auto* model_settings = archive.get_text(u1c::MODEL_SETTINGS);
+  const auto* root = archive.get_text(u1c::MODEL);
+  check(project && model_settings && root, "shared library file output contains project entries");
+  if (!project || !model_settings || !root) {
+    return;
+  }
+  const u1c::conv::ProjectInput source{
+      *project, *model_settings, {u1c::MODEL, *root}, [&](std::string_view path) -> u1c::Result<std::string_view> {
+        if (const auto* bytes = archive.get_text(std::string(path))) {
+          return std::string_view(*bytes);
+        }
+        return u1c::fail(u1c::ErrorCode::Required3mfEntryMissing, std::string(path));
+      }};
+  auto invalid = engine.prepare_entry_conversion(source, "{");
+  check(!invalid && invalid.error().code() == u1c::ErrorCode::MalformedInput,
+        "shared library rejects malformed entry options");
+  auto plan = engine.prepare_entry_conversion(source);
+  check(plan.has_value(), "shared library prepares an entry conversion plan", plan ? "" : plan.error().message());
+  if (plan) {
+    check(engine.convert_project_settings(*project, plan.value()).has_value(),
+          "shared library converts project settings");
+    check(engine.convert_model_settings(*model_settings, plan.value()).has_value(),
+          "shared library converts model settings");
+    check(engine.convert_model(source.root_model, plan.value()).has_value(), "shared library converts a model entry");
+  }
+}
+
+/** @brief Exercise file, document, and entry conversion through the runtime-loaded engine. */
+void test_engine_library(const std::string& library_path, const std::string& assets, const std::string& presets,
+                         const std::string& source, const std::string& output,
+                         const u1c::conv::ThreemfRequest& request) {
   u1c::test::SharedLibrary module(library_path);
-  check(static_cast<bool>(module), "document shared library loads", module.error());
+  check(static_cast<bool>(module), "3MF shared library loads", module.error());
   if (!module) {
     return;
   }
   {
     using EngineFactory = decltype(&u1c_make_threemf_engine);
+    using EngineAbiVersion = decltype(&u1c_threemf_engine_abi_version);
     auto factory = module.symbol<EngineFactory>("u1c_make_threemf_engine");
+    auto abi_version = module.symbol<EngineAbiVersion>("u1c_threemf_engine_abi_version");
+    const bool compatible = abi_version && abi_version() == u1c::threemf_engine_abi_version;
     check(factory != nullptr, "shared library exports the unified engine factory");
-    if (factory) {
+    check(compatible, "shared library exports the matching engine ABI version");
+    if (factory && compatible) {
       auto* engine = factory();
       check(!engine->version().empty(), "unified engine exposes version");
       auto probe = engine->probe_3mf(source);
       check(probe.has_value(), "unified engine probes source before initialization");
+      auto memory_probe =
+          engine->probe_project("<model><metadata name=\"Application\">Snapmaker_Orca-2.4.0</metadata></model>", "{}");
+      check(memory_probe && memory_probe.value().is_snapmaker(), "shared library probes project entries in memory");
       auto initialized = engine->init(assets, presets);
       check(initialized.has_value(), "unified engine initializes shared library state");
       if (initialized) {
@@ -368,6 +405,9 @@ void test_document_library(const std::string& library_path, const std::string& a
           check(report.value("source", std::string()) == source, "shared library file input preserves source");
           check(report == expected.value().report,
                 "shared library serialized report preserves source and memory output");
+        }
+        if (archive) {
+          test_entry_library(*engine, archive.value());
         }
         auto bad_json = engine->threemf_to_document(source, "{");
         auto bad_options = engine->threemf_to_document(source, "[]");
@@ -465,6 +505,14 @@ void test_probe(const std::string& path) {
               result.value().is_snapmaker() == (slicer == SourceSlicer::SnapmakerOrca) &&
               result.value().form == (settings.is_null() ? SourceForm::GenericModel : SourceForm::Project),
           "probe identifies source", application);
+    if (const auto* settings_bytes = doc.get_text(u1c::PROJECT_SETTINGS)) {
+      auto memory = probe_project(*doc.get_text(u1c::MODEL), *settings_bytes);
+      check(memory && result && memory.value().form == result.value().form &&
+                memory.value().slicer == result.value().slicer &&
+                memory.value().slicer_inferred == result.value().slicer_inferred &&
+                memory.value().application == result.value().application,
+            "in-memory and archive probes identify the same project source", application);
+    }
   };
   const std::string orca = "<metadata name=\"OrcaSlicer\">2.4.2</metadata>";
   run("Snapmaker_Orca-2.4.0", legacy, orca, SourceSlicer::SnapmakerOrca, false);
@@ -503,6 +551,7 @@ void test_probe(const std::string& path) {
   doc.set_text(u1c::PROJECT_SETTINGS, "{broken");
   check(doc.save(path).has_value(), "probe invalid settings saved");
   check(!probe_3mf(path), "probe rejects invalid legacy settings");
+  check(!probe_project(*doc.get_text("3D/custom.model"), "{broken"), "in-memory probe rejects invalid legacy settings");
   doc.set_text("3D/custom.model", "<broken");
   check(doc.save(path).has_value(), "probe invalid XML saved");
   check(!probe_3mf(path), "probe rejects invalid XML");
@@ -883,8 +932,8 @@ int main(int argc, char** argv) {
       check_document_parity(bad, u1c::conv::threemf_to_3mf_buffer(bad));
     }
     if (argc > 3) {
-      test_document_library(argv[3], argc > 1 ? argv[1] : exe_asset_root(), argc > 2 ? argv[2] : exe_presets_dir(), src,
-                            tmp + "/library-file.3mf", br);
+      test_engine_library(argv[3], argc > 1 ? argv[1] : exe_asset_root(), argc > 2 ? argv[2] : exe_presets_dir(), src,
+                          tmp + "/library-file.3mf", br);
     }
   }
 
@@ -1728,6 +1777,98 @@ int main(int argc, char** argv) {
         {"filament_mixed_gradient", {"0", "0", "0", "0"}},
         {"flush_volumes_matrix", {"0", "1", "2", "3", "4", "0", "6", "7", "8", "9", "0", "11", "12", "13", "14", "0"}},
     };
+    {
+      using namespace u1c::conv;
+      const std::string child_path = "3D/Objects/painted.model";
+      const std::string root =
+          "<model unit=\"millimeter\" xmlns=\"http://schemas.microsoft.com/3dmanufacturing/core/2015/02\" "
+          "xmlns:p=\"http://schemas.microsoft.com/3dmanufacturing/production/2015/06\">"
+          "<metadata name=\"Application\">BambuStudio-02.00.00.00</metadata><resources/><build>"
+          "<item objectid=\"1\" p:path=\"/3D/Objects/painted.model\" transform=\"1 0 0 0 1 0 0 0 1 300 280 0\"/>"
+          "</build></model>";
+      const std::string child = painted_model("841");
+      auto fixture = u1c::ThreemfDoc::load(file_output);
+      check(fixture.has_value(), "memory entry fixture opens");
+      if (fixture) {
+        auto& archive = fixture.value();
+        auto cfg = archive.get_json(u1c::PROJECT_SETTINGS).value();
+        cfg.update(kFourSlots);
+        cfg["printer_model"] = "Bambu Lab P1S";
+        cfg["printable_area"] = {"0x0", "350x0", "350x320", "0x320"};
+        cfg["wipe_tower_x"] = {"100"};
+        cfg["wipe_tower_y"] = {"900"};
+        const std::string settings_bytes = cfg.dump();
+        size_t reads = 0;
+        const auto read_model = [&](std::string_view path) -> u1c::Result<std::string_view> {
+          ++reads;
+          if (path != child_path) {
+            return u1c::fail(u1c::ErrorCode::Required3mfEntryMissing, "unexpected model path");
+          }
+          return std::string_view(child);
+        };
+        auto plan = [&](std::string project, std::string model_settings, std::string root_path, std::string root_xml) {
+          return prepare_entry_conversion({project, model_settings, {root_path, root_xml}, read_model});
+        }(settings_bytes, kSettings, u1c::MODEL, root);
+        check(plan && reads == 1, "memory entry plan reads only the referenced model");
+        if (plan) {
+          auto painted = convert_model({"3D/Objects/unreferenced.model", child}, plan.value());
+          auto model_settings = convert_model_settings(kSettings, plan.value());
+          auto root_model = convert_model({u1c::MODEL, root}, plan.value());
+          auto project = convert_project_settings(settings_bytes, plan.value());
+          check(painted && painted.value().operation == EntryOperation::Replace &&
+                    contains(&painted.value().bytes, "paint_color=\"1C41\"") && reads == 1,
+                "memory model conversion uses supplied bytes and does not consult the reader");
+          check(model_settings && model_settings.value().operation == EntryOperation::Replace &&
+                    contains(&model_settings.value().bytes, "key=\"extruder\" value=\"4\""),
+                "memory model settings use the shared filament mapping");
+          check(root_model && root_model.value().operation == EntryOperation::Replace &&
+                    contains(&root_model.value().bytes, "130.5 131 0"),
+                "memory root model uses the planned plate offsets");
+          auto unchanged = convert_model({"3D/plain.model", painted_model("4")}, plan.value());
+          check(unchanged && unchanged.value().operation == EntryOperation::Keep && unchanged.value().bytes.empty(),
+                "memory model conversion returns Keep for unchanged paint");
+          auto invalid = convert_model({"3D/invalid.model", "<model><vertex x=\"nan\"/></model>"}, plan.value());
+          check(!invalid && invalid.error().code() == u1c::ErrorCode::InvalidGeometry,
+                "memory model geometry is validated at the individual call");
+
+          archive.set_text(u1c::PROJECT_SETTINGS, settings_bytes);
+          archive.set_text(u1c::MODEL_SETTINGS, kSettings);
+          archive.set_text(u1c::MODEL, root);
+          archive.set_text(child_path, child);
+          archive.set_text("_rels/.rels", kRels);
+          auto packed = threemf_to_3mf_buffer({archive.pack().value(), u1c::Json::object()});
+          check(packed.has_value(), "full conversion of the memory fixture succeeds");
+          if (packed) {
+            const auto expected = output_doc(packed.value());
+            check(project && project.value().operation == EntryOperation::Replace &&
+                      project.value().bytes == *expected.get_text(u1c::PROJECT_SETTINGS),
+                  "memory project settings match full conversion, including wipe tower coordinates");
+            check(root_model && root_model.value().bytes == *expected.get_text(u1c::MODEL),
+                  "memory root model matches full conversion");
+          }
+          auto wrong_project = convert_project_settings("{}", plan.value());
+          check(!wrong_project && wrong_project.error().code() == u1c::ErrorCode::ConflictingOptions,
+                "memory project settings reject bytes from a different plan");
+        }
+
+        cfg["wipe_tower_x"] = {"invalid"};
+        const std::string bad_tower = cfg.dump();
+        const std::string custom_root = "Models/root.model";
+        auto lazy = prepare_entry_conversion({bad_tower, std::nullopt, {custom_root, root}, read_model});
+        check(lazy.has_value(), "memory preparation analyzes geometry without converting project settings");
+        if (lazy) {
+          auto model = convert_model({custom_root, root}, lazy.value());
+          auto project = convert_project_settings(bad_tower, lazy.value());
+          check(model && model.value().operation == EntryOperation::Replace,
+                "memory root conversion succeeds independently of project settings output");
+          check(!project && project.error().code() == u1c::ErrorCode::InvalidTransform,
+                "memory project settings report a conversion error only when requested");
+        }
+        auto missing = prepare_entry_conversion({settings_bytes, kSettings, {u1c::MODEL, root}, {}});
+        check(!missing && missing.error().code() == u1c::ErrorCode::Required3mfEntryMissing,
+              "memory preparation reports a referenced model without a reader");
+      }
+    }
     {
       // Split node with leaves: source 1 stays, source 2 becomes virtual number 4
       const std::string ranges =

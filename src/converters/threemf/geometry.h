@@ -9,6 +9,7 @@
 #include <map>
 #include <optional>
 #include <string>
+#include <string_view>
 #include <utility>
 #include <vector>
 
@@ -39,6 +40,22 @@ Result<std::optional<Memberships>> plate_memberships(const std::optional<std::st
 // Cross-file geometry loader: relative path inside the 3mf (leading / already
 // stripped) -> text; missing file -> nullopt
 using Loader = std::function<std::optional<std::string>(const std::string&)>;
+
+using ModelReader = std::function<Result<std::string_view>(std::string_view)>;
+
+/** @brief Per-item world offsets and per-plate grid offsets computed from source geometry. */
+struct Placement {
+  std::vector<std::optional<std::pair<double, double>>> item_deltas;
+  std::vector<std::array<double, 2>> plate_grid_shifts;
+  Json info;
+};
+
+/** @return Placement computed from the root model and its referenced models. */
+Result<Placement> analyze_placement(std::string_view model_xml, const std::optional<Bed>& src_bed, const Bed& dst_bed,
+                                    const ModelReader& reader, const std::optional<Memberships>& memberships);
+
+/** @return Root model XML with the analyzed build-item transforms applied. */
+std::string apply_placement(const std::string& model_xml, const Placement& placement);
 
 // Main per-plate translation-clamping flow. Returns (rewritten model_xml,
 // report info dict) on success; returns the XML unchanged on illegal XML / no
