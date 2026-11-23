@@ -790,6 +790,11 @@ Result<conv::ProjectSettingsEdit> convert_project_entry(const ConversionContext&
   }
   conv::ProjectSettingsEdit result;
   result.kernel_process_keys.assign(process_keys.begin(), process_keys.end());
+  if (const Json* nozzles = jget(target.value(), "nozzle_diameter");
+      nozzles && nozzles->is_array() && !nozzles->empty()) {
+    report["machine"]["target_nozzle"] = (*nozzles)[0];
+  }
+  result.report_json = report.dump();
   if (target.value() == original.value() || nlohmann::json(target.value()) == nlohmann::json(original.value())) {
     result.edit = {conv::EntryOperation::Keep, {}, std::move(warnings)};
   } else {

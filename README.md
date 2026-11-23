@@ -246,7 +246,9 @@ mode, valid source changes marked in `different_settings_to_system` take
 precedence over this baseline according to the migration rules.
 `convert_project_settings_with_process` returns the normal edit plus the
 process keys accepted from the baseline, migrated from the source, or applied
-as explicit process overrides. Hosts can use those keys to preserve the
+as explicit process overrides. It also returns serialized conversion details
+for the target machine, filaments, and process migration. Each entry's
+warnings remain on its edit. Hosts can use the keys to preserve the
 converted values while restoring local preset identity, inheritance, and
 options outside the kernel schema.
 

@@ -156,10 +156,11 @@ struct EntryEdit {
   std::vector<std::string> warnings;
 };
 
-/** @brief Project settings edit and fields supplied or migrated by the kernel. */
+/** @brief Project settings edit, applied process keys, and serialized conversion details. */
 struct ProjectSettingsEdit {
   EntryEdit edit;
   std::vector<std::string> kernel_process_keys;
+  std::string report_json;
 };
 
 /** @brief Immutable analysis shared by the entries of one source project. */
@@ -214,7 +215,7 @@ Result<EntryConversionPlan> prepare_entry_conversion(const ProjectInput& source,
 /** @return On-demand edit for the source project settings, including shared planning warnings. */
 Result<EntryEdit> convert_project_settings(std::string_view source, const EntryConversionPlan& plan);
 
-/** @return Project settings edit and process keys to preserve during host merge. */
+/** @return Project settings edit with applied process keys and serialized conversion details. */
 Result<ProjectSettingsEdit> convert_project_settings_with_process(std::string_view source,
                                                                   const EntryConversionPlan& plan);
 

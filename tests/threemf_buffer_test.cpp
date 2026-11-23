@@ -1256,6 +1256,11 @@ int main(int argc, char** argv) {
           check(result.value().kernel_process_keys ==
                     std::vector<std::string>{"sparse_infill_density", "top_shell_layers", "wall_loops"},
                 "entry conversion identifies accepted local and migrated keys for the host");
+          const auto report = u1c::Json::parse(result.value().report_json);
+          check(report["machine"]["selected"].is_string() && report["machine"]["target_nozzle"].is_string() &&
+                    report["filament_slots"].is_array() && report["process_preset"]["print_settings_id"].is_string() &&
+                    report["craft"]["total"].get<int>() >= 2,
+                "entry conversion reports the target, filament mapping, and migrated process settings");
         }
       }
     }
