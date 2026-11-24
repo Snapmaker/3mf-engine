@@ -212,9 +212,6 @@ Result<ThreemfDocument> threemf_to_document(const std::string& source_path, cons
 /** @return Analyzed state for one editable project. Source views must outlive this call only. */
 Result<EntryConversionPlan> prepare_entry_conversion(const ProjectInput& source, const Json& options = Json::object());
 
-/** @return On-demand edit for the source project settings, including shared planning warnings. */
-Result<EntryEdit> convert_project_settings(std::string_view source, const EntryConversionPlan& plan);
-
 /** @return Project settings edit with applied process keys and serialized conversion details. */
 Result<ProjectSettingsEdit> convert_project_settings_with_process(std::string_view source,
                                                                   const EntryConversionPlan& plan);

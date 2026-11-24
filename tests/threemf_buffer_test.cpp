@@ -355,8 +355,6 @@ void test_entry_library(u1c::ThreemfEngine& engine, const u1c::ThreemfDoc& archi
   auto plan = engine.prepare_entry_conversion(source);
   check(plan.has_value(), "shared library prepares an entry conversion plan", plan ? "" : plan.error().message());
   if (plan) {
-    check(engine.convert_project_settings(*project, plan.value()).has_value(),
-          "shared library converts project settings");
     check(engine.convert_project_settings_with_process(*project, plan.value()).has_value(),
           "shared library converts project settings with process keys");
     check(engine.convert_model_settings(*model_settings, plan.value()).has_value(),
@@ -379,13 +377,9 @@ void test_engine_library(const std::string& library_path, const std::string& ass
   }
   {
     using EngineFactory = decltype(&u1c_make_threemf_engine);
-    using EngineAbiVersion = decltype(&u1c_threemf_engine_abi_version);
     auto factory = module.symbol<EngineFactory>("u1c_make_threemf_engine");
-    auto abi_version = module.symbol<EngineAbiVersion>("u1c_threemf_engine_abi_version");
-    const bool compatible = abi_version && abi_version() == u1c::threemf_engine_abi_version;
     check(factory != nullptr, "shared library exports the unified engine factory");
-    check(compatible, "shared library exports the matching engine ABI version");
-    if (factory && compatible) {
+    if (factory) {
       auto* engine = factory();
       check(!engine->version().empty(), "unified engine exposes version");
       auto probe = engine->probe_3mf(source);
@@ -1858,7 +1852,7 @@ int main(int argc, char** argv) {
           auto painted = convert_model({"3D/Objects/unreferenced.model", child}, plan.value());
           auto model_settings = convert_model_settings(kSettings, plan.value());
           auto root_model = convert_model({u1c::MODEL, root}, plan.value());
-          auto project = convert_project_settings(settings_bytes, plan.value());
+          auto project = convert_project_settings_with_process(settings_bytes, plan.value());
           check(painted && painted.value().operation == EntryOperation::Replace &&
                     contains(&painted.value().bytes, "paint_color=\"1C41\"") && reads == 1,
                 "memory model conversion uses supplied bytes and does not consult the reader");
@@ -1907,8 +1901,8 @@ int main(int argc, char** argv) {
           check(packed.has_value(), "full conversion of the memory fixture succeeds");
           if (packed) {
             const auto expected = output_doc(packed.value());
-            check(project && project.value().operation == EntryOperation::Replace &&
-                      project.value().bytes == *expected.get_text(u1c::PROJECT_SETTINGS),
+            check(project && project.value().edit.operation == EntryOperation::Replace &&
+                      project.value().edit.bytes == *expected.get_text(u1c::PROJECT_SETTINGS),
                   "memory project settings match full conversion, including wipe tower coordinates");
             check(root_model && root_model.value().bytes == *expected.get_text(u1c::MODEL),
                   "memory root model matches full conversion");
@@ -1935,7 +1929,7 @@ int main(int argc, char** argv) {
           check(untouched && untouched.value().operation == EntryOperation::Keep && untouched.value().bytes.empty() &&
                     reads == 1,
                 "unrelated metadata is kept and entry conversion does not consult the model reader");
-          auto wrong_project = convert_project_settings("{}", plan.value());
+          auto wrong_project = convert_project_settings_with_process("{}", plan.value());
           check(!wrong_project && wrong_project.error().code() == u1c::ErrorCode::ConflictingOptions,
                 "memory project settings reject bytes from a different plan");
         }
@@ -1947,7 +1941,7 @@ int main(int argc, char** argv) {
         check(lazy.has_value(), "memory preparation analyzes geometry without converting project settings");
         if (lazy) {
           auto model = convert_model({custom_root, root}, lazy.value());
-          auto project = convert_project_settings(bad_tower, lazy.value());
+          auto project = convert_project_settings_with_process(bad_tower, lazy.value());
           check(model && model.value().operation == EntryOperation::Replace,
                 "memory root conversion succeeds independently of project settings output");
           check(!project && project.error().code() == u1c::ErrorCode::InvalidTransform,

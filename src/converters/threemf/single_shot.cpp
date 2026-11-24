@@ -309,14 +309,6 @@ Result<EntryConversionPlan> prepare_entry_conversion(const ProjectInput& source,
   });
 }
 
-Result<EntryEdit> convert_project_settings(std::string_view source, const EntryConversionPlan& plan) {
-  auto converted = convert_project_settings_with_process(source, plan);
-  if (!converted) {
-    return fail(converted.error());
-  }
-  return std::move(converted.value().edit);
-}
-
 Result<ProjectSettingsEdit> convert_project_settings_with_process(std::string_view source,
                                                                   const EntryConversionPlan& plan) {
   return guarded([&]() -> Result<ProjectSettingsEdit> {

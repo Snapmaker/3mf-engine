@@ -194,11 +194,6 @@ class ThreemfEngineImpl final : public u1c::ThreemfEngine {
     });
   }
 
-  u1c::Result<u1c::conv::EntryEdit> convert_project_settings(std::string_view source,
-                                                             const u1c::conv::EntryConversionPlan& plan) override {
-    return u1c::conv::convert_project_settings(source, plan);
-  }
-
   u1c::Result<u1c::conv::EntryEdit> convert_model_settings(std::string_view source,
                                                            const u1c::conv::EntryConversionPlan& plan) override {
     return u1c::conv::convert_model_settings(source, plan);
@@ -723,7 +718,5 @@ U1C_API u1c::ThreemfEngine* U1C_CALL u1c_make_threemf_engine() {
   static ThreemfEngineImpl engine;
   return &engine;
 }
-
-U1C_API std::uint32_t U1C_CALL u1c_threemf_engine_abi_version() { return u1c::threemf_engine_abi_version; }
 #endif  // U1C_FEATURE_CONVERT
 }

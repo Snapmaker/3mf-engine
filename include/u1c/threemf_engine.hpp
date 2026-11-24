@@ -2,11 +2,9 @@
 // Hosts resolve the factory with GetProcAddress or dlsym.
 // Host and library must share the compiler, C++ standard-library ABI and runtime.
 // Error carries a typed code and message; rebuild both sides after changing its layout.
-// Rebuild and deploy host and library together. Resolve the ABI version symbol
-// before using the entry methods appended to the original vtable.
+// Rebuild and deploy host and library together.
 #pragma once
 
-#include <cstdint>
 #include <string>
 #include <string_view>
 
@@ -15,8 +13,6 @@
 #include "u1c/result.hpp"
 
 namespace u1c {
-
-inline constexpr std::uint32_t threemf_engine_abi_version = 6;
 
 /** @brief Owned uncompressed entries and a serialized report for native hosts. */
 struct ThreemfDocumentResult {
@@ -50,10 +46,6 @@ struct ThreemfEngine {
   virtual Result<conv::EntryConversionPlan> prepare_entry_conversion(const conv::ProjectInput& source,
                                                                      const std::string& options_json = "") = 0;
 
-  /** @return Edit for the supplied project settings, including shared planning warnings. */
-  virtual Result<conv::EntryEdit> convert_project_settings(std::string_view source,
-                                                           const conv::EntryConversionPlan& plan) = 0;
-
   /** @return Edit for the supplied model settings, when present in the source project. */
   virtual Result<conv::EntryEdit> convert_model_settings(std::string_view source,
                                                          const conv::EntryConversionPlan& plan) = 0;
@@ -80,6 +72,3 @@ struct ThreemfEngine {
 
 /** @return A library-owned engine; all subsequent calls use its vtable. */
 extern "C" U1C_API u1c::ThreemfEngine* U1C_CALL u1c_make_threemf_engine();
-
-/** @return The loaded library's ThreemfEngine vtable ABI version. */
-extern "C" U1C_API std::uint32_t U1C_CALL u1c_threemf_engine_abi_version();

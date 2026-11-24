@@ -234,8 +234,7 @@ the source bytes from the same project and produces the requested edit on demand
 
 | Function | Source bytes |
 |---|---|
-| `convert_project_settings(source, plan)` | `Metadata/project_settings.config` |
-| `convert_project_settings_with_process(source, plan)` | `Metadata/project_settings.config` with applied process keys |
+| `convert_project_settings_with_process(source, plan)` | `Metadata/project_settings.config` |
 | `convert_model_settings(source, plan)` | `Metadata/model_settings.config`, when present |
 | `convert_model({path, source}, plan)` | One root or child `.model` |
 | `convert_project_metadata({path, source}, plan)` | One additional project metadata entry |
@@ -281,10 +280,8 @@ plus serialized JSON options (empty string uses defaults). It returns
 JSON options return `Parse`; conversion failures preserve their error kind and
 message. No vendored JSON value crosses the document interface.
 
-For entry conversion, resolve `u1c_threemf_engine_abi_version` from the same
-module and require its return value to match `u1c::threemf_engine_abi_version`.
 The `ThreemfEngine` vtable appends `prepare_entry_conversion`,
-`convert_project_settings`, `convert_model_settings`, `convert_model`,
+`convert_model_settings`, `convert_model`,
 `probe_project`, `convert_project_metadata`, and
 `convert_project_settings_with_process` after the original methods. The
 preparation options are serialized JSON (an empty string uses defaults).
