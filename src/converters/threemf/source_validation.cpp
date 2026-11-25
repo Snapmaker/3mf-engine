@@ -197,10 +197,6 @@ void warn_paint_out_of_range(const ThreemfDoc& doc, int slot_count, std::vector<
   warn_paint_state(max_state, slot_count, warnings);
 }
 
-void warn_model_paint_out_of_range(std::string_view xml, int slot_count, std::vector<std::string>& warnings) {
-  warn_paint_state(model_max_paint_state(xml), slot_count, warnings);
-}
-
 Result<void> reject_nonfinite_model(std::string_view entry_name, std::string_view xml) {
   std::optional<std::string> found;
   for_each_tag(xml, [&](std::string_view tag, size_t attrs) {

@@ -50,9 +50,6 @@ struct ThreemfEngine {
   virtual Result<conv::EntryEdit> convert_model_settings(std::string_view source,
                                                          const conv::EntryConversionPlan& plan) = 0;
 
-  /** @return Edit for the supplied root or child model. */
-  virtual Result<conv::EntryEdit> convert_model(conv::EntryView source, const conv::EntryConversionPlan& plan) = 0;
-
   /** @return Source metadata from already-read project entries. Requires no init. */
   virtual Result<conv::ThreemfProbe> probe_project(std::string_view root_model, std::string_view project_settings) = 0;
 
@@ -63,6 +60,12 @@ struct ThreemfEngine {
   /** @return Project settings edit with applied process keys and serialized conversion details. */
   virtual Result<conv::ProjectSettingsEdit> convert_project_settings_with_process(
       std::string_view source, const conv::EntryConversionPlan& plan) = 0;
+
+  /** @return Recognized model Application metadata. */
+  virtual Result<std::string> entry_application(const conv::EntryConversionPlan& plan) = 0;
+  /** @return Completed plan and offsets from exact host geometry summaries. */
+  virtual Result<conv::PlacedEntryPlan> finish_entry_geometry(const std::vector<conv::InstanceBounds>& instances,
+                                                              const conv::EntryConversionPlan& plan) = 0;
 
  protected:
   ~ThreemfEngine() = default;  // Library-owned instance; never deleted through this interface

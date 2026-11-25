@@ -14,11 +14,14 @@
 // Usage: u1c_threemf_tests [asset_root [presets_dir [library_path]]]; shared library checks are optional.
 #include <algorithm>
 #include <chrono>
+#include <cmath>
 #include <cstdio>
 #include <cstring>
 #include <filesystem>
 #include <future>
 #include <optional>
+#include <limits>
+#include <sstream>
 #include <stdexcept>
 #include <type_traits>
 #include <string>
@@ -342,24 +345,25 @@ void test_entry_library(u1c::ThreemfEngine& engine, const u1c::ThreemfDoc& archi
   if (!project || !model_settings || !root) {
     return;
   }
-  const u1c::conv::ProjectInput source{
-      *project, *model_settings, {u1c::MODEL, *root}, [&](std::string_view path) -> u1c::Result<std::string_view> {
-        if (const auto* bytes = archive.get_text(std::string(path))) {
-          return std::string_view(*bytes);
-        }
-        return u1c::fail(u1c::ErrorCode::Required3mfEntryMissing, std::string(path));
-      }};
+  const u1c::conv::ProjectInput source{*project, *model_settings, {u1c::MODEL, *root}};
   auto invalid = engine.prepare_entry_conversion(source, "{");
   check(!invalid && invalid.error().code() == u1c::ErrorCode::MalformedInput,
         "shared library rejects malformed entry options");
   auto plan = engine.prepare_entry_conversion(source);
   check(plan.has_value(), "shared library prepares an entry conversion plan", plan ? "" : plan.error().message());
   if (plan) {
-    check(engine.convert_project_settings_with_process(*project, plan.value()).has_value(),
-          "shared library converts project settings with process keys");
     check(engine.convert_model_settings(*model_settings, plan.value()).has_value(),
           "shared library converts model settings");
-    check(engine.convert_model(source.root_model, plan.value()).has_value(), "shared library converts a model entry");
+    check(engine.entry_application(plan.value()).has_value(), "streaming vtable exposes Application metadata");
+    auto early = engine.convert_project_settings_with_process(*project, plan.value());
+    check(!early && early.error().code() == u1c::ErrorCode::InvalidSession,
+          "shared library requires host geometry before settings conversion");
+    auto finished = engine.finish_entry_geometry({}, plan.value());
+    check(finished.has_value(), "streaming vtable completes empty geometry");
+    if (finished) {
+      check(engine.convert_project_settings_with_process(*project, finished.value().plan).has_value(),
+            "shared library converts project settings with process keys");
+    }
     auto brim = engine.convert_project_metadata({"Metadata/brim_ear_points.txt", "object_id=1|1 2 0"}, plan.value());
     check(brim && brim.value().operation == u1c::conv::EntryOperation::Remove && !brim.value().warnings.empty(),
           "shared library returns a removal and warning for malformed project metadata");
@@ -1229,17 +1233,14 @@ int main(int argc, char** argv) {
       const auto* model_settings = archive.get_text(u1c::MODEL_SETTINGS);
       const ProjectInput input{bytes,
                                model_settings ? std::optional<std::string_view>(*model_settings) : std::nullopt,
-                               {u1c::MODEL, *archive.get_text(u1c::MODEL)},
-                               [&](std::string_view path) -> u1c::Result<std::string_view> {
-                                 if (const auto* model = archive.get_text(std::string(path))) {
-                                   return std::string_view(*model);
-                                 }
-                                 return u1c::fail(u1c::ErrorCode::Required3mfEntryMissing, std::string(path));
-                               }};
+                               {u1c::MODEL, *archive.get_text(u1c::MODEL)}};
       auto plan = prepare_entry_conversion(input, local_options);
       check(plan.has_value(), "entry plan accepts a local process baseline", plan ? "" : plan.error().message());
       if (plan) {
-        auto result = convert_project_settings_with_process(bytes, plan.value());
+        auto placed = finish_entry_geometry({}, plan.value());
+        check(placed.has_value(), "local process entry plan completes geometry");
+        auto result = placed ? convert_project_settings_with_process(bytes, placed.value().plan)
+                             : u1c::Result<ProjectSettingsEdit>(u1c::fail(placed.error()));
         check(result && result.value().edit.operation == EntryOperation::Replace,
               "entry conversion returns settings using the local baseline");
         if (result && result.value().edit.operation == EntryOperation::Replace) {
@@ -1836,38 +1837,43 @@ int main(int argc, char** argv) {
         cfg["wipe_tower_x"] = {"100"};
         cfg["wipe_tower_y"] = {"900"};
         const std::string settings_bytes = cfg.dump();
-        size_t reads = 0;
-        const auto read_model = [&](std::string_view path) -> u1c::Result<std::string_view> {
-          ++reads;
-          if (path != child_path) {
-            return u1c::fail(u1c::ErrorCode::Required3mfEntryMissing, "unexpected model path");
+        const std::string header = "<model><metadata name=\"Application\">BambuStudio-02.00.00.00</metadata></model>";
+        auto pending = prepare_entry_conversion({settings_bytes, kSettings, {u1c::MODEL, header}});
+        check(pending.has_value(), "entry preparation accepts metadata without model geometry");
+        auto plan = [&]() -> u1c::Result<EntryConversionPlan> {
+          if (!pending) {
+            return u1c::fail(pending.error());
           }
-          return std::string_view(child);
-        };
-        auto plan = [&](std::string project, std::string model_settings, std::string root_path, std::string root_xml) {
-          return prepare_entry_conversion({project, model_settings, {root_path, root_xml}, read_model});
-        }(settings_bytes, kSettings, u1c::MODEL, root);
-        check(plan && reads == 1, "memory entry plan reads only the referenced model");
+          auto early = convert_project_settings_with_process(settings_bytes, pending.value());
+          check(!early && early.error().code() == u1c::ErrorCode::InvalidSession,
+                "streaming settings require geometry completion");
+          auto app = entry_application(pending.value());
+          check(app && app.value() == "BambuStudio-02.00.00.00", "streaming preserves recognized producer version");
+          std::vector<InstanceBounds> bounds{{"1", std::array<double, 5>{300, 280, 310, 290, 10}}};
+          auto placed = finish_entry_geometry(bounds, pending.value());
+          check(placed && placed.value().offsets.size() == 1, "streaming accepts exact host instance bounds");
+          if (!placed) {
+            return u1c::fail(placed.error());
+          }
+          if (placed.value().offsets.size() == 1) {
+            check(std::abs(placed.value().offsets[0][0] + 169.5) < 1e-9 &&
+                      std::abs(placed.value().offsets[0][1] + 149.0) < 1e-9,
+                  "host bounds preserve expected root item displacement");
+          }
+          auto still_pending = convert_project_settings_with_process(settings_bytes, pending.value());
+          check(!still_pending, "geometry completion does not mutate the shared input plan");
+          bounds[0].bounds->at(0) = std::numeric_limits<double>::infinity();
+          auto invalid_bounds = finish_entry_geometry(bounds, pending.value());
+          check(!invalid_bounds && invalid_bounds.error().code() == u1c::ErrorCode::InvalidGeometry,
+                "streamed placement rejects non-finite bounds");
+          return placed.value().plan;
+        }();
         if (plan) {
-          auto painted = convert_model({"3D/Objects/unreferenced.model", child}, plan.value());
           auto model_settings = convert_model_settings(kSettings, plan.value());
-          auto root_model = convert_model({u1c::MODEL, root}, plan.value());
           auto project = convert_project_settings_with_process(settings_bytes, plan.value());
-          check(painted && painted.value().operation == EntryOperation::Replace &&
-                    contains(&painted.value().bytes, "paint_color=\"1C41\"") && reads == 1,
-                "memory model conversion uses supplied bytes and does not consult the reader");
           check(model_settings && model_settings.value().operation == EntryOperation::Replace &&
                     contains(&model_settings.value().bytes, "key=\"extruder\" value=\"4\""),
                 "memory model settings use the shared filament mapping");
-          check(root_model && root_model.value().operation == EntryOperation::Replace &&
-                    contains(&root_model.value().bytes, "130.5 131 0"),
-                "memory root model uses the planned plate offsets");
-          auto unchanged = convert_model({"3D/plain.model", painted_model("4")}, plan.value());
-          check(unchanged && unchanged.value().operation == EntryOperation::Keep && unchanged.value().bytes.empty(),
-                "memory model conversion returns Keep for unchanged paint");
-          auto invalid = convert_model({"3D/invalid.model", "<model><vertex x=\"nan\"/></model>"}, plan.value());
-          check(!invalid && invalid.error().code() == u1c::ErrorCode::InvalidGeometry,
-                "memory model geometry is validated at the individual call");
 
           archive.set_text(u1c::PROJECT_SETTINGS, settings_bytes);
           archive.set_text(u1c::MODEL_SETTINGS, kSettings);
@@ -1904,8 +1910,6 @@ int main(int argc, char** argv) {
             check(project && project.value().edit.operation == EntryOperation::Replace &&
                       project.value().edit.bytes == *expected.get_text(u1c::PROJECT_SETTINGS),
                   "memory project settings match full conversion, including wipe tower coordinates");
-            check(root_model && root_model.value().bytes == *expected.get_text(u1c::MODEL),
-                  "memory root model matches full conversion");
             for (const auto& entry : metadata) {
               const std::string path(entry.path);
               auto edit = convert_project_metadata({entry.path, entry.source}, plan.value());
@@ -1926,30 +1930,85 @@ int main(int argc, char** argv) {
           check(removed && removed.value().operation == EntryOperation::Remove && !removed.value().warnings.empty(),
                 "memory layer G-code removes the entry when every plate is stale");
           auto untouched = convert_project_metadata({"Metadata/plate_1.png", "image"}, plan.value());
-          check(untouched && untouched.value().operation == EntryOperation::Keep && untouched.value().bytes.empty() &&
-                    reads == 1,
-                "unrelated metadata is kept and entry conversion does not consult the model reader");
+          check(untouched && untouched.value().operation == EntryOperation::Keep && untouched.value().bytes.empty(),
+                "unrelated metadata is kept");
           auto wrong_project = convert_project_settings_with_process("{}", plan.value());
           check(!wrong_project && wrong_project.error().code() == u1c::ErrorCode::ConflictingOptions,
                 "memory project settings reject bytes from a different plan");
         }
 
+        {
+          const std::string multi_settings =
+              "<config><plate><metadata key=\"plater_id\" value=\"1\"/>"
+              "<model_instance><metadata key=\"object_id\" value=\"1\"/><metadata key=\"instance_id\" "
+              "value=\"0\"/></model_instance>"
+              "</plate><plate><metadata key=\"plater_id\" value=\"2\"/>"
+              "<model_instance><metadata key=\"object_id\" value=\"1\"/><metadata key=\"instance_id\" "
+              "value=\"1\"/></model_instance>"
+              "</plate></config>";
+          std::string multi = wrap_model("<object id=\"1\" type=\"model\">" + cube_mesh() + "</object>",
+                                         "<item objectid=\"1\" transform=\"0 1 0 -1 0 0 0 0 1 300 280 0\"/>"
+                                         "<item objectid=\"1\" transform=\"1 0 0 0.5 1 0 0 0 1 750 280 0\"/>");
+          multi.insert(multi.find('>') + 1, "<metadata name=\"Application\">BambuStudio-02.00.00.00</metadata>");
+          const std::string header = "<model><metadata name=\"Application\">BambuStudio-02.00.00.00</metadata></model>";
+          auto streamed = prepare_entry_conversion({settings_bytes, multi_settings, {u1c::MODEL, header}});
+          check(streamed.has_value(), "multi-instance placement plan prepares");
+          if (streamed) {
+            const std::vector<InstanceBounds> bounds{{"1", std::array<double, 5>{290, 280, 300, 290, 10}},
+                                                     {"1", std::array<double, 5>{750, 280, 765, 290, 10}}};
+            auto finished = finish_entry_geometry(bounds, streamed.value());
+            check(finished && finished.value().offsets.size() == 2,
+                  "rotated and sheared instances receive ordered offsets");
+            archive.set_text(u1c::MODEL, multi);
+            archive.set_text(u1c::MODEL_SETTINGS, multi_settings);
+            auto full = threemf_to_3mf_buffer({archive.pack().value(), u1c::Json::object()});
+            check(full.has_value(), "full multi-instance conversion succeeds");
+            if (finished && full && finished.value().offsets.size() == 2) {
+              const auto expected = output_doc(full.value());
+              auto converted = convert_project_settings_with_process(settings_bytes, finished.value().plan);
+              const auto* expected_settings = expected.get_text(u1c::PROJECT_SETTINGS);
+              check(converted && expected_settings && converted.value().edit.bytes == *expected_settings,
+                    "host bounds preserve multi-plate wipe towers");
+              const auto* expected_model = expected.get_text(u1c::MODEL);
+              pugi::xml_document doc;
+              const bool parsed = expected_model && doc.load_string(expected_model->c_str());
+              check(parsed, "full multi-instance output contains model XML");
+              if (parsed) {
+                size_t index = 0;
+                for (auto item : doc.document_element().child("build").children("item")) {
+                  std::istringstream values(item.attribute("transform").value());
+                  std::array<double, 12> matrix{};
+                  bool valid = true;
+                  for (auto& value : matrix) {
+                    valid = static_cast<bool>(values >> value) && valid;
+                  }
+                  const double source_x = index == 0 ? 300.0 : 750.0;
+                  check(valid && index < 2 &&
+                            std::abs(matrix[9] - source_x - finished.value().offsets[index][0]) < 1e-6 &&
+                            std::abs(matrix[10] - 280.0 - finished.value().offsets[index][1]) < 1e-6,
+                        "host offsets match full rotated/sheared multi-plate placement");
+                  ++index;
+                }
+                check(index == 2, "full multi-instance output retains both instances");
+              }
+            }
+          }
+        }
+
         cfg["wipe_tower_x"] = {"invalid"};
         const std::string bad_tower = cfg.dump();
         const std::string custom_root = "Models/root.model";
-        auto lazy = prepare_entry_conversion({bad_tower, std::nullopt, {custom_root, root}, read_model});
-        check(lazy.has_value(), "memory preparation analyzes geometry without converting project settings");
+        auto lazy = prepare_entry_conversion({bad_tower, std::nullopt, {custom_root, header}});
+        check(lazy.has_value(), "memory preparation does not convert project settings");
         if (lazy) {
-          auto model = convert_model({custom_root, root}, lazy.value());
-          auto project = convert_project_settings_with_process(bad_tower, lazy.value());
-          check(model && model.value().operation == EntryOperation::Replace,
-                "memory root conversion succeeds independently of project settings output");
-          check(!project && project.error().code() == u1c::ErrorCode::InvalidTransform,
-                "memory project settings report a conversion error only when requested");
+          auto placed = finish_entry_geometry({{"1", std::array<double, 5>{300, 280, 310, 290, 10}}}, lazy.value());
+          check(placed.has_value(), "placement succeeds independently of project settings output");
+          if (placed) {
+            auto project = convert_project_settings_with_process(bad_tower, placed.value().plan);
+            check(!project && project.error().code() == u1c::ErrorCode::InvalidTransform,
+                  "memory project settings report a conversion error only when requested");
+          }
         }
-        auto missing = prepare_entry_conversion({settings_bytes, kSettings, {u1c::MODEL, root}, {}});
-        check(!missing && missing.error().code() == u1c::ErrorCode::Required3mfEntryMissing,
-              "memory preparation reports a referenced model without a reader");
       }
     }
     {

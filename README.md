@@ -223,20 +223,20 @@ needs to parse model/configuration content.
 
 Call `u1c::init` and pass the source entry views to
 `prepare_entry_conversion(ProjectInput, options)`. Supply raw project settings,
-optional model settings, the root model's package-relative path and XML bytes,
-and a `ReadModel` callback if the root references child models. Paths use the
-package spelling without a leading slash. Callback errors propagate to the caller.
-The source views and reader must remain valid through preparation only.
+optional model settings, and the root model's package-relative path and metadata XML.
+Paths use the package spelling without a leading slash. The source views must
+remain valid through preparation only. Preparation does not read model geometry;
+the host completes placement with `finish_entry_geometry` after parsing its models.
 
-The plan owns the preset selections, filament numbering, plate IDs, and placement offsets.
-It can be reused in any order or shared between readers. Each conversion takes
+The plan owns the preset selections, filament numbering, and plate IDs. Geometry
+completion adds placement offsets in a new plan. The completed plan can be shared
+between readers. Each conversion takes
 the source bytes from the same project and produces the requested edit on demand.
 
 | Function | Source bytes |
 |---|---|
 | `convert_project_settings_with_process(source, plan)` | `Metadata/project_settings.config` |
 | `convert_model_settings(source, plan)` | `Metadata/model_settings.config`, when present |
-| `convert_model({path, source}, plan)` | One root or child `.model` |
 | `convert_project_metadata({path, source}, plan)` | One additional project metadata entry |
 
 Pass a saved process baseline as `process_config` in the preparation options
@@ -267,9 +267,31 @@ uncompressed replacement. `Remove` tells the caller to skip the entry. Apply
 related edits from the same plan together. Callers own archive I/O and decide
 which stale slicing data to discard.
 
+### Streaming project hosts
+
+Provide root metadata XML instead of full model bytes. Entry preparation always
+leaves geometry analysis to the host. The host may stop its root header scan at
+the first resources/build element; metadata must precede geometry. Use the
+independent whole-document APIs when the kernel must read and rewrite model XML.
+
+Stream model entries through the host parser. Use `entry_application(plan)` before
+producer-dependent handling. Preserve triangle `paint_color` attributes unchanged
+in the streaming host path. Geometry parsing and validation remain with the host. Compute exact
+world-space XY minima/maxima and maximum Z from already-loaded vertices, including
+all component and instance transforms. Supply `InstanceBounds` in root build-item
+order, using source object IDs; use empty bounds for absent geometry.
+
+`finish_entry_geometry(bounds, plan)` returns a new immutable plan, per-item XY
+offsets, and geometry warnings. It uses the same plate membership, clustering,
+clamping, and off-plate policy as the XML path. Apply offsets to host instances,
+then use the completed plan for project settings so wipe-tower coordinates match.
+Project settings conversion rejects a plan whose geometry is still pending.
+Completion does not mutate the input plan. This path retains configuration and geometry summaries,
+not complete model XML or a second vertex array.
+
 ### Dynamic-loading C++ hosts
 
-Include `u1c/threemf_engine.hpp` and resolve the existing
+Include `u1c/threemf_engine.hpp` and resolve the
 `u1c_make_threemf_engine` factory. The returned `ThreemfEngine` exposes version,
 initialization, probing, file conversion, document conversion, and entry conversion.
 Call its `init` before conversion. The instance is DLL-owned and must not be deleted.
@@ -280,10 +302,13 @@ plus serialized JSON options (empty string uses defaults). It returns
 JSON options return `Parse`; conversion failures preserve their error kind and
 message. No vendored JSON value crosses the document interface.
 
-The `ThreemfEngine` vtable appends `prepare_entry_conversion`,
-`convert_model_settings`, `convert_model`,
-`probe_project`, `convert_project_metadata`, and
-`convert_project_settings_with_process` after the original methods. The
+The factory uses the current `ThreemfEngine` and `ProjectInput` layouts without
+ABI version negotiation. Rebuild and deploy hosts and libraries together.
+
+The `ThreemfEngine` entry methods are `prepare_entry_conversion`,
+`convert_model_settings`, `probe_project`, `convert_project_metadata`,
+`convert_project_settings_with_process`, `entry_application`, and
+`finish_entry_geometry`. The
 preparation options are serialized JSON (an empty string uses defaults).
 The methods return the same typed plans,
 edits, warnings, and errors as the in-memory kernel API above.

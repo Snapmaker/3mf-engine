@@ -624,4 +624,12 @@ std::optional<ApplicationChange> normalize_application(std::string& model, const
   return change;
 }
 
+std::string normalized_application(std::string_view model, const ThreemfDoc& template_doc) {
+  const auto header = scan_header(model);
+  if (header.application && is_recognised(header.application->value)) {
+    return header.application->value;
+  }
+  return target_application(template_doc);
+}
+
 }  // namespace u1c::project_carry

@@ -15,9 +15,6 @@ namespace u1c::validation {
 /** @brief Warns once when any paint_color state in 3D/ models exceeds slot_count. */
 void warn_paint_out_of_range(const ThreemfDoc& doc, int slot_count, std::vector<std::string>& warnings);
 
-/** @brief Warns when one model references unavailable paint slots. */
-void warn_model_paint_out_of_range(std::string_view xml, int slot_count, std::vector<std::string>& warnings);
-
 /** @return Parse error naming the first NaN/infinite vertex or transform in 3D/ models. */
 Result<void> reject_nonfinite_geometry(const ThreemfDoc& doc);
 

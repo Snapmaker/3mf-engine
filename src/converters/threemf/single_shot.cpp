@@ -277,7 +277,7 @@ Result<ThreemfDocument> threemf_to_document(const std::string& source_path, cons
 }
 
 struct EntryConversionPlan::Data {
-  ConversionContext context;
+  std::shared_ptr<ConversionContext> context = std::make_shared<ConversionContext>();
   pipe::EntryPlan plan;
 };
 
@@ -290,7 +290,7 @@ Result<EntryConversionPlan> prepare_entry_conversion(const ProjectInput& source,
       return fail(request.error());
     }
     auto data = std::make_shared<EntryConversionPlan::Data>();
-    auto& ctx = data->context;
+    auto& ctx = *data->context;
     if (auto configured = configure_request(ctx, request.value()); !configured) {
       return fail(configured.error());
     }
@@ -309,13 +309,47 @@ Result<EntryConversionPlan> prepare_entry_conversion(const ProjectInput& source,
   });
 }
 
+Result<PlacedEntryPlan> finish_entry_geometry(const std::vector<InstanceBounds>& instances,
+                                              const EntryConversionPlan& plan) {
+  return guarded([&]() -> Result<PlacedEntryPlan> {
+    if (!plan.data_) {
+      return fail(ErrorCode::InvalidSession, "3MF entry conversion plan is empty");
+    }
+    auto data = std::make_shared<EntryConversionPlan::Data>(*plan.data_);
+    auto finished = pipe::finish_entry_geometry(*data->context, data->plan, instances);
+    if (!finished) {
+      return fail(finished.error());
+    }
+    std::vector<std::array<double, 2>> offsets(instances.size(), {0.0, 0.0});
+    for (size_t i = 0; i < data->plan.placement.item_deltas.size(); ++i) {
+      if (i >= offsets.size()) {
+        return fail(ErrorCode::ConflictingOptions, "placement does not match host instances");
+      }
+      if (const auto& delta = data->plan.placement.item_deltas[i]) {
+        offsets[i] = {delta->first, delta->second};
+      }
+    }
+    auto warnings = data->plan.geometry_warnings;
+    return PlacedEntryPlan{EntryConversionPlan(std::move(data)), std::move(offsets), std::move(warnings)};
+  });
+}
+
+Result<std::string> entry_application(const EntryConversionPlan& plan) {
+  return guarded([&]() -> Result<std::string> {
+    if (!plan.data_) {
+      return fail(ErrorCode::InvalidSession, "3MF entry conversion plan is empty");
+    }
+    return plan.data_->plan.application;
+  });
+}
+
 Result<ProjectSettingsEdit> convert_project_settings_with_process(std::string_view source,
                                                                   const EntryConversionPlan& plan) {
   return guarded([&]() -> Result<ProjectSettingsEdit> {
     if (!plan.data_) {
       return fail(ErrorCode::InvalidSession, "3MF entry conversion plan is empty");
     }
-    return pipe::convert_project_entry(plan.data_->context, plan.data_->plan, source);
+    return pipe::convert_project_entry(*plan.data_->context, plan.data_->plan, source);
   });
 }
 
@@ -324,16 +358,7 @@ Result<EntryEdit> convert_model_settings(std::string_view source, const EntryCon
     if (!plan.data_) {
       return fail(ErrorCode::InvalidSession, "3MF entry conversion plan is empty");
     }
-    return pipe::convert_model_settings_entry(plan.data_->context, plan.data_->plan, source);
-  });
-}
-
-Result<EntryEdit> convert_model(EntryView source, const EntryConversionPlan& plan) {
-  return guarded([&]() -> Result<EntryEdit> {
-    if (!plan.data_) {
-      return fail(ErrorCode::InvalidSession, "3MF entry conversion plan is empty");
-    }
-    return pipe::convert_model_entry(plan.data_->context, plan.data_->plan, source);
+    return pipe::convert_model_settings_entry(*plan.data_->context, plan.data_->plan, source);
   });
 }
 
@@ -342,7 +367,7 @@ Result<EntryEdit> convert_project_metadata(EntryView source, const EntryConversi
     if (!plan.data_) {
       return fail(ErrorCode::InvalidSession, "3MF entry conversion plan is empty");
     }
-    return pipe::convert_project_metadata_entry(plan.data_->context, plan.data_->plan, source);
+    return pipe::convert_project_metadata_entry(*plan.data_->context, plan.data_->plan, source);
   });
 }
 

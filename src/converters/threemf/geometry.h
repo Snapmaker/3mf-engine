@@ -41,8 +41,6 @@ Result<std::optional<Memberships>> plate_memberships(const std::optional<std::st
 // stripped) -> text; missing file -> nullopt
 using Loader = std::function<std::optional<std::string>(const std::string&)>;
 
-using ModelReader = std::function<Result<std::string_view>(std::string_view)>;
-
 /** @brief Per-item world offsets and per-plate grid offsets computed from source geometry. */
 struct Placement {
   std::vector<std::optional<std::pair<double, double>>> item_deltas;
@@ -50,12 +48,14 @@ struct Placement {
   Json info;
 };
 
-/** @return Placement computed from the root model and its referenced models. */
-Result<Placement> analyze_placement(std::string_view model_xml, const std::optional<Bed>& src_bed, const Bed& dst_bed,
-                                    const ModelReader& reader, const std::optional<Memberships>& memberships);
+struct InstanceBounds {
+  std::string object_id;
+  std::optional<std::array<double, 5>> bounds;
+};
 
-/** @return Root model XML with the analyzed build-item transforms applied. */
-std::string apply_placement(const std::string& model_xml, const Placement& placement);
+/** @return Placement from host-computed exact instance bounds. */
+Result<Placement> analyze_bounds(const std::vector<InstanceBounds>& instances, const std::optional<Bed>& src_bed,
+                                 const Bed& dst_bed, const std::optional<Memberships>& memberships);
 
 // Main per-plate translation-clamping flow. Returns (rewritten model_xml,
 // report info dict) on success; returns the XML unchanged on illegal XML / no

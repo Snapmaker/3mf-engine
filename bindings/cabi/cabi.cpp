@@ -199,11 +199,6 @@ class ThreemfEngineImpl final : public u1c::ThreemfEngine {
     return u1c::conv::convert_model_settings(source, plan);
   }
 
-  u1c::Result<u1c::conv::EntryEdit> convert_model(u1c::conv::EntryView source,
-                                                  const u1c::conv::EntryConversionPlan& plan) override {
-    return u1c::conv::convert_model(source, plan);
-  }
-
   u1c::Result<u1c::conv::ThreemfProbe> probe_project(std::string_view root_model,
                                                      std::string_view project_settings) override {
     return u1c::conv::probe_project(root_model, project_settings);
@@ -217,6 +212,13 @@ class ThreemfEngineImpl final : public u1c::ThreemfEngine {
   u1c::Result<u1c::conv::ProjectSettingsEdit> convert_project_settings_with_process(
       std::string_view source, const u1c::conv::EntryConversionPlan& plan) override {
     return u1c::conv::convert_project_settings_with_process(source, plan);
+  }
+  u1c::Result<std::string> entry_application(const u1c::conv::EntryConversionPlan& plan) override {
+    return u1c::conv::entry_application(plan);
+  }
+  u1c::Result<u1c::conv::PlacedEntryPlan> finish_entry_geometry(const std::vector<u1c::conv::InstanceBounds>& instances,
+                                                                const u1c::conv::EntryConversionPlan& plan) override {
+    return u1c::conv::finish_entry_geometry(instances, plan);
   }
 };
 }  // namespace

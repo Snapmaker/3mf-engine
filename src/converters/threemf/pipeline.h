@@ -29,11 +29,13 @@ struct SettingsPlan {
 
 struct EntryPlan {
   SettingsPlan settings;
-  std::string root_path;
   std::set<std::string> plate_ids;
   std::optional<geo::Bed> bed;
   geo::Placement placement;
   std::vector<std::string> geometry_warnings;
+  std::optional<geo::Memberships> memberships;
+  bool geometry_pending = false;
+  std::string application;
 };
 
 /** @brief Reads source settings and producer metadata directly from borrowed entries. */
@@ -42,12 +44,14 @@ Result<void> open_source_entries(ConversionContext& ctx, const conv::ProjectInpu
 /** @return Shared preset and placement analysis for on-demand entry conversion. */
 Result<EntryPlan> prepare_entry_plan(ConversionContext& ctx, const conv::ProjectInput& source);
 
+/** @brief Completes deferred placement using bounds supplied by the host. */
+Result<void> finish_entry_geometry(const ConversionContext& ctx, EntryPlan& plan,
+                                   const std::vector<conv::InstanceBounds>& instances);
+
 Result<conv::ProjectSettingsEdit> convert_project_entry(const ConversionContext& ctx, const EntryPlan& plan,
                                                         std::string_view source);
 Result<conv::EntryEdit> convert_model_settings_entry(const ConversionContext& ctx, const EntryPlan& plan,
                                                      std::string_view source);
-Result<conv::EntryEdit> convert_model_entry(const ConversionContext& ctx, const EntryPlan& plan,
-                                            conv::EntryView source);
 
 Result<conv::EntryEdit> convert_project_metadata_entry(const ConversionContext& ctx, const EntryPlan& plan,
                                                        conv::EntryView source);

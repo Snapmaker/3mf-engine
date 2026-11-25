@@ -21,8 +21,8 @@
 // report details are in the matching README sections.
 #pragma once
 
+#include <array>
 #include <cstdint>
-#include <functional>
 #include <memory>
 #include <optional>
 #include <string>
@@ -136,16 +136,20 @@ struct EntryView {
   std::string_view bytes;
 };
 
-/** @return Referenced model bytes, or an error if the model cannot be read. */
-using ReadModel = std::function<Result<std::string_view>(std::string_view path)>;
-
-/** @brief Source views and optional model reader used only during preparation. */
+/** @brief Borrowed source configuration and root metadata; geometry is supplied separately by the host. */
 struct ProjectInput {
   std::string_view project_settings;
   std::optional<std::string_view> model_settings;
   EntryView root_model;
-  ReadModel read_model;
 };
+
+/** @brief Exact world-space XY bounds and maximum Z in build-item order; empty bounds denote absent geometry. */
+struct InstanceBounds {
+  std::string object_id;
+  std::optional<std::array<double, 5>> bounds;
+};
+
+struct PlacedEntryPlan;
 
 enum class EntryOperation { Keep, Replace, Remove };
 
@@ -180,9 +184,23 @@ class EntryConversionPlan {
   friend Result<ProjectSettingsEdit> convert_project_settings_with_process(std::string_view source,
                                                                            const EntryConversionPlan& plan);
   friend Result<EntryEdit> convert_model_settings(std::string_view source, const EntryConversionPlan& plan);
-  friend Result<EntryEdit> convert_model(EntryView source, const EntryConversionPlan& plan);
   friend Result<EntryEdit> convert_project_metadata(EntryView source, const EntryConversionPlan& plan);
+  friend Result<std::string> entry_application(const EntryConversionPlan& plan);
+  friend Result<PlacedEntryPlan> finish_entry_geometry(const std::vector<InstanceBounds>& instances,
+                                                       const EntryConversionPlan& plan);
 };
+
+struct PlacedEntryPlan {
+  EntryConversionPlan plan;
+  std::vector<std::array<double, 2>> offsets;
+  std::vector<std::string> warnings;
+};
+
+/** @return A new immutable plan with placement and wipe-tower data, without reading any model XML. */
+Result<PlacedEntryPlan> finish_entry_geometry(const std::vector<InstanceBounds>& instances,
+                                              const EntryConversionPlan& plan);
+/** @return Recognized Application value to apply before host model parsing. */
+Result<std::string> entry_application(const EntryConversionPlan& plan);
 
 Result<Json> stl_to_3mf(const std::string& manifest_path, const std::string& out_path = "");
 
@@ -218,9 +236,6 @@ Result<ProjectSettingsEdit> convert_project_settings_with_process(std::string_vi
 
 /** @return On-demand edit for the supplied model settings; skip the call when the entry is absent. */
 Result<EntryEdit> convert_model_settings(std::string_view source, const EntryConversionPlan& plan);
-
-/** @return On-demand edit for the supplied root or child model from the same source project. */
-Result<EntryEdit> convert_model(EntryView source, const EntryConversionPlan& plan);
 
 /** @return Edit for a supported project metadata entry, or Keep for other paths. */
 Result<EntryEdit> convert_project_metadata(EntryView source, const EntryConversionPlan& plan);

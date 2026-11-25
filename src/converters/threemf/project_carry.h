@@ -59,4 +59,7 @@ std::optional<ApplicationChange> normalize_application(ThreemfDoc& doc, const Th
 /** @return The change made to one supplied root model, if any. */
 std::optional<ApplicationChange> normalize_application(std::string& model, const ThreemfDoc& template_doc);
 
+/** @return Existing recognized Application or the template's compatible fallback. */
+std::string normalized_application(std::string_view model, const ThreemfDoc& template_doc);
+
 }  // namespace u1c::project_carry

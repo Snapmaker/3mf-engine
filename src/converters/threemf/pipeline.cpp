@@ -718,7 +718,7 @@ Result<EntryPlan> prepare_entry_plan(ConversionContext& ctx, const conv::Project
   }
   EntryPlan plan;
   plan.settings = std::move(settings.value());
-  plan.root_path = source.root_model.path;
+  plan.application = project_carry::normalized_application(source.root_model.bytes, *ctx.template_doc);
   plan.plate_ids = project_carry::project_plate_ids(source.model_settings.value_or(std::string_view{}));
   const auto& base = plan.settings.overlays.cfg;
   plan.bed = geo::parse_printable_bbox(base);
@@ -735,22 +735,27 @@ Result<EntryPlan> prepare_entry_plan(ConversionContext& ctx, const conv::Project
   if (!memberships) {
     return fail(memberships.error());
   }
-  const geo::ModelReader reader = [&](std::string_view path) -> Result<std::string_view> {
-    if (path == source.root_model.path) {
-      return source.root_model.bytes;
-    }
-    if (!source.read_model) {
-      return fail(ErrorCode::Required3mfEntryMissing, "3MF referenced model entry missing: " + std::string(path));
-    }
-    return source.read_model(path);
-  };
-  auto placement = geo::analyze_placement(source.root_model.bytes, geo::parse_printable_bbox(ctx.source_cfg), *plan.bed,
-                                          reader, memberships.value());
+  plan.memberships = memberships.value();
+  plan.geometry_pending = true;
+  return plan;
+}
+
+Result<void> finish_entry_geometry(const ConversionContext& ctx, EntryPlan& plan,
+                                   const std::vector<conv::InstanceBounds>& instances) {
+  if (!plan.geometry_pending) {
+    return {};
+  }
+  std::vector<geo::InstanceBounds> bounds;
+  bounds.reserve(instances.size());
+  for (const auto& instance : instances) {
+    bounds.push_back({instance.object_id, instance.bounds});
+  }
+  auto placement = geo::analyze_bounds(bounds, geo::parse_printable_bbox(ctx.source_cfg), *plan.bed, plan.memberships);
   if (!placement) {
     return fail(placement.error());
   }
   plan.placement = std::move(placement.value());
-  report_geometry_warnings(plan.placement.info, base, plan.geometry_warnings);
+  report_geometry_warnings(plan.placement.info, plan.settings.overlays.cfg, plan.geometry_warnings);
   bool moved = false;
   for (auto& delta : plan.placement.item_deltas) {
     if (delta && delta->first == 0.0 && delta->second == 0.0) {
@@ -761,11 +766,15 @@ Result<EntryPlan> prepare_entry_plan(ConversionContext& ctx, const conv::Project
   if (!moved) {
     plan.placement.item_deltas.clear();
   }
-  return plan;
+  plan.geometry_pending = false;
+  return {};
 }
 
 Result<conv::ProjectSettingsEdit> convert_project_entry(const ConversionContext& ctx, const EntryPlan& plan,
                                                         std::string_view source) {
+  if (plan.geometry_pending) {
+    return fail(ErrorCode::InvalidSession, "host geometry must be completed before project settings conversion");
+  }
   auto original = parse_project_settings(source);
   if (!original) {
     return fail(original.error());
@@ -814,42 +823,6 @@ Result<conv::EntryEdit> convert_model_settings_entry(const ConversionContext& ct
     return fail(remapped.error());
   }
   return make_entry_edit(source, std::move(entry.entries.front().second), std::move(warnings));
-}
-
-Result<conv::EntryEdit> convert_model_entry(const ConversionContext& ctx, const EntryPlan& plan,
-                                            conv::EntryView source) {
-  const bool is_root = source.path == plan.root_path;
-  constexpr std::string_view extension = ".model";
-  if (source.path.empty() || source.path.front() == '/' || source.path.find('\\') != std::string_view::npos ||
-      (!is_root && (source.path.size() <= extension.size() ||
-                    source.path.substr(source.path.size() - extension.size()) != extension))) {
-    return fail(ErrorCode::InvalidInputPath, "expected a package-relative 3MF model entry path");
-  }
-  if (source.bytes.empty()) {
-    return fail(ErrorCode::MalformedInput, "3MF model entry is empty: " + std::string(source.path));
-  }
-  if (auto valid = validation::reject_nonfinite_model(source.path, source.bytes); !valid) {
-    return fail(valid.error());
-  }
-  const int slot_count = plan.settings.filaments.out_count + static_cast<int>(ctx.mix_plan.rows.size());
-  std::vector<std::string> warnings;
-  if (!is_root && !ctx.mix_plan.renumbered) {
-    validation::warn_model_paint_out_of_range(source.bytes, slot_count, warnings);
-    return conv::EntryEdit{conv::EntryOperation::Keep, {}, std::move(warnings)};
-  }
-  std::string target(source.bytes);
-  if (!mixed::remap_model(target, ctx.mix_plan)) {
-    warnings.push_back("could not remap paint filament numbers in " + std::string(source.path));
-  }
-  validation::warn_model_paint_out_of_range(target, slot_count, warnings);
-  if (is_root) {
-    project_carry::normalize_application(target, *ctx.template_doc);
-    if (!plan.placement.item_deltas.empty()) {
-      target = geo::apply_placement(target, plan.placement);
-    }
-    warnings.insert(warnings.end(), plan.geometry_warnings.begin(), plan.geometry_warnings.end());
-  }
-  return make_entry_edit(source.bytes, std::move(target), std::move(warnings));
 }
 
 Result<conv::EntryEdit> convert_project_metadata_entry(const ConversionContext& ctx, const EntryPlan& plan,

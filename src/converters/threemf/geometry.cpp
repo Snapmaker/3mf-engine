@@ -30,6 +30,8 @@ namespace u1c::geo {
 
 namespace {
 
+using ModelReader = std::function<Result<std::string_view>(std::string_view)>;
+
 constexpr double kPlateGapRatio = 0.2;  // Bambu/Orca virtual plate gap ratio (1/5)
 constexpr double kOutsideTol = 10.0;    // Placement gap for off-plate objects (mm)
 
@@ -525,9 +527,8 @@ Result<std::optional<Memberships>> plate_memberships(const std::optional<std::st
 
 namespace {
 
-Result<Placement> analyze_placement_root(const pugi::xml_node& root, const std::optional<Bed>& src_bed,
-                                         const Bed& dst_bed, const ModelReader& reader,
-                                         const std::optional<Memberships>& memberships) {
+Result<Placement> analyze_item_placement(const std::vector<ItemInfo>& items, const std::optional<Bed>& src_bed,
+                                         const Bed& dst_bed, const std::optional<Memberships>& memberships) {
   Placement placement;
   Json info = Json::object();
   info["bed"] = Json::array({fmt::round3(dst_bed[0]), fmt::round3(dst_bed[1]),
@@ -536,22 +537,6 @@ Result<Placement> analyze_placement_root(const pugi::xml_node& root, const std::
   info["overflow"] = false;
   info["outside"] = 0;
 
-  // Root-file parsing comes first: illegal XML / no root -> coarse-signal
-  // degradation (note, coordinates as-is); bad vertices -> Parse failure
-  // propagates (the same failure in referenced files degrades to an empty
-  // table inside item_bboxes)
-  if (root.empty()) {
-    info["note"] = "failed to parse 3dmodel.model, coordinates kept as-is";
-    placement.info = std::move(info);
-    return placement;
-  }
-  Result<ObjMap> root_objs = parse_objects(root);
-  if (!root_objs) return fail(root_objs.error());
-  auto item_result = item_bboxes(root, reader, std::move(root_objs.value()));
-  if (!item_result) {
-    return fail(item_result.error());
-  }
-  const auto& items = item_result.value();
   if (items.empty()) {
     info["note"] = "no build item, coordinates kept as-is";
     placement.info = std::move(info);
@@ -951,22 +936,48 @@ std::string apply_placement_root(const std::string& model_xml, const Placement& 
   return new_xml;
 }
 
-}  // namespace
-
-Result<Placement> analyze_placement(std::string_view model_xml, const std::optional<Bed>& src_bed, const Bed& dst_bed,
-                                    const ModelReader& reader, const std::optional<Memberships>& memberships) {
-  pugi::xml_document doc;
-  const auto parsed = doc.load_buffer(model_xml.data(), model_xml.size(), pugi::parse_default, pugi::encoding_utf8);
-  return analyze_placement_root(parsed ? doc.document_element() : pugi::xml_node{}, src_bed, dst_bed, reader,
-                                memberships);
+Result<Placement> analyze_placement_root(const pugi::xml_node& root, const std::optional<Bed>& src_bed,
+                                         const Bed& dst_bed, const ModelReader& reader,
+                                         const std::optional<Memberships>& memberships) {
+  if (root.empty()) {
+    auto result = analyze_item_placement({}, src_bed, dst_bed, memberships);
+    if (result) {
+      result.value().info["note"] = "failed to parse 3dmodel.model, coordinates kept as-is";
+    }
+    return result;
+  }
+  auto objects = parse_objects(root);
+  if (!objects) {
+    return fail(objects.error());
+  }
+  auto items = item_bboxes(root, reader, std::move(objects.value()));
+  if (!items) {
+    return fail(items.error());
+  }
+  return analyze_item_placement(items.value(), src_bed, dst_bed, memberships);
 }
 
-std::string apply_placement(const std::string& model_xml, const Placement& placement) {
-  pugi::xml_document doc;
-  if (placement.item_deltas.empty() || !doc.load_string(model_xml.c_str())) {
-    return model_xml;
+}  // namespace
+
+Result<Placement> analyze_bounds(const std::vector<InstanceBounds>& instances, const std::optional<Bed>& src_bed,
+                                 const Bed& dst_bed, const std::optional<Memberships>& memberships) {
+  std::vector<ItemInfo> items;
+  items.reserve(instances.size());
+  for (const auto& instance : instances) {
+    if (instance.bounds) {
+      const auto& b = *instance.bounds;
+      for (double value : b) {
+        if (!std::isfinite(value)) {
+          return fail(ErrorCode::InvalidGeometry, "non-finite instance bounds");
+        }
+      }
+      if (b[0] > b[2] || b[1] > b[3]) {
+        return fail(ErrorCode::InvalidGeometry, "inverted instance bounds");
+      }
+    }
+    items.push_back({instance.object_id, instance.bounds});
   }
-  return apply_placement_root(model_xml, placement, doc.document_element());
+  return analyze_item_placement(items, src_bed, dst_bed, memberships);
 }
 
 Result<std::pair<std::string, Json>> relocate_plates(const std::string& model_xml, const std::optional<Bed>& src_bed,
