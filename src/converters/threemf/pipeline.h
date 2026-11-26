@@ -3,7 +3,6 @@
 // For the headless CLI see src/cli/u1c_cli.cpp.
 #pragma once
 
-#include <set>
 #include <string>
 #include <vector>
 
@@ -29,7 +28,6 @@ struct SettingsPlan {
 
 struct EntryPlan {
   SettingsPlan settings;
-  std::set<std::string> plate_ids;
   std::optional<geo::Bed> bed;
   geo::Placement placement;
   std::vector<std::string> geometry_warnings;
@@ -52,9 +50,6 @@ Result<conv::ProjectSettingsEdit> convert_project_entry(const ConversionContext&
                                                         std::string_view source);
 Result<conv::EntryEdit> convert_model_settings_entry(const ConversionContext& ctx, const EntryPlan& plan,
                                                      std::string_view source);
-
-Result<conv::EntryEdit> convert_project_metadata_entry(const ConversionContext& ctx, const EntryPlan& plan,
-                                                       conv::EntryView source);
 
 // Parse the source 3mf: filament slots + machine (nozzle detection) + process
 // suggestion. Failure (container/config read, no recognizable filament slot) →

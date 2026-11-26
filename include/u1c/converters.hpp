@@ -184,7 +184,6 @@ class EntryConversionPlan {
   friend Result<ProjectSettingsEdit> convert_project_settings_with_process(std::string_view source,
                                                                            const EntryConversionPlan& plan);
   friend Result<EntryEdit> convert_model_settings(std::string_view source, const EntryConversionPlan& plan);
-  friend Result<EntryEdit> convert_project_metadata(EntryView source, const EntryConversionPlan& plan);
   friend Result<std::string> entry_application(const EntryConversionPlan& plan);
   friend Result<PlacedEntryPlan> finish_entry_geometry(const std::vector<InstanceBounds>& instances,
                                                        const EntryConversionPlan& plan);
@@ -236,9 +235,6 @@ Result<ProjectSettingsEdit> convert_project_settings_with_process(std::string_vi
 
 /** @return On-demand edit for the supplied model settings; skip the call when the entry is absent. */
 Result<EntryEdit> convert_model_settings(std::string_view source, const EntryConversionPlan& plan);
-
-/** @return Edit for a supported project metadata entry, or Keep for other paths. */
-Result<EntryEdit> convert_project_metadata(EntryView source, const EntryConversionPlan& plan);
 
 /** @brief Read only the ZIP entries needed for source detection. Requires no init.
  * @return Source form and slicer metadata; legacy identification is heuristic. */

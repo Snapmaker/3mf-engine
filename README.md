@@ -237,7 +237,6 @@ the source bytes from the same project and produces the requested edit on demand
 |---|---|
 | `convert_project_settings_with_process(source, plan)` | `Metadata/project_settings.config` |
 | `convert_model_settings(source, plan)` | `Metadata/model_settings.config`, when present |
-| `convert_project_metadata({path, source}, plan)` | One additional project metadata entry |
 
 Pass a saved process baseline as `process_config` in the preparation options
 along with the target `machine_id` and system `process_preset`. In `modified`
@@ -251,20 +250,15 @@ warnings remain on its edit. Hosts can use the keys to preserve the
 converted values while restoring local preset identity, inheritance, and
 options outside the kernel schema.
 
-`convert_project_metadata` handles these paths under `Metadata/`.
-
-| Entry | Possible edit |
-|---|---|
-| `custom_gcode_per_layer.xml` | Filter stale plates and remap extruders. Remove the entry when no layer items remain. |
-| `layer_config_ranges.xml` | Translate and filter overrides and remap filament selectors. Remove malformed entries. |
-| `layer_heights_profile.txt` | Keep valid profiles and warn about out-of-range heights. Remove malformed entries. |
-| `brim_ear_points.txt` | Remove malformed entries. |
-| `cut_information.xml` | Remove malformed entries. |
+Other metadata, including height ranges, per-layer G-code, layer height profiles,
+brim ear points, and cut information, is read and parsed directly by the host.
+The entry API does not translate range options, remap per-layer filament numbers,
+filter stale plates, or validate these attachments. Independent whole-document
+conversion retains its metadata migration and validation.
 
 `EntryEdit` carries warnings and an operation. `Keep` preserves the original
-bytes, including paths outside the metadata list. `Replace` owns the complete
-uncompressed replacement. `Remove` tells the caller to skip the entry. Apply
-related edits from the same plan together. Callers own archive I/O and decide
+bytes; `Replace` owns the complete uncompressed replacement. Apply related
+settings edits from the same plan together. Callers own archive I/O and decide
 which stale slicing data to discard.
 
 ### Streaming project hosts
@@ -306,7 +300,7 @@ The factory uses the current `ThreemfEngine` and `ProjectInput` layouts without
 ABI version negotiation. Rebuild and deploy hosts and libraries together.
 
 The `ThreemfEngine` entry methods are `prepare_entry_conversion`,
-`convert_model_settings`, `probe_project`, `convert_project_metadata`,
+`convert_model_settings`, `probe_project`,
 `convert_project_settings_with_process`, `entry_application`, and
 `finish_entry_geometry`. The
 preparation options are serialized JSON (an empty string uses defaults).

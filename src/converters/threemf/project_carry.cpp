@@ -11,7 +11,6 @@
 
 #include "components/config_modifier/config_modifier.h"
 #include "components/preset_reader/override_fields.h"
-#include "converters/threemf/mixed_filament.h"
 #include "pugixml.hpp"
 #include "util/fmt.h"
 
@@ -546,19 +545,6 @@ std::set<std::string> project_plate_ids(std::string_view model_settings) {
     }
   }
   return ids;
-}
-
-Result<conv::EntryEdit> convert_project_metadata(conv::EntryView source, const CarryContext& context,
-                                                 const std::set<std::string>& plate_ids, const mixed::Plan& mix_plan) {
-  if (!entry_name_equals(source.path, kLayerGcode)) {
-    return convert_object_file(source, context);
-  }
-  std::vector<std::string> warnings;
-  auto carried = filter_layer_gcode(source.bytes, plate_ids, warnings);
-  if (carried && !mixed::remap_layer_gcode(*carried, mix_plan)) {
-    warnings.push_back("could not remap layer filament numbers in " + std::string(kLayerGcode));
-  }
-  return metadata_edit(source.bytes, std::move(carried), std::move(warnings));
 }
 
 void carry_layer_gcode(const ThreemfDoc& source, ThreemfDoc& out, std::vector<std::string>& warnings) {

@@ -204,11 +204,6 @@ class ThreemfEngineImpl final : public u1c::ThreemfEngine {
     return u1c::conv::probe_project(root_model, project_settings);
   }
 
-  u1c::Result<u1c::conv::EntryEdit> convert_project_metadata(u1c::conv::EntryView source,
-                                                             const u1c::conv::EntryConversionPlan& plan) override {
-    return u1c::conv::convert_project_metadata(source, plan);
-  }
-
   u1c::Result<u1c::conv::ProjectSettingsEdit> convert_project_settings_with_process(
       std::string_view source, const u1c::conv::EntryConversionPlan& plan) override {
     return u1c::conv::convert_project_settings_with_process(source, plan);
