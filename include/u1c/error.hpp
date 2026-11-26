@@ -49,6 +49,7 @@ enum class ErrorCode {
   EmptyModel,
   InvalidSceneStructure,
   SceneLimitExceeded,
+  GlbColorLimitExceeded,
   UnrecognizedFilamentConfiguration,
   InvariantViolation,
   UnexpectedException,
@@ -103,6 +104,7 @@ constexpr ErrKind error_kind(ErrorCode code) noexcept {
     case ErrorCode::EmptyModel:
     case ErrorCode::InvalidSceneStructure:
     case ErrorCode::SceneLimitExceeded:
+    case ErrorCode::GlbColorLimitExceeded:
     case ErrorCode::UnrecognizedFilamentConfiguration:
       return ErrKind::Parse;
     case ErrorCode::InvariantViolation:

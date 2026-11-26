@@ -65,7 +65,43 @@ The types and functions above belong to `u1c::conv`. Call `u1c::init` first.
 Native builds expose the same kernel on Windows, macOS and Linux; see
 [BUILD.md](BUILD.md) for static/shared-library builds and CTest commands.
 An empty options object uses defaults. GLB options retain their existing
-flat settings and color/painting options. 3MF options accept:
+flat settings and color/painting options. With `paint_textures: true` (the
+default), textured meshes are adaptively subdivided where the image varies,
+down to approximately one texel per triangle edge. Shared edges within a
+mesh are split consistently across UV and material seams. UVs and vertex
+colors are interpolated; each resulting triangle samples its texture at
+the centroid. All GLB models select distinct colors in first-seen
+mesh/primitive/triangle traversal order, whether or not refinement occurs.
+Color coverage area does not affect selection.
+
+GLB conversion returns `ErrorCode::GlbColorLimitExceeded` when more than 64 distinct RGB
+colors are sampled, before limiting the palette or applying color overrides.
+The count uses per-triangle colors after conversion to 8-bit RGB, including
+material and vertex colors and enabled texture sampling. No 3MF is written
+on this error; an existing output file is left unchanged. C++ consumers can
+branch on `error().code()`; `error().kind()` classifies this failure as `ErrKind::Parse`.
+Adapters that expose only diagnostic text must forward the code to let a
+frontend distinguish this failure.
+
+Texture painting uses nearest-neighbor sampling at each refined triangle's
+UV centroid, preserving source texel colors without interpolation blends.
+Adaptive texture subdivision is unchanged. Material factors and vertex
+colors still multiply the sampled color and may change the final RGB.
+
+`max_colors` caps the shared palette (1–64, default 64). Exact duplicate
+colors share an entry; similar colors are not merged by a color-difference
+threshold. Keep all distinct colors up to the cap; above it, retain the
+first `max_colors` entries in the order above and map remaining colors to
+the nearest retained color (CIE76). For a four-color limit, pass
+`{"max_colors": 4}`. GLB filament assembly uses the same selection policy;
+other conversion formats retain their existing clustering behavior.
+Refinement allows at most 16 passes per mesh
+and 500,000 additional triangles across decoded meshes; reaching a limit
+adds a warning that some texture detail may be lost. `paint_textures: false`
+disables texture sampling and refinement. The file, buffer and DLL entry
+points share this behavior without a signature change.
+
+3MF options accept:
 
 - `template_path`, `rules_path`: optional asset paths;
 - `machine_id`, `process_preset`: optional machine and process selections;

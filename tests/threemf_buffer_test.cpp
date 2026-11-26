@@ -222,6 +222,7 @@ void test_error_contract() {
   static_assert(u1c::error_kind(u1c::ErrorCode::EmptyModel) == ErrKind::Parse);
   static_assert(u1c::error_kind(u1c::ErrorCode::InvalidSceneStructure) == ErrKind::Parse);
   static_assert(u1c::error_kind(u1c::ErrorCode::SceneLimitExceeded) == ErrKind::Parse);
+  static_assert(u1c::error_kind(u1c::ErrorCode::GlbColorLimitExceeded) == ErrKind::Parse);
   static_assert(u1c::error_kind(u1c::ErrorCode::UnrecognizedFilamentConfiguration) == ErrKind::Parse);
   static_assert(u1c::error_kind(u1c::ErrorCode::InvariantViolation) == ErrKind::Internal);
   static_assert(u1c::error_kind(u1c::ErrorCode::UnexpectedException) == ErrKind::Internal);
@@ -2018,7 +2019,6 @@ int main(int argc, char** argv) {
                                          "<item objectid=\"1\" transform=\"0 1 0 -1 0 0 0 0 1 300 280 0\"/>"
                                          "<item objectid=\"1\" transform=\"1 0 0 0.5 1 0 0 0 1 750 280 0\"/>");
           multi.insert(multi.find('>') + 1, "<metadata name=\"Application\">BambuStudio-02.00.00.00</metadata>");
-          const std::string header = "<model><metadata name=\"Application\">BambuStudio-02.00.00.00</metadata></model>";
           auto streamed = prepare_entry_conversion({settings_bytes, multi_settings, {u1c::MODEL, header}});
           check(streamed.has_value(), "multi-instance placement plan prepares");
           if (streamed) {

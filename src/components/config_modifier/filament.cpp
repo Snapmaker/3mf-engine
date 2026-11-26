@@ -254,6 +254,36 @@ std::vector<SourceSlot> analyze_source(const Json& cfg, const Rules& rules) {
   return slots;
 }
 
+FilamentPlan select_count(const std::vector<SourceSlot>& slots, int target_m) {
+  FilamentPlan plan;
+  const size_t count = std::min(slots.size(), static_cast<size_t>(std::max(1, target_m)));
+  plan.out_count = static_cast<int>(count);
+  plan.slots.assign(slots.begin(), slots.begin() + static_cast<std::ptrdiff_t>(count));
+  std::vector<Json> types;
+  for (const auto& slot : plan.slots) {
+    plan.groups.push_back({slot.index});
+    types.push_back(Json::array({slot.type_raw}));
+  }
+  for (size_t i = count; i < slots.size(); ++i) {
+    size_t nearest = 0;
+    double distance = delta_e(slots[i].color, plan.slots[0].color);
+    for (size_t k = 1; k < count; ++k) {
+      const double d = delta_e(slots[i].color, plan.slots[k].color);
+      if (d < distance) { distance = d; nearest = k; }
+    }
+    plan.groups[nearest].push_back(slots[i].index);
+    types[nearest].push_back(slots[i].type_raw);
+  }
+  plan.forced = slots.size() > count;
+  plan.status = plan.forced ? "forced_merge" : plan.out_count == target_m ? "direct" : "trim";
+  for (size_t k = 0; k < count; ++k)
+    if (plan.groups[k].size() > 1) {
+      plan.merges.push_back(Json{{"output_slot", k}, {"source_indices", plan.groups[k]},
+                                 {"kept_color", plan.slots[k].color}, {"types", std::move(types[k])}});
+    }
+  return plan;
+}
+
 FilamentPlan align_count(const std::vector<SourceSlot>& slots, int target_m,
                          double max_delta_e) {
   int n = static_cast<int>(slots.size());

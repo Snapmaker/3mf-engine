@@ -22,13 +22,8 @@
 //   7. error surface, 12 cases (classification + message text);
 //   8. options parameter surface (settings four keys + color_overrides) +
 //      glb_scan;
-//   9. max_colors color cap (1-32, default 32) end-to-end through the merged
-//      paint pipeline: 40 colors fold onto the 21 far heads at paint-time
-//      quantize (greedy ΔE 10; the near-duplicates sit at ΔE ≈ 8) → align_count
-//      trims 1:1 / max_colors=16 stops the palette at the first 16 heads →
-//      direct / ≤N pass-through / error surface + determinism (the color
-//      table is generated offline by work/gen_maxcolors_table.py; the test
-//      embeds an independent ΔE self-check);
+//   9. max_colors selection (1-64, default 64): retain distinct colors up to
+//      the cap, including similar shades; map only overflow to nearest.
 //  10. texture face painting (paint_color): encode/decode gold table,
 //      checkerboard painted GLB (slots/extruder/report/warning erasure),
 //      16-hue quantize convergence under max_colors, single-color default
@@ -41,6 +36,8 @@
 //      single-mesh regression, buffer ≡ file, cap 1, naming edges);
 //  12. model sizing: meter size kept under the bed, auto-fit over it,
 //      target_size_mm, grounding, merged scenes, scan/report sizes, errors.
+//  13. texture refinement: interior detail, seam conformity, interpolation,
+//      budgets, palette preservation, exported color coverage and determinism.
 // Usage: u1c_glb_tests; the asset root defaults to exe/../.. (= repo root).
 #include <algorithm>
 #include <array>
@@ -51,6 +48,7 @@
 #include <cstring>
 #include <filesystem>
 #include <limits>
+#include <map>
 #include <set>
 #include <string>
 #include <vector>
@@ -60,7 +58,9 @@
 #include "pugixml.hpp"
 
 #include "base/threemf.h"
+#include "components/config_modifier/filament.h"
 #include "converters/mesh/assemble.h"  // detail::paint_color_of/parse_paint_color
+#include "converters/glb/refine.h"
 #include "u1c/converters.hpp"  // u1c::conv::glb_to_3mf(_buffer)
 #include "u1c/error.hpp"
 #include "u1c/json.hpp"
@@ -534,6 +534,12 @@ std::string object_extruder(const u1c::ThreemfDoc& doc) {
 template <typename T>
 bool err_is(const u1c::Result<T>& r, u1c::ErrKind k, const char* needle) {
   return !r && r.error().kind() == k && r.error().message().find(needle) != std::string::npos;
+}
+
+/** @return Whether the failure has the expected code and diagnostic substring. */
+template <typename T>
+bool err_is(const u1c::Result<T>& r, u1c::ErrorCode code, const char* needle) {
+  return !r && r.error().code() == code && r.error().message().find(needle) != std::string::npos;
 }
 
 // GLB of a single-triangle mesh (non-indexed); q/s/t assemble the leaf node (nullptr q = identity node)
@@ -1230,10 +1236,8 @@ int main(int argc, char** argv) {
   // ---- 9. max_colors color cap through the merged paint pipeline (quantize cap = max_colors) ------
   {
     // Color table (generated and verified offline by work/gen_maxcolors_table.py):
-    // 21 far-color heads pairwise ΔE(CIE76) ≥ 41 > the clustering threshold 40
-    // (greedy merges zero clusters) + 19 near-duplicates (vs the head ∈ [8,15],
-    // vs all other heads ≥ 41 → greedy assigns each to its unique head
-    // cluster). factor = srgb_lin(byte/255); the 9 decimal digits pass through
+    // 21 separated colors plus 19 nearby shades exercise exact selection.
+    // factor = srgb_lin(byte/255); the 9 decimal digits pass through
     // float32 (cgltf_float) → linear_to_srgb_byte restores them byte-exact.
     struct McColor { double f[3]; const char* hex; };
     const McColor far21[] = {
@@ -1323,7 +1327,7 @@ int main(int argc, char** argv) {
       check(min_far >= 41.0, "9.0 color table self-check: far colors pairwise ΔE ≥ 41 (above threshold 40)",
             "min=" + jnum(min_far));
       check(max_dup_head >= 8.0 && max_dup_head <= 15.0,
-            "9.0 color table self-check: each near-duplicate has ΔE ∈ [8,15] to some head (greedy must merge)");
+            "9.0 color table self-check: each near-duplicate has ΔE ∈ [8,15] to some head (nearby but distinct colors)");
       check(min_dup_other >= 41.0, "9.0 color table self-check: near-duplicates ΔE ≥ 41 to the other heads (no false merge)");
     }
 
@@ -1349,44 +1353,26 @@ int main(int argc, char** argv) {
       return g.build(nodes, "[" + roots + "]");  // roots needs the brackets (see the §1 case)
     };
 
-    // 9.1 Default (32): the merged pipeline quantizes at paint time — the 19
-    //     near-duplicates (ΔE ≈ 8 ≤ 10) fold into their heads, far heads pass
-    //     pairwise ≥ 41 → palette 21; align_count then sees 21 ≤ 32 → trim
+    // 9.1 Retain the all 40 distinct colors, including nearby shades.
     {
       std::vector<uint8_t> glb = build_n(NFAR, true);
       u1c::Result<u1c::conv::ThreemfBuffer> r = run_glb(glb);
       check(r.has_value(), "9.1 40-color default converts", r.has_value() ? "" : r.error().message());
       if (r) {
-        const u1c::Json& ca = r.value().report["count_align"];
-        check(ca.value("n_source", -1) == NFAR && ca.value("m_template", -1) == 32 &&
-                  ca.value("k_out", -1) == NFAR &&
-                  ca.value("status", std::string()) == "trim" &&
-                  ca.value("forced", true) == false &&
-                  ca["merges"].size() == 0,
-              "9.1 paint-time quantize folds 40 colors onto the 21 heads; align_count trims 1:1");
-        const u1c::Json& slots = r.value().report["filament_slots"];
-        check(slots.size() == NFAR, "9.1 outputs 21 slots (≤ 32)");
-        bool head_order = slots.size() == NFAR;
-        for (int i = 0; head_order && i < NFAR; ++i)
-          head_order = slots[i].value("color", std::string()) == far21[i].hex;
-        check(head_order, "9.1 slot colors = far-head order (representative color is the first of each group)");
-        std::vector<bool> hit(NFAR, false);
-        int covered = 0;
-        for (const auto& s : slots)
-          for (int si : s["source_indices"]) {
-            if (!hit[si]) { hit[si] = true; ++covered; }
-          }
-        check(covered == NFAR, "9.1 grouping union covers exactly 0..20 (each head one distinct color)");
-        u1c::Result<u1c::conv::ThreemfBuffer> r2 = run_glb(glb);
-        bool det = r2.has_value();
-        if (det) {
-          const u1c::Json& s2 = r2.value().report["filament_slots"];
-          det = s2.size() == slots.size();
-          for (size_t i = 0; det && i < slots.size(); ++i)
-            det = s2[i].value("color", std::string()) ==
-                  slots[i].value("color", std::string());
-        }
-        check(det, "9.1 same request across calls yields identical slot color sequences (deterministic)");
+        const auto& ca = r.value().report["count_align"];
+        const auto& slots = r.value().report["filament_slots"];
+        check(ca.value("n_source", -1) == 40 && ca.value("m_template", -1) == 64 &&
+                  ca.value("k_out", -1) == 40 && ca.value("status", std::string()) == "trim" &&
+                  !ca.value("forced", true) && ca["merges"].empty(),
+              "9.1 all 40 selected colors pass through assembly unchanged");
+        std::set<std::string> got, want;
+        for (const auto& slot : slots) got.insert(slot.value("color", std::string()));
+        for (const auto& color : far21) want.insert(color.hex);
+        for (int i = 0; i < NDUP; ++i) want.insert(dup19[i].hex);
+        check(slots.size() == 40 && got == want, "9.1 retains the all 40 distinct source colors");
+        auto again = run_glb(glb);
+        check(again && again.value().report["filament_slots"] == slots,
+              "9.1 retained colors and slot order are deterministic");
       }
     }
 
@@ -1419,7 +1405,7 @@ int main(int argc, char** argv) {
       }
     }
 
-    // 9.3 ≤N direct pass-through: 12 colors default → trim (k=12, m=32 — the
+    // 9.3 ≤N direct pass-through: 12 colors default → trim (k=12, m=64 — the
     //     old template 8-slot limit is lifted); 3 colors max_colors=3 →
     //     direct (n == m, no clustering)
     {
@@ -1429,10 +1415,10 @@ int main(int argc, char** argv) {
       if (r12) {
         const u1c::Json& ca = r12.value().report["count_align"];
         const u1c::Json& slots = r12.value().report["filament_slots"];
-        check(ca.value("n_source", -1) == 12 && ca.value("m_template", -1) == 32 &&
+        check(ca.value("n_source", -1) == 12 && ca.value("m_template", -1) == 64 &&
                   ca.value("k_out", -1) == 12 &&
                   ca.value("status", std::string()) == "trim" && slots.size() == 12,
-              "9.3 12 colors ≤ 32 → trim 1:1 pass-through (no longer bound by the template 8-slot limit)");
+              "9.3 12 colors ≤ 64 → trim 1:1 pass-through (no longer bound by the template 8-slot limit)");
       }
       std::vector<uint8_t> glb3 = build_n(3, false);
       u1c::Json opt3 = u1c::Json{{"max_colors", 3}};
@@ -1445,22 +1431,163 @@ int main(int argc, char** argv) {
       }
     }
 
-    // 9.4 Error surface: 0 / -1 / 33 / 1.5 / "16" / true → InvalidArgument "1-32"
+    // Nearby shades must fill the cap without threshold-based merging.
+    {
+      GlbBuilder g;
+      int pa = g.pos_acc({0, 0, 0, 0.1f, 0, 0, 0, 0.1f, 0});
+      std::string nodes, roots;
+      std::set<std::string> expected;
+      for (int i = 0; i < 40; ++i) {
+        double srgb = (64 + i) / 255.0;
+        double linear = std::pow((srgb + 0.055) / 1.055, 2.4);
+        int mt = g.mat_factor(linear, linear, linear, 1);
+        g.add_mesh("[{\"attributes\":{\"POSITION\":" + std::to_string(pa) +
+                   "},\"material\":" + std::to_string(mt) + "}]");
+        if (i) { nodes += ","; roots += ","; }
+        nodes += node_leaf(i);
+        roots += std::to_string(i);
+        if (i < 32) {
+          char color[8];
+          std::snprintf(color, sizeof color, "#%02X%02X%02X", 64 + i, 64 + i, 64 + i);
+          expected.insert(color);
+        }
+      }
+      auto glb = g.build(nodes, "[" + roots + "]");
+      for (bool textures : {true, false}) {
+        auto r = run_glb(glb, u1c::Json{{"paint_textures", textures}, {"max_colors", 32}});
+        check(r.has_value(), "9.3 nearby shades convert with painting on or off", r ? "" : r.error().message());
+        if (r) {
+          std::set<std::string> got;
+          for (const auto& slot : r.value().report["filament_slots"])
+            got.insert(slot.value("color", std::string()));
+          check(got == expected, "9.3 40 nearby shades retain exactly the first 32");
+        }
+      }
+    }
+
+    // Overflow maps to the nearest selected entry; selected shades never merge.
+    {
+      std::vector<std::string> palette;
+      std::vector<uint8_t> mapping;
+      const std::vector<std::string> colors = {"#404040", "#444444", "#434343", "#404040"};
+      u1c::conv::detail::select_palette(colors, 2, palette, mapping);
+      check(palette == std::vector<std::string>{"#404040", "#444444"} &&
+                mapping == std::vector<uint8_t>{0, 1, 1, 0},
+            "9.3 close retained colors stay distinct; overflow maps nearest and duplicates reuse slots");
+      std::vector<u1c::fil::SourceSlot> slots;
+      for (int i = 0; i < 3; ++i)
+        slots.push_back({i, "PLA", "PLA", "PLA", colors[static_cast<size_t>(i)]});
+      const auto plan = u1c::fil::select_count(slots, 2);
+      check(plan.out_count == 2 && plan.slots[0].color == colors[0] &&
+                plan.slots[1].color == colors[1] &&
+                plan.groups == std::vector<std::vector<int>>{{0}, {1, 2}},
+            "9.3 assembly overflow preserves selected entries without a second clustering pass");
+      u1c::conv::detail::select_palette({}, 32, palette, mapping);
+      check(palette.empty() && mapping.empty(), "9.3 empty palette selection clears outputs");
+    }
+
+    // Different triangle areas do not change first-seen color selection.
+    {
+      GlbBuilder g;
+      std::string nodes, roots;
+      std::set<std::string> expected;
+      for (int i = 0; i < 40; ++i) {
+        int pa = g.pos_acc({0, 0, 0, (i + 1) / 1024.0f, 0, 0, 0, 0.125f, 0});
+        double u = (64 + i) / 255.0;
+        double linear = std::pow((u + 0.055) / 1.055, 2.4);
+        int mt = g.mat_factor(linear, linear, linear, 1);
+        g.add_mesh("[{\"attributes\":{\"POSITION\":" + std::to_string(pa) +
+                   "},\"material\":" + std::to_string(mt) + "}]");
+        if (i) { nodes += ","; roots += ","; }
+        nodes += node_leaf(i);
+        roots += std::to_string(i);
+        if (i < 32) {
+          char color[8];
+          std::snprintf(color, sizeof color, "#%02X%02X%02X", 64 + i, 64 + i, 64 + i);
+          expected.insert(color);
+        }
+      }
+      auto glb = g.build(nodes, "[" + roots + "]");
+      for (bool textures : {true, false}) {
+        auto r = run_glb(glb, u1c::Json{{"paint_textures", textures}, {"max_colors", 32}});
+        check(r.has_value(), "9.3 first-seen selection converts", r ? "" : r.error().message());
+        if (r) {
+          std::set<std::string> got;
+          for (const auto& slot : r.value().report["filament_slots"])
+            got.insert(slot.value("color", std::string()));
+          check(got == expected && r.value().report["total_triangles"] == 40,
+                "9.3 retain the first 32 colors regardless of area without adding triangles, with textures on or off");
+          auto again = run_glb(glb, u1c::Json{{"paint_textures", textures}, {"max_colors", 32}});
+          check(again && again.value().report["filament_slots"] == r.value().report["filament_slots"],
+                "9.3 first-seen palette is deterministic");
+        }
+      }
+    }
+
+    // Reject input overflow before reducing the requested output palette.
+    {
+      auto build_colors = [](int count) {
+        GlbBuilder g;
+        int pa = g.pos_acc({0, 0, 0, 0.125f, 0, 0, 0, 0.125f, 0});
+        std::string nodes, roots;
+        for (int i = 0; i < count; ++i) {
+          double u = (32 + i) / 255.0;
+          double linear = std::pow((u + 0.055) / 1.055, 2.4);
+          int mt = g.mat_factor(linear, linear, linear, 1);
+          g.add_mesh("[{\"attributes\":{\"POSITION\":" + std::to_string(pa) +
+                     "},\"material\":" + std::to_string(mt) + "}]");
+          if (i) { nodes += ","; roots += ","; }
+          nodes += node_leaf(i);
+          roots += std::to_string(i);
+        }
+        return g.build(nodes, "[" + roots + "]");
+      };
+      for (auto opt : {u1c::Json::object(), u1c::Json{{"max_colors", 64}}}) {
+        auto accepted = run_glb(build_colors(64), opt);
+        check(accepted && accepted.value().report["filament_slots"].size() == 64,
+              "9.4 default and explicit cap 64 preserve all 64 colors");
+        check(err_is(run_glb(build_colors(65), opt), u1c::ErrorCode::GlbColorLimitExceeded,
+                     "exceeds 64 distinct sampled colors"),
+              "9.4 input limit remains 64 with the new output default");
+      }
+      for (bool textures : {true, false}) {
+        auto opt = u1c::Json{{"paint_textures", textures}, {"max_colors", 1}};
+        auto accepted = run_glb(build_colors(64), opt);
+        check(accepted && accepted.value().report["filament_slots"].size() == 1,
+              "9.4 exactly 64 input colors accepted with a smaller output cap");
+        check(err_is(run_glb(build_colors(65), opt), u1c::ErrorCode::GlbColorLimitExceeded,
+                     "exceeds 64 distinct sampled colors"),
+              "9.4 65 input colors rejected before output palette reduction");
+      }
+      const std::string input = tmp + "/too_many_colors.glb";
+      const std::string output = tmp + "/too_many_colors.3mf";
+      const auto glb = build_colors(65);
+      const bool written = u1c::fsio::write_file(
+          input, std::string_view(reinterpret_cast<const char*>(glb.data()), glb.size()));
+      check(written, "9.4 write input with too many colors", input);
+      if (written) {
+        std::filesystem::remove(output);
+        auto rejected = u1c::conv::glb_to_3mf(input, output);
+        check(err_is(rejected, u1c::ErrorCode::GlbColorLimitExceeded, "exceeds 64 distinct sampled colors") &&
+                  rejected.error().kind() == u1c::ErrKind::Parse && !std::filesystem::exists(output),
+              "9.4 rejected input does not create an output file");
+      }
+    }
+
+    // 9.4 Error surface: 0 / -1 / 65 / 1.5 / "16" / true → InvalidArgument "1-64"
     {
       std::vector<uint8_t> glb = build_n(2, false);
       const std::pair<u1c::Json, const char*> bads[] = {
           {u1c::Json{{"max_colors", 0}}, "0"},
           {u1c::Json{{"max_colors", -1}}, "-1"},
-          {u1c::Json{{"max_colors", 33}}, "33"},
+          {u1c::Json{{"max_colors", 65}}, "65"},
           {u1c::Json{{"max_colors", 1.5}}, "1.5"},
           {u1c::Json{{"max_colors", "16"}}, "\"16\""},
           {u1c::Json{{"max_colors", true}}, "true"},
       };
       for (const auto& [opt, tag] : bads) {
         std::string what = std::string("9.4 max_colors=") + tag + " → InvalidArgument";
-        check(err_is(run_glb(glb, opt), u1c::ErrKind::InvalidArgument,
-                     "1-32"),
-              what.c_str(), "");
+        check(err_is(run_glb(glb, opt), u1c::ErrorCode::InvalidOptionValue, "1-64"), what.c_str(), "");
       }
     }
   }
@@ -1598,7 +1725,7 @@ int main(int argc, char** argv) {
         const u1c::Json& ca = rep["count_align"];
         check(pnt.value("palette", -1) == 8 && ca.value("k_out", -1) == 8 &&
                   ca.value("status", std::string()) == "direct",
-              "10.3 palette clamped to 8 by first-hit greedy; 8 distinct slots pass 1:1 (direct)");
+              "10.3 palette retains the first 8 distinct colors; 8 distinct slots pass 1:1 (direct)");
         check(rep["models"][0].value("paint_colors", -1) == 8 &&
                   pnt["used_slots"].size() == 8,
               "10.3 all 8 slots exercised by the painted asset");
@@ -1799,7 +1926,7 @@ int main(int argc, char** argv) {
     }
 
     // 10.7 Wrap modes at u=1.25 on a 2×1 red|green image: REPEAT folds to
-    // texel 0 (red), CLAMP pins both taps to texel 1 (green), MIRRORED folds
+    // texel 0 (red), CLAMP pins to texel 1 (green), MIRRORED folds
     // 0.75 onto texel 1 (green)
     {
       GlbBuilder g;
@@ -1909,8 +2036,7 @@ int main(int argc, char** argv) {
     }
 
     // 10.10 Under the cap no merging: two close reds (ΔE ≈ 2 < 10) on one
-    // triangle each stay two palette entries — the greedy-ΔE merge only
-    // starts once distinct colors exceed max_colors
+    // triangle each stay two distinct palette entries without threshold merging
     {
       GlbBuilder g;
       int pa = g.pos_acc({0, 0, 0, 0.1f, 0, 0, 0, 0.1f, 0,
@@ -2290,7 +2416,7 @@ int main(int argc, char** argv) {
     }
 
     // 11.11 max_colors=1: the palette collapses to one slot, every triangle
-    // rides the default (no paint_color attributes at all)
+    // rides the default. The first distinct color is retained.
     {
       u1c::Json opt = u1c::Json{{"max_colors", 1}};
       u1c::Result<u1c::conv::ThreemfBuffer> r = run_glb(build_two(), opt);
@@ -2515,6 +2641,156 @@ int main(int argc, char** argv) {
                    u1c::ErrKind::Parse, "scaling exceeds the numeric range"),
             "12.9 finite target that overflows scaling is rejected");
     }
+  }
+
+  // Nearest sampling must not blend texels, including wrapped UV boundaries.
+  {
+    using namespace u1c::conv::detail;
+    const std::array<uint8_t, 12> rgb = {255, 0, 0, 0, 255, 0,
+                                         0, 0, 255, 255, 255, 255};
+    TexSampler sampler;
+    sampler.w = sampler.h = 2;
+    sampler.rgb = rgb.data();
+    sampler.srgb_lut = paint_srgb_lut();
+    auto is_texel = [&](double u, double v, size_t index) {
+      double color[3];
+      sample_uv(sampler, u, v, color);
+      for (int c = 0; c < 3; ++c)
+        if (color[c] != sampler.srgb_lut[rgb[3 * index + c]]) return false;
+      return true;
+    };
+    check(is_texel(0.49, 0.49, 0) && is_texel(0.5, 0.49, 1) &&
+              is_texel(0.49, 0.5, 2) && is_texel(0.5, 0.5, 3),
+          "nearest sampling preserves source colors at texel boundaries");
+    check(is_texel(1, 1, 0) && is_texel(-0.01, -0.01, 3),
+          "nearest REPEAT wraps positive and negative UVs");
+    sampler.wrap_s = sampler.wrap_t = 33071;
+    check(is_texel(1, 1, 3) && is_texel(-0.1, -0.1, 0),
+          "nearest CLAMP pins UVs to edge texels");
+    sampler.wrap_s = sampler.wrap_t = 33648;
+    check(is_texel(1, 1, 3) && is_texel(1.75, -0.25, 0),
+          "nearest MIRRORED_REPEAT reflects UVs and keeps endpoints");
+    sampler.w = sampler.h = 1;
+    check(is_texel(1, 1, 0), "nearest sampling supports a one-pixel texture");
+  }
+
+  // ---- 13. Adaptive texture subdivision --------------------------------------
+  {
+    using namespace u1c::conv::detail;
+    std::vector<uint8_t> rgb(32 * 32 * 3, 255);
+    for (int y = 11; y < 14; ++y)
+      for (int x = 7; x < 10; ++x) {
+        rgb[3 * (y * 32 + x) + 1] = 0;
+        rgb[3 * (y * 32 + x) + 2] = 0;
+      }
+    TexSampler sampler;
+    sampler.w = sampler.h = 32;
+    sampler.rgb = rgb.data();
+    sampler.srgb_lut = paint_srgb_lut();
+    Mesh a, b;
+    a.pos = {0, 0, 0, 1, 0, 0, 0, 1, 0}; a.idx = {0, 1, 2};
+    b.pos = {1, 0, 0, 1, 1, 0, 0, 1, 0}; b.idx = {0, 1, 2};
+    std::vector<float> uv = {5, 0, 6, 0, 5, 1}, empty_uv, empty_colors;
+    std::vector<float> vc = {0, 0, 0.5f, 1, 0, 0.5f, 0, 1, 0.5f};
+    auto original = a;
+    auto stopped = refine_texture_meshes({{&a, &uv, &vc, &sampler}}, 0);
+    check(stopped.limited && stopped.added == 0 && a.idx == original.idx && a.pos == original.pos,
+          "13.1 subdivision budget leaves complete triangles unchanged");
+    auto result = refine_texture_meshes({{&a, &uv, &vc, &sampler}, {&b, &empty_uv, &empty_colors, nullptr}});
+    check(result.added > 0 && result.added < 2046 && !result.limited,
+          "13.2 interior color island found despite identical corner/centroid samples; adaptive below uniform grid");
+    using P = std::array<float, 3>;
+    std::map<std::pair<P, P>, int> edges;
+    double area = 0;
+    bool winding = true, interpolated = true;
+    for (const auto* m : {&a, &b}) {
+      for (size_t t = 0; t < m->idx.size(); t += 3) {
+        P p[3];
+        for (int c = 0; c < 3; ++c) {
+          uint32_t ix = m->idx[t + c];
+          p[c] = {m->pos[3 * ix], m->pos[3 * ix + 1], m->pos[3 * ix + 2]};
+        }
+        double cross = (p[1][0] - p[0][0]) * (p[2][1] - p[0][1]) -
+                       (p[1][1] - p[0][1]) * (p[2][0] - p[0][0]);
+        winding = winding && cross > 0;
+        area += cross / 2;
+        for (int c = 0; c < 3; ++c) {
+          P x = p[c], y = p[(c + 1) % 3];
+          if (y < x) std::swap(x, y);
+          ++edges[{x, y}];
+        }
+      }
+    }
+    bool conforming = true;
+    for (const auto& entry : edges) {
+      const P& p = entry.first.first;
+      const P& q = entry.first.second;
+      bool boundary = (p[0] == q[0] && (p[0] == 0 || p[0] == 1)) ||
+                      (p[1] == q[1] && (p[1] == 0 || p[1] == 1));
+      conforming = conforming && entry.second == (boundary ? 1 : 2);
+    }
+    for (size_t i = 0; i < a.pos.size() / 3; ++i)
+      interpolated = interpolated && uv[2 * i] == 5 + a.pos[3 * i] && uv[2 * i + 1] == a.pos[3 * i + 1] &&
+                     vc[3 * i] == a.pos[3 * i] && vc[3 * i + 1] == a.pos[3 * i + 1] && vc[3 * i + 2] == 0.5f;
+    check(conforming && winding && std::fabs(area - 1) < 1e-9,
+          "13.3 material/UV seam edges conform, positive winding and area preserved");
+    check(interpolated, "13.4 midpoint UV and linear vertex colors interpolate with positions");
+
+    std::fill(rgb.begin(), rgb.end(), uint8_t{255});
+    auto flat = original;
+    std::vector<float> flat_uv = {0, 0, 1, 0, 0, 1};
+    auto uniform = refine_texture_meshes({{&flat, &flat_uv, &empty_colors, &sampler}});
+    check(uniform.added == 0 && !uniform.limited && flat.idx == original.idx,
+          "13.5 constant texture does not inflate geometry");
+
+    // A coarse square exercises refinement and exact source-color preservation.
+    std::vector<uint8_t> quadrant(32 * 32 * 3);
+    const uint8_t colors[4][3] = {{255, 0, 0}, {0, 255, 0}, {0, 0, 255}, {255, 255, 255}};
+    for (int y = 0; y < 32; ++y)
+      for (int x = 0; x < 32; ++x)
+        for (int c = 0; c < 3; ++c)
+          quadrant[3 * (y * 32 + x) + c] = colors[(y / 16) * 2 + x / 16][c];
+    GlbBuilder g;
+    int pa = g.pos_acc({0, 0, 0, 0.1f, 0, 0, 0, 0.1f, 0, 0.1f, 0.1f, 0});
+    int ua = g.uv_acc({5, 0, 6, 0, 5, 1, 6, 1});
+    int ia = g.idx_acc({0, 1, 2, 1, 3, 2});
+    int tx = g.texture(g.image(make_png(32, 32, quadrant)));
+    int mt = g.mat_texture(1, 1, 1, 1, tx);
+    g.add_mesh("[{\"attributes\":{\"POSITION\":" + std::to_string(pa) +
+               ",\"TEXCOORD_0\":" + std::to_string(ua) + "},\"indices\":" +
+               std::to_string(ia) + ",\"material\":" + std::to_string(mt) + "}]", "detail");
+    auto glb = g.build(node_leaf(0), "[0]");
+    auto converted = run_glb(glb);
+    check(converted.has_value(), "13.6 coarse textured square converts", converted ? "" : converted.error().message());
+    if (converted) {
+      const auto& rep = converted.value().report;
+      std::set<std::string> palette;
+      for (const auto& slot : rep["filament_slots"]) palette.insert(slot["color"].get<std::string>());
+      check(rep["total_triangles"].get<int>() > 2 &&
+                palette == std::set<std::string>{"#FF0000", "#00FF00", "#0000FF", "#FFFFFF"},
+            "13.7 refinement preserves exactly the four source colors without a palette cap");
+      auto doc = load_buffer(tmp + "/detail.3mf", converted.value().data);
+      if (doc) {
+        auto tris = object_triangles(doc.value(), "3D/Objects/detail.model");
+        auto paint = object_paint_colors(doc.value(), "3D/Objects/detail.model");
+        int default_slot = std::stoi(object_extruder(doc.value()));
+        bool valid = paint.size() == tris.size();
+        for (const auto& color : paint) {
+          int slot = color.empty() ? default_slot : parse_paint_color(color);
+          valid = valid && slot >= 1 && static_cast<size_t>(slot) <= rep["filament_slots"].size();
+        }
+        check(valid, "13.8 exported triangles reference valid retained color slots");
+        auto again = run_glb(glb);
+        auto doc2 = again ? load_buffer(tmp + "/detail_again.3mf", again.value().data)
+                          : u1c::Result<u1c::ThreemfDoc>(u1c::fail(again.error()));
+        check(doc2 && same_entries(doc.value(), doc2.value()), "13.9 subdivision and palette are deterministic");
+      } else {
+        check(false, "13.8 exported geometry loads", doc.error().message());
+      }
+    }
+    auto disabled = run_glb(glb, u1c::Json{{"paint_textures", false}});
+    check(disabled && disabled.value().report["total_triangles"] == 2,
+          "13.10 disabled texture painting preserves coarse geometry");
   }
 
   if (g_failed) {

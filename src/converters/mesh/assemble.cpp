@@ -1428,10 +1428,8 @@ Result<Json> assemble(const Scene& sc, const ThreemfOutput& output,
   }
 
   // Filament plan: exact dedup of model colors (first-seen order) ->
-  // align_count (when > target slot count, greedy color clustering + forced
-  // merges, thresholds from the rules table; N <= M passes 1:1 straight
-  // through). Target = max_colors (the GLB front end's color cap, default
-  // 32) or the template slot count (other front ends -- behavior unchanged).
+  // GLB retains the first max_colors entries and maps only overflow to nearest.
+  // Other front ends retain template-based color clustering.
   // Painted assets (non-empty tri_paint) contribute their dominant palette
   // color instead of the flat factor color; the rest of the palette joins the
   // same dedup right after (fixed pass order -> deterministic)
@@ -1467,8 +1465,10 @@ Result<Json> assemble(const Scene& sc, const ThreemfOutput& output,
     slot.color = distinct_colors[k];
   }
   const int target_m = sc.max_colors > 0 ? sc.max_colors : template_m;
-  fil::FilamentPlan plan = fil::align_count(slots, target_m, rules.cluster_max_delta_e);
-  std::vector<int> src_to_out(plan.slots.empty() ? 0 : slots.size(), 0);
+  fil::FilamentPlan plan = sc.max_colors > 0
+                              ? fil::select_count(slots, target_m)
+                              : fil::align_count(slots, target_m, rules.cluster_max_delta_e);
+  std::vector<int> src_to_out(plan.slots.size() > 0 ? slots.size() : 0, 0);
   for (size_t o = 0; o < plan.groups.size(); ++o)
     for (int s : plan.groups[o]) src_to_out[static_cast<size_t>(s)] = static_cast<int>(o);
   // Palette index -> 1-based output slot; painted part default = its dominant

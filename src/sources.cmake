@@ -42,6 +42,7 @@ set(U1C_SRC_CONV_STL
 set(U1C_SRC_CONV_GLB
   ${CMAKE_CURRENT_LIST_DIR}/converters/glb/glb.cpp
   ${CMAKE_CURRENT_LIST_DIR}/converters/glb/image.cpp
+  ${CMAKE_CURRENT_LIST_DIR}/converters/glb/refine.cpp
   ${CMAKE_CURRENT_LIST_DIR}/converters/glb/paint.cpp)
 
 set(U1C_SRC_CONV_THREEMF
