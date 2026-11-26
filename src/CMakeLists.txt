@@ -1,4 +1,4 @@
-# Kernel 10 targets self-managed - the root CMakeLists.txt mounts this file via
+# Kernel 9 targets self-managed - the root CMakeLists.txt mounts this file via
 # add_subdirectory(src) after third_party. Feature toggles (U1C_FEATURE_*) and the
 # derivation of per-artifact toggle defaults live at the root; layered trimming
 # lives here: conv_mesh with STL/MESH/GLB, conv_stl with STL, conv_glb with GLB,
@@ -12,8 +12,9 @@
 #   u1c_conv_glb ── GLB file/in-memory front end (links conv_mesh; parser layer is the vendored cgltf single header,
 #                  #define CGLTF_IMPLEMENTATION compiled into this target, no separate third-party target)
 #   u1c_conv_threemf ── 3MF→3MF migration pipeline (peer of stl/mesh, no cross-links)
-#   u1c_converters ── registry (centralized switch)
-#   u1c_engine ── api/sessions (sessions; not built under STL_ONLY)
+#   u1c_engine ── api/sessions (sessions; also the C++ surface link hub — bridges
+#                  linking only u1c_engine get the feature-trimmed conv front ends)
+#   (no registry layer: bridges call the conv front ends directly)
 # STL_ONLY trimming basis = link closure of stl_to_3mf: u1c_engine is the only
 # trimmable layer (api/sessions is referenced only by the pyd and CLI migration
 # paths). Source lists live in sources.cmake (shared with U1C_MONOLITH mode).
@@ -95,31 +96,21 @@ if(U1C_FEATURE_CONVERT)
     PUBLIC u1c_conv_mesh u1c_template_gen u1c_config_modifier)
 endif()
 
-# ── converters: registry (centralized switch; unified dispatch of Kind::Stl/Threemf).
-# Always built (the bridge's unified mount point); switch cases #if per feature -
-# the feature macros' only kernel-side landing spot.
-add_library(u1c_converters STATIC ${U1C_SRC_CONVERTERS})
-u1c_target(u1c_converters)
-target_compile_definitions(u1c_converters PRIVATE
-  U1C_FEATURE_STL=$<BOOL:${U1C_FEATURE_STL}>
-  U1C_FEATURE_GLB=$<BOOL:${U1C_FEATURE_GLB}>
-  U1C_FEATURE_CONVERT=$<BOOL:${U1C_FEATURE_CONVERT}>)
-if(U1C_FEATURE_MESH)
-  target_link_libraries(u1c_converters PUBLIC u1c_conv_mesh)  # mesh direct-call surface bypasses conv_stl
-endif()
-if(U1C_FEATURE_STL)
-  target_link_libraries(u1c_converters PUBLIC u1c_conv_stl)
-endif()
-if(U1C_FEATURE_GLB)
-  target_link_libraries(u1c_converters PUBLIC u1c_conv_glb)
-endif()
-if(U1C_FEATURE_CONVERT)
-  target_link_libraries(u1c_converters PUBLIC u1c_conv_threemf)
-endif()
-
-# ── engine: 12 session functions (api/sessions; the bridge links only here)
+# ── engine: 12 session functions (api/sessions). Also the C++ surface link
+#    hub: PUBLIC-linking the feature-trimmed conv front ends lets bridges
+#    (pyd / CLI / C++ hosts) resolve the whole conv layer by linking only
+#    u1c_engine.
 if(U1C_FEATURE_CONVERT)
   add_library(u1c_engine STATIC ${U1C_SRC_ENGINE})
   u1c_target(u1c_engine)
-  target_link_libraries(u1c_engine PUBLIC u1c_converters)
+  target_link_libraries(u1c_engine PUBLIC u1c_conv_threemf)
+  if(U1C_FEATURE_MESH)
+    target_link_libraries(u1c_engine PUBLIC u1c_conv_mesh)
+  endif()
+  if(U1C_FEATURE_STL)
+    target_link_libraries(u1c_engine PUBLIC u1c_conv_stl)
+  endif()
+  if(U1C_FEATURE_GLB)
+    target_link_libraries(u1c_engine PUBLIC u1c_conv_glb)
+  endif()
 endif()

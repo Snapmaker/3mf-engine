@@ -83,6 +83,7 @@
 #include <functional>
 #include <map>
 #include <optional>
+#include <set>
 #include <string>
 #include <vector>
 
@@ -211,13 +212,6 @@ std::string uuid_of(const std::string& seed) {
 namespace {  // (continued)
 
 // ---- settings resolution (reuses the kernel preset tables; touching assets -> requires u1c::init) ----------------
-
-// Chain-default layer-height baseline (assembly artifact contract: always
-// writes 0.08 after the process chain, an e2e/golden assertion face -- the
-// user's layer height is an ordinary process key that directly overwrites
-// the baseline in the later override section; layer height no longer has a
-// Settings slot)
-constexpr const char* kChainLayerHeight = "0.08";
 
 struct ResolvedSettings {
   mpres::MachinePreset machine;
@@ -657,14 +651,27 @@ std::vector<ObjectGroup> expand_scene(const Scene& sc, const TreeInfo& info) {
 
 // ---- Object file generation (mesh bodies encoded directly) --------------------------------------------
 
+// Face-paint side input of build_object_xml: tri carries per kept-triangle
+// palette indices (AssetEntry.tri_paint), lut maps palette index -> 1-based
+// output filament slot; triangles whose slot equals default_slot omit the
+// attribute (Orca state 0 = follow the part's extruder -- byte-stable and
+// smaller than writing every triangle).
+struct ObjectPaint {
+  const std::vector<uint8_t>* tri = nullptr;
+  const std::vector<int>* lut = nullptr;  // palette index -> 1-based output slot
+  uint8_t default_slot = 0;
+};
+
 /**
  * Object file 3D/Objects/<stem>.model: single-asset mesh body.
  * @param vid part object id (globally unique; component objectid / model_settings part id
  *            correspond to it -- Orca matches volume metadata on this)
+ * @param paint face-paint side input; nullptr = unpainted (old byte form)
  * @return XML text (hand-written form: 1-space indent per level, vertices %.9g, trailing newline)
  */
 std::string build_object_xml(const AssetEntry& mo, const ParsedStl& ps,
-                             const std::string& unit, size_t vid) {
+                             const std::string& unit, size_t vid,
+                             const ObjectPaint* paint = nullptr) {
   const Mesh& mesh = ps.mesh;
   size_t nt = mesh.idx.size() / 3;
   std::string xml;
@@ -682,7 +689,16 @@ std::string build_object_xml(const AssetEntry& mo, const ParsedStl& ps,
   const uint32_t* t = mesh.idx.data();
   for (size_t k = 0; k < nt; ++k, t += 3) {
     xml += "     <triangle v1=\"" + std::to_string(t[0]) + "\" v2=\"" + std::to_string(t[1]) +
-           "\" v3=\"" + std::to_string(t[2]) + "\"/>\n";
+           "\" v3=\"" + std::to_string(t[2]) + "\"";
+    if (paint && paint->tri && k < paint->tri->size() &&
+        static_cast<size_t>((*paint->tri)[k]) < paint->lut->size()) {
+      int slot = (*paint->lut)[(*paint->tri)[k]];
+      if (slot != paint->default_slot) {
+        std::string code = paint_color_of(slot);
+        if (!code.empty()) xml += " paint_color=\"" + code + "\"";
+      }
+    }
+    xml += "/>\n";
   }
   xml += "    </triangles>\n   </mesh>\n  </object>\n </resources>\n <build/>\n</model>\n";
   return xml;
@@ -978,6 +994,30 @@ void plate_area_of(const Json& cfg, double bb[4], double center[2], bool& ok) {
 
 }  // namespace
 
+bool printable_volume_of(const std::string& nozzle, double size[3]) {
+  const mpres::MachinePreset machine = mpres::variant_for_nozzle(mpres::norm_nozzle(nozzle));
+  double bb[4], center[2];
+  bool ok = false;
+  plate_area_of(machine.config, bb, center, ok);
+  const Json* height = jget(machine.config, "printable_height");
+  if (!ok || !height) return false;
+  double z = 0;
+  if (height->is_number()) {
+    z = height->get<double>();
+  } else if (height->is_string()) {
+    try {
+      z = std::stod(height->get_ref<const std::string&>());
+    } catch (const std::exception&) {
+      return false;
+    }
+  }
+  if (!(z > 0)) return false;
+  size[0] = bb[2] - bb[0];
+  size[1] = bb[3] - bb[1];
+  size[2] = z;
+  return true;
+}
+
 // ---- settings parsing (shared by manifest settings and in-memory mesh/glb options) ------------
 
 namespace {
@@ -1161,6 +1201,41 @@ constexpr const char* kRootRelsXml =
     "microsoft.com/3dmanufacturing/2013/01/3dmodel\"/>\n"
     "</Relationships>";
 
+// ---- Orca paint_color encoding (whole-triangle unsplit form) ------------------------------
+
+std::string paint_color_of(int slot_1based) {
+  int n = slot_1based;
+  if (n < 1 || n > 255) return std::string();
+  if (n == 1) return "4";
+  if (n == 2) return "8";
+  int v = n - 3;  // base-15 payload: terminal chunk + F continuation chunks
+  std::string s(1, "0123456789ABCDEF"[v % 15]);
+  s.append(static_cast<size_t>(v / 15), 'F');
+  s += 'C';
+  return s;
+}
+
+int parse_paint_color(const std::string& hex) {
+  if (hex.empty()) return 0;
+  auto digit = [](char ch) -> int {
+    return ch >= '0' && ch <= '9' ? ch - '0' : ch >= 'A' && ch <= 'F' ? ch - 'A' + 10 : -1;
+  };
+  if (hex.size() == 1) {
+    if (hex == "4") return 1;
+    if (hex == "8") return 2;
+    return 0;
+  }
+  // Chain form: [terminal 0-E][F...][C]; a terminal F would be ambiguous and
+  // is never produced (encode emits at most chunk E as the terminal digit)
+  if (hex.back() != 'C') return 0;
+  int d = digit(hex[0]);
+  if (d < 0 || d > 14) return 0;
+  for (size_t i = 1; i + 1 < hex.size(); ++i)
+    if (hex[i] != 'F') return 0;
+  long long n = 3 + 15LL * static_cast<long long>(hex.size() - 2) + d;
+  return n >= 1 && n <= 255 ? static_cast<int>(n) : 0;
+}
+
 // ---- Assembly core (steps 3-9, shared by the manifest path and the in-memory mesh path) ---------------------
 
 Result<Json> assemble(const Scene& sc, const std::string& out,
@@ -1219,7 +1294,6 @@ Result<Json> assemble(const Scene& sc, const std::string& out,
   Json out_cfg = template_cfg;
   mpres::apply_machine_overlay(out_cfg, res.machine);
   ppres::apply_process_overlay(out_cfg, *res.process);
-  out_cfg["layer_height"] = kChainLayerHeight;  // chain-default baseline, overwritten in place to keep the key position
   Json base_cfg = out_cfg;  // baseline snapshot = before overrides (write_diff's override branch compares out vs base; see process_diff_keys)
   // Flat process-key overrides (role-less keys in settings, layer_height
   // included): written key by key -- not via overlay_chain (that skips keys
@@ -1236,28 +1310,48 @@ Result<Json> assemble(const Scene& sc, const std::string& out,
   }
 
   // Filament plan: exact dedup of model colors (first-seen order) ->
-  // align_count (when > target slot count, greedy color clustering + forced
-  // merges, thresholds from the rules table; N <= M passes 1:1 straight
-  // through). Target = max_colors (the GLB front end's color cap, default
-  // 32) or the template slot count (other front ends -- behavior unchanged)
+  // GLB retains the first max_colors entries and maps only overflow to nearest.
+  // Other front ends retain template-based color clustering.
+  // Painted assets (non-empty tri_paint) contribute their dominant palette
+  // color instead of the flat factor color; the rest of the palette joins the
+  // same dedup right after (fixed pass order -> deterministic)
   std::vector<std::string> distinct_colors;                  // first-seen order (uppercase #RRGGBB)
   std::vector<int> model_color_slot(sc.assets.size(), 0);
-  for (size_t i = 0; i < sc.assets.size(); ++i) {
-    std::string color = fil::normalize_color(sc.assets[i].color);
+  auto distinct_of = [&distinct_colors](const std::string& color) {
     size_t slot = std::find(distinct_colors.begin(), distinct_colors.end(), color) -
                   distinct_colors.begin();
     if (slot == distinct_colors.size()) distinct_colors.push_back(color);
-    model_color_slot[i] = static_cast<int>(slot);
+    return static_cast<int>(slot);
+  };
+  bool has_paint = false;
+  for (size_t i = 0; i < sc.assets.size(); ++i) {
+    const AssetEntry& e = sc.assets[i];
+    bool painted = !e.tri_paint.empty() && e.paint_default >= 0 &&
+                   static_cast<size_t>(e.paint_default) < sc.paint_palette.size();
+    has_paint = has_paint || painted;
+    model_color_slot[i] = distinct_of(fil::normalize_color(
+        painted ? sc.paint_palette[static_cast<size_t>(e.paint_default)] : e.color));
   }
+  std::vector<int> paint_lut(sc.paint_palette.size(), 0);  // palette -> distinct color slot
+  if (has_paint)  // all-palette participation; with no painted asset left (overrides) the palette stays out entirely
+    for (size_t p = 0; p < sc.paint_palette.size(); ++p)
+      paint_lut[p] = distinct_of(fil::normalize_color(sc.paint_palette[p]));
   std::vector<fil::SourceSlot> slots;
   slots.reserve(distinct_colors.size());
   for (size_t k = 0; k < distinct_colors.size(); ++k)
     slots.push_back(fil::SourceSlot{static_cast<int>(k), "PLA", "PLA", "PLA", distinct_colors[k]});
   const int target_m = sc.max_colors > 0 ? sc.max_colors : template_m;
-  fil::FilamentPlan plan = fil::align_count(slots, target_m, rules.cluster_max_delta_e);
+  fil::FilamentPlan plan = sc.max_colors > 0
+                              ? fil::select_count(slots, target_m)
+                              : fil::align_count(slots, target_m, rules.cluster_max_delta_e);
   std::vector<int> src_to_out(plan.slots.size() > 0 ? slots.size() : 0, 0);
   for (size_t o = 0; o < plan.groups.size(); ++o)
     for (int s : plan.groups[o]) src_to_out[static_cast<size_t>(s)] = static_cast<int>(o);
+  // Palette index -> 1-based output slot; painted part default = its dominant
+  // palette color's slot (model_settings extruder and the paint_color default
+  // therefore always agree)
+  for (size_t p = 0; p < paint_lut.size(); ++p)
+    paint_lut[p] = src_to_out[static_cast<size_t>(paint_lut[p])] + 1;
 
   std::vector<std::string> preset_ids(plan.out_count, res.filament_id);
   if (Result<void> applied = fil::apply_filaments(out_cfg, plan, &preset_ids, rules,
@@ -1273,6 +1367,9 @@ Result<Json> assemble(const Scene& sc, const std::string& out,
   std::map<std::string, int> stem_used;
   std::vector<std::string> stems(n), displays(n), obj_xml(n);
   std::vector<ParsedStl> parsed(n);
+  std::vector<ObjectPaint> paints(n);
+  std::vector<int> paint_color_count(n, 0);  // distinct output slots used per painted asset
+  std::set<int> paint_used_slots;            // union over painted assets (report only)
   Json models_rep = Json::array();
   long long total_triangles = 0;
   for (size_t i = 0; i < n; ++i) {
@@ -1281,9 +1378,23 @@ Result<Json> assemble(const Scene& sc, const std::string& out,
     if (!mesh_r) return fail(mesh_r.error());
     parsed[i] = std::move(mesh_r.value());
 
+    if (!mo.tri_paint.empty() && mo.paint_default >= 0 &&
+        static_cast<size_t>(mo.paint_default) < sc.paint_palette.size()) {
+      paints[i].tri = &mo.tri_paint;
+      paints[i].lut = &paint_lut;
+      paints[i].default_slot =
+          static_cast<uint8_t>(src_to_out[static_cast<size_t>(model_color_slot[i])] + 1);
+      std::set<int> used;
+      for (uint8_t p : mo.tri_paint)
+        if (static_cast<size_t>(p) < paint_lut.size()) used.insert(paint_lut[p]);
+      paint_color_count[i] = static_cast<int>(used.size());
+      paint_used_slots.insert(used.begin(), used.end());
+    }
+
     displays[i] = display_name_of(mo.name);
     stems[i] = stem_of(displays[i], stem_used);
-    obj_xml[i] = build_object_xml(mo, parsed[i], sc.unit, 2 + i);
+    obj_xml[i] = build_object_xml(mo, parsed[i], sc.unit, 2 + i,
+                                  paints[i].tri ? &paints[i] : nullptr);
     total_triangles += static_cast<long long>(parsed[i].mesh.idx.size() / 3);
   }
 
@@ -1443,7 +1554,7 @@ Result<Json> assemble(const Scene& sc, const std::string& out,
     sj["machine_id"] = res.machine.id;
     sj["filament_preset"] = res.filament_id;
     sj["process_preset"] = res.process->id;
-    sj["layer_height"] = kChainLayerHeight;  // baseline echo
+    sj["layer_height"] = base_cfg.at("layer_height");  // selected process preset baseline
     // Flat process-key echo (verbatim after validation; a user-supplied
     // layer_height overwrites the baseline value here)
     for (const auto& kv : sc.settings.overrides) sj[kv.first] = kv.second;
@@ -1467,6 +1578,8 @@ Result<Json> assemble(const Scene& sc, const std::string& out,
     row["extruder"] = src_to_out[static_cast<size_t>(model_color_slot[i])];
     row["file"] = "3D/Objects/" + stems[i] + ".model";
     row["instances"] = instance_count[i];
+    if (paints[i].tri)  // painted assets only (key absent = unpainted, old shape)
+      row["paint_colors"] = paint_color_count[i];
     models_rep.push_back(std::move(row));
   }
   rep["models"] = std::move(models_rep);
@@ -1578,6 +1691,17 @@ Result<Json> assemble(const Scene& sc, const std::string& out,
     ca["forced"] = plan.forced;
     ca["merges"] = plan.merges;
     rep["count_align"] = std::move(ca);
+  }
+  if (has_paint) {  // face-paint summary (painted GLB assets; absent otherwise)
+    Json pa = Json::object();
+    pa["assets"] = static_cast<int>(std::count_if(
+        paints.begin(), paints.end(), [](const ObjectPaint& p) { return p.tri != nullptr; }));
+    pa["palette"] = static_cast<int>(sc.paint_palette.size());
+    Json used = Json::array();
+    for (int s : paint_used_slots) used.push_back(s);
+    pa["used_slots"] = std::move(used);
+    pa["clamped"] = plan.forced;  // forced merges beyond the ΔE threshold hit the slot cap
+    rep["paint"] = std::move(pa);
   }
   rep["total_triangles"] = total_triangles;
   rep["diff_to_system"] = std::move(diff);

@@ -342,13 +342,14 @@ fil::FilamentPlan build_plan(ConversionContext& ctx) {
   return plan;
 }
 
-Result<Json> convert(ConversionContext& ctx, const std::string& out_path) {
+Result<Json> convert(ConversionContext& ctx, const std::string& out_path,
+                     std::vector<uint8_t>* out_buf) {
   const Rules& rules = ctx.rules;
   Json events = Json::array();
   Json report = Json::object();
-  report["source"] = ctx.source_path;
+  if (!ctx.source_path.empty()) report["source"] = ctx.source_path;
   report["template"] = ctx.template_path;
-  report["output"] = out_path;
+  report["output"] = out_buf ? "<memory>" : out_path;
 
   ThreemfDoc out_doc;
   out_doc.entries = ctx.template_doc->entries;  // dict(shallow copy) semantics: entry-table snapshot
@@ -414,8 +415,9 @@ Result<Json> convert(ConversionContext& ctx, const std::string& out_path) {
   // (2) Process migration (14.3 / 14.7): whitelist table ∩ source definitions;
   // baseline = template + machine chain + process chain
   CraftPlan craft_plan = collect_craft_keys(ctx.source_cfg, rules);
+  scope_craft_plan(craft_plan, ctx.source_cfg, ctx.craft_mode, ctx.warnings);
   std::vector<FieldDiff> diffs = migrate_craft(ctx.source_cfg, base_cfg, out_cfg, craft_plan);
-  // (2¼) User pass-through overrides (Request process keys): written
+  // (2¼) User pass-through overrides (ThreemfRequest process keys): written
   // key-by-key after process migration, last writer wins (overriding the
   // migrated value; base_cfg is an independent snapshot, unpolluted — the
   // write_diff override branch compares out-after-override vs
@@ -585,9 +587,14 @@ Result<Json> convert(ConversionContext& ctx, const std::string& out_path) {
     }
   }
 
-  // (4) Write back the config and package
+  // (4) Write back the config and package (in-memory pack when out_buf is set --
+  // same artifact bytes as the on-disk save; ThreemfDoc::save = pack + write file)
   out_doc.set_json("Metadata/project_settings.config", out_cfg);
-  if (Result<void> saved = out_doc.save(out_path); !saved) return fail(saved.error());
+  if (out_buf) {
+    Result<std::vector<uint8_t>> packed = out_doc.pack();
+    if (!packed) return fail(packed.error());
+    *out_buf = std::move(packed.value());
+  } else if (Result<void> saved = out_doc.save(out_path); !saved) return fail(saved.error());
   report["events"] = std::move(events);
   report["warnings"] = ctx.warnings;
   return report;

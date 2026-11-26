@@ -52,6 +52,9 @@ std::vector<SourceSlot> analyze_source(const Json& cfg, const Rules& rules);
 FilamentPlan align_count(const std::vector<SourceSlot>& slots, int target_m,
                          double max_delta_e);
 
+/** @brief Keep the first target_m colors; map overflow to the nearest retained color without threshold clustering. */
+FilamentPlan select_count(const std::vector<SourceSlot>& slots, int target_m);
+
 // ── preset-driven generation (14.5) ──────────────────────────────────────
 
 // Fine-grained subtype exact match / category default + machine → U1 system

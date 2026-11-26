@@ -25,6 +25,7 @@ enum class ErrKind {
   Init,             // Assets missing/load failure (deployment level; stays in throw form, caught by the funnel)
   Io,               // Output read/write failure
   Internal,         // Internal error (catch-all for std::exception etc. caught by the funnel)
+  GlbColorLimitExceeded,  // GLB input contains more than 64 distinct sampled RGB colors
 };
 
 struct Error {

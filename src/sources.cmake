@@ -40,7 +40,10 @@ set(U1C_SRC_CONV_STL
   ${CMAKE_CURRENT_LIST_DIR}/converters/stl/stl.cpp)
 
 set(U1C_SRC_CONV_GLB
-  ${CMAKE_CURRENT_LIST_DIR}/converters/glb/glb.cpp)
+  ${CMAKE_CURRENT_LIST_DIR}/converters/glb/glb.cpp
+  ${CMAKE_CURRENT_LIST_DIR}/converters/glb/image.cpp
+  ${CMAKE_CURRENT_LIST_DIR}/converters/glb/refine.cpp
+  ${CMAKE_CURRENT_LIST_DIR}/converters/glb/paint.cpp)
 
 set(U1C_SRC_CONV_THREEMF
   ${CMAKE_CURRENT_LIST_DIR}/converters/threemf/apply_overrides.cpp
@@ -48,9 +51,6 @@ set(U1C_SRC_CONV_THREEMF
   ${CMAKE_CURRENT_LIST_DIR}/converters/threemf/geometry.cpp
   ${CMAKE_CURRENT_LIST_DIR}/converters/threemf/pipeline.cpp
   ${CMAKE_CURRENT_LIST_DIR}/converters/threemf/single_shot.cpp)
-
-set(U1C_SRC_CONVERTERS
-  ${CMAKE_CURRENT_LIST_DIR}/converters/converters.cpp)
 
 set(U1C_SRC_ENGINE
   ${CMAKE_CURRENT_LIST_DIR}/engine/api.cpp

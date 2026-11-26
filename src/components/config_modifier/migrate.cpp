@@ -160,6 +160,42 @@ CraftPlan collect_craft_keys(const Json& source_cfg, const Rules& rules) {
   return plan;
 }
 
+void scope_craft_plan(CraftPlan& plan, const Json& source_cfg, CraftMode mode,
+                      std::vector<std::string>& warnings) {
+  if (mode == CraftMode::Full) return;
+  std::set<std::string> modified;
+  if (mode == CraftMode::Modified) {
+    // Entry 0 is the process list (later entries: per-filament, then printer)
+    auto it = source_cfg.find("different_settings_to_system");
+    const Json* list = nullptr;
+    if (it != source_cfg.end()) {
+      if (it->is_string()) list = &*it;
+      else if (it->is_array() && !it->empty() && (*it)[0].is_string()) list = &(*it)[0];
+    }
+    if (!list) {
+      warnings.push_back(
+          "source has no different_settings_to_system; no process values were migrated");
+    } else {
+      const std::string& text = list->get_ref<const std::string&>();
+      for (size_t b = 0; b <= text.size();) {
+        size_t e = std::min(text.find(';', b), text.size());
+        if (e > b) modified.insert(text.substr(b, e - b));
+        b = e + 1;
+      }
+    }
+  }
+  std::vector<CraftKey> kept;
+  std::vector<std::string> dropped;
+  for (const CraftKey& ck : plan.keys) {
+    if (modified.count(ck.source_key) || modified.count(ck.target_key))
+      kept.push_back(ck);
+    else
+      dropped.push_back(ck.source_key);
+  }
+  plan.keys = std::move(kept);
+  if (!dropped.empty()) plan.skipped.emplace_back("outside conversion_mode", std::move(dropped));
+}
+
 FieldDiff apply_field(const FieldRule& rule, const Json& source, const Json& tmpl,
                       const std::string& source_key) {
   const std::string key = source_key.empty() ? rule.name : source_key;

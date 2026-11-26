@@ -28,10 +28,9 @@ endif()
 # ---------------------------------------------------------------- build configuration
 # Feature assembly (R1): STL→3MF / in-memory mesh→3MF / GLB→3MF / u1-convert 3MF
 # migration are four feature units that can be cmake-configured and released
-# independently. Feature #ifdefs are allowed in only three places (red line):
-# registry switch cases (converters.cpp) / the bridge export surface (the
-# mounting repo's bindings) / CLI subcommand dispatch (mounting repo) - zero
-# ifdef in kernel function bodies.
+# independently. Feature #ifdefs are allowed in only two places (red line):
+# the bridge export surface (the mounting repo's bindings) / CLI subcommand
+# dispatch (mounting repo) - zero ifdef anywhere in the kernel tree.
 # Assembly results:
 # - CONVERT=OFF → u1c_conv_threemf/u1c_engine not built; u1c_tests (migrate/
 #   geometry comparison) flips OFF by default (with MESH/GLB on, u1c_mesh_tests/
@@ -40,9 +39,9 @@ endif()
 # - MESH=OFF → conv_mesh compiles without mesh.cpp (the assembly core still
 #   builds with STL/GLB), u1c_mesh_tests not built by default
 # - GLB=OFF → u1c_conv_glb not built, u1c_glb_tests not built by default
-option(U1C_FEATURE_STL     "STL→3MF feature (conv_stl + registry/bridge/CLI STL surface; independently released unit)" ON)
+option(U1C_FEATURE_STL     "STL→3MF feature (conv_stl + bridge/CLI STL surface; independently released unit)" ON)
 option(U1C_FEATURE_MESH    "in-memory mesh→3MF feature (mesh_to_3mf direct-call surface; independently released unit)" ON)
-option(U1C_FEATURE_GLB     "GLB→3MF feature (conv_glb + registry/bridge/CLI GLB surface + embind in-memory surface; independently released unit)" ON)
+option(U1C_FEATURE_GLB     "GLB→3MF feature (conv_glb + bridge/CLI GLB surface + embind in-memory surface; independently released unit)" ON)
 option(U1C_FEATURE_CONVERT "u1-convert 3MF migration feature (conv_threemf + session engine + bridge migration surface; independently released unit)" ON)
 
 # Deprecated compatibility toggle: U1C_STL_ONLY=ON → (STL=ON, MESH=ON, CONVERT=OFF)
@@ -135,9 +134,18 @@ if(NOT U1C_MONOLITH)
   #  projectcore::engine instead of referencing the ten internal targets by name.
   add_library(projectcore_engine INTERFACE)
   add_library(projectcore::engine ALIAS projectcore_engine)
-  set(U1C_AGGREGATE_LIBS u1c_converters u1c_pugixml u1c_miniz yaml-cpp)
+  set(U1C_AGGREGATE_LIBS u1c_pugixml u1c_miniz yaml-cpp)
+  if(U1C_FEATURE_STL)
+    list(APPEND U1C_AGGREGATE_LIBS u1c_conv_stl)
+  endif()
+  if(U1C_FEATURE_GLB)
+    list(APPEND U1C_AGGREGATE_LIBS u1c_conv_glb)
+  endif()
+  if(U1C_FEATURE_MESH)
+    list(APPEND U1C_AGGREGATE_LIBS u1c_conv_mesh)
+  endif()
   if(U1C_FEATURE_CONVERT)
-    list(APPEND U1C_AGGREGATE_LIBS u1c_engine)
+    list(APPEND U1C_AGGREGATE_LIBS u1c_conv_threemf u1c_engine)
   endif()
   target_link_libraries(projectcore_engine INTERFACE ${U1C_AGGREGATE_LIBS})
 endif()

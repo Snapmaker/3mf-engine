@@ -11,7 +11,10 @@
 // category -> filament preset — a machine re-selection resets the process
 // suggestion and per-slot presets, and a category re-selection resets
 // per-slot presets and changes the output slot count, so preset validation
-// must come last.
+// must come last. Two public exits share this body: threemf_to_3mf reads a
+// source path and writes to disk (default output converted_u1.3mf),
+// threemf_to_3mf_buffer reads source_bytes/options and packs in memory
+// (report output = "<memory>", no source key).
 #include "base/threemf.h"
 #include "converters/mesh/assemble.h"  // detail::parse_settings_field (table-driven single-key parsing)
 #include "converters/threemf/apply_overrides.h"
@@ -23,68 +26,160 @@
 
 namespace u1c::conv {
 
-Result<Json> convert_3mf_to_3mf(const Request& req) {
+namespace {
+
+using detail::ThreemfOptions;
+
+/** @return Validated selections and flat process overrides from the options object. */
+Result<ThreemfOptions> parse_options(const Json& options) {
+  if (!options.is_object())
+    return fail(ErrKind::InvalidArgument, "options: must be an object");
+  ThreemfOptions req;
+  Json overrides = Json::object();
+  for (auto it = options.begin(); it != options.end(); ++it) {
+    const std::string& key = it.key();
+    const Json& value = it.value();
+    if (key == "source" || key == "output" || key == "source_bytes")
+      return fail(ErrKind::InvalidArgument,
+                  "options." + key + ": use file path arguments or ThreemfRequest.source_bytes instead");
+    if (key == "template_path" || key == "rules_path" || key == "machine_id" ||
+        key == "process_preset") {
+      if (value.is_null()) continue;
+      if (!value.is_string())
+        return fail(ErrKind::InvalidArgument, "options." + key + ": must be a string");
+      const std::string& text = value.get_ref<const std::string&>();
+      if (key == "template_path") req.template_path = text;
+      else if (key == "rules_path") req.rules_path = text;
+      else if (key == "machine_id") req.machine_id = text;
+      else req.process_preset = text;
+    } else if (key == "filament_overrides") {
+      if (value.is_null()) continue;
+      if (!value.is_object())
+        return fail(ErrKind::InvalidArgument, "options.filament_overrides: must be an object");
+      req.filament_overrides = value;
+    } else if (key == "filament_presets") {
+      if (value.is_null()) continue;
+      if (!value.is_array())
+        return fail(ErrKind::InvalidArgument, "options.filament_presets: must be an array");
+      req.filament_presets = value;
+    } else if (key == "conversion_mode") {
+      if (value.is_null()) continue;
+      const std::string text = value.is_string() ? value.get<std::string>() : std::string();
+      if (text == "system") req.conversion_mode = CraftMode::System;
+      else if (text == "modified") req.conversion_mode = CraftMode::Modified;
+      else if (text == "full") req.conversion_mode = CraftMode::Full;
+      else
+        return fail(ErrKind::InvalidArgument,
+                    "options.conversion_mode: must be one of system, modified, full");
+    } else {
+      overrides[key] = value;
+    }
+  }
+  if (!overrides.empty()) req.overrides = std::move(overrides);
+  return req;
+}
+
+/** @param source_bytes Null for file input; otherwise reads the supplied bytes directly. */
+Result<Json> run_threemf(const ThreemfOptions& req, const std::string& source_path,
+                         const std::string& out_path,
+                         std::vector<uint8_t>* out_buf,
+                         const std::vector<uint8_t>* source_bytes = nullptr) {
+  ConversionContext ctx;
+  ctx.source_path = source_path;
+  ctx.craft_mode = req.conversion_mode;
+  Result<Rules> rules = load_rules(req.rules_path);  // rules before source (error-order contract)
+  if (!rules) return fail(rules.error());
+  ctx.rules = std::move(rules.value());
+  Result<ThreemfDoc> doc = source_bytes
+                               ? ThreemfDoc::load_raw(source_bytes->data(), source_bytes->size())
+                               : ThreemfDoc::load_raw(source_path);
+  if (!doc) return fail(doc.error());
+  if (!doc.value().has(PROJECT_SETTINGS)) {
+    auto report = detail::convert_generic(req, std::move(doc.value()), out_path, out_buf);
+    if (report && !source_path.empty()) report.value()["source"] = source_path;
+    return report;
+  }
+  if (Result<void> opened = pipe::open_source_doc(ctx, std::move(doc.value())); !opened)
+    return fail(opened.error());
+  auto tmpl_r = tgen::load_template(
+      req.template_path.empty() ? std::nullopt : std::optional<std::string>(req.template_path));
+  if (!tmpl_r) return fail(tmpl_r.error());
+  tgen::LoadedTemplate tmpl = std::move(tmpl_r.value());
+  ctx.template_path = std::move(tmpl.path);
+  ctx.template_doc = std::move(tmpl.doc);
+  ctx.template_cfg = std::move(tmpl.cfg);
+  ctx.template_m = tmpl.m;
+  if (req.machine_id) {
+    Result<void> ok = pipe::apply_machine_selection(ctx, *req.machine_id);
+    if (!ok) return fail(ok.error());
+  }
+  if (req.process_preset) {
+    Result<void> ok = pipe::apply_process_selection(ctx, *req.process_preset);
+    if (!ok) return fail(ok.error());
+  }
+  if (req.filament_overrides) {
+    Result<void> ok = pipe::apply_filament_overrides(ctx, *req.filament_overrides);
+    if (!ok) return fail(ok.error());
+  }
+  if (req.filament_presets) {
+    Result<void> ok = pipe::apply_preset_selection(ctx, *req.filament_presets);
+    if (!ok) return fail(ok.error());
+  }
+  // Process key pass-through overrides: parsed and normalized after the
+  // re-selections are applied (fail fast — whitelist/validation errors are
+  // returned before convert, the same error timing as the other
+  // re-selections). Fully table-driven: role-less direct-write keys
+  // (layer_height included) are written directly after migration (see
+  // pipeline); slot keys (nozzle/filament_preset/process_preset) are the
+  // settings-side spelling of request fields — the migration channel takes
+  // re-selections via request fields (machine_id/process_preset/
+  // filament_presets); explicitly rejected
+  if (req.overrides && !req.overrides->empty()) {
+    for (auto it = req.overrides->begin(); it != req.overrides->end(); ++it) {
+      Result<detail::SettingsField> f = detail::parse_settings_field(it.key(), *it);
+      if (!f) return fail(f.error());
+      if (f.value().role.empty())
+        ctx.overrides[it.key()] = std::move(f.value().value);
+      else
+        return fail(ErrKind::InvalidArgument,
+                    "manifest settings." + it.key() +
+                        ": migration-channel machine/preset re-selection goes "
+                        "through request fields (machine_id/process_preset/"
+                        "filament_presets); override keys are not supported");
+    }
+  }
+  Result<Json> report = pipe::convert(ctx, out_path, out_buf);
+  if (report)
+    report.value()["conversion_mode"] = req.conversion_mode == CraftMode::Full       ? "full"
+                                        : req.conversion_mode == CraftMode::Modified ? "modified"
+                                                                                     : "system";
+  return report;
+}
+
+}  // namespace
+
+Result<Json> threemf_to_3mf(const std::string& source_path, const std::string& out_path,
+                           const Json& options) {
   return guarded([&]() -> Result<Json> {
-    ConversionContext ctx;
-    ctx.source_path = req.source;
-    Result<Rules> rules = load_rules(req.rules_path);  // rules before source (error-order contract)
-    if (!rules) return fail(rules.error());
-    ctx.rules = std::move(rules.value());
-    Result<ThreemfDoc> doc = ThreemfDoc::load_raw(req.source);
-    if (!doc) return fail(doc.error());
-    if (!doc.value().has(PROJECT_SETTINGS))  // pure-model/generic 3MF -> assembly path
-      return detail::convert_generic(req, std::move(doc.value()),
-                                     req.output.empty() ? "converted_u1.3mf" : req.output);
-    if (Result<void> opened = pipe::open_source_doc(ctx, std::move(doc.value())); !opened)
-      return fail(opened.error());
-    auto tmpl_r = tgen::load_template(
-        req.template_path.empty() ? std::nullopt : std::optional<std::string>(req.template_path));
-    if (!tmpl_r) return fail(tmpl_r.error());
-    tgen::LoadedTemplate tmpl = std::move(tmpl_r.value());
-    ctx.template_path = std::move(tmpl.path);
-    ctx.template_doc = std::move(tmpl.doc);
-    ctx.template_cfg = std::move(tmpl.cfg);
-    ctx.template_m = tmpl.m;
-    if (req.machine_id) {
-      Result<void> ok = pipe::apply_machine_selection(ctx, *req.machine_id);
-      if (!ok) return fail(ok.error());
-    }
-    if (req.process_preset) {
-      Result<void> ok = pipe::apply_process_selection(ctx, *req.process_preset);
-      if (!ok) return fail(ok.error());
-    }
-    if (req.filament_overrides) {
-      Result<void> ok = pipe::apply_filament_overrides(ctx, *req.filament_overrides);
-      if (!ok) return fail(ok.error());
-    }
-    if (req.filament_presets) {
-      Result<void> ok = pipe::apply_preset_selection(ctx, *req.filament_presets);
-      if (!ok) return fail(ok.error());
-    }
-    // Process key pass-through overrides: parsed and normalized after the
-    // re-selections are applied (fail fast — whitelist/validation errors are
-    // returned before convert, the same error timing as the other
-    // re-selections). Fully table-driven: role-less direct-write keys
-    // (layer_height included) are written directly after migration (see
-    // pipeline); slot keys (nozzle/filament_preset/process_preset) are the
-    // settings-side spelling of request fields — the migration channel takes
-    // re-selections via request fields (machine_id/process_preset/
-    // filament_presets); explicitly rejected
-    if (req.overrides && !req.overrides->empty()) {
-      for (auto it = req.overrides->begin(); it != req.overrides->end(); ++it) {
-        Result<detail::SettingsField> f = detail::parse_settings_field(it.key(), *it);
-        if (!f) return fail(f.error());
-        if (f.value().role.empty())
-          ctx.overrides[it.key()] = std::move(f.value().value);
-        else
-          return fail(ErrKind::InvalidArgument,
-                      "manifest settings." + it.key() +
-                          ": migration-channel machine/preset re-selection goes "
-                          "through request fields (machine_id/process_preset/"
-                          "filament_presets); override keys are not supported");
-      }
-    }
-    return pipe::convert(ctx, req.output.empty() ? "converted_u1.3mf" : req.output);
+    auto parsed = parse_options(options);
+    if (!parsed) return fail(parsed.error());
+    return run_threemf(parsed.value(), source_path,
+                       out_path.empty() ? "converted_u1.3mf" : out_path, nullptr);
+  });
+}
+
+Result<ThreemfBuffer> threemf_to_3mf_buffer(const ThreemfRequest& req) {
+  return guarded([&]() -> Result<ThreemfBuffer> {
+    if (req.source_bytes.empty())
+      return fail(ErrKind::InvalidArgument,
+                  "source_bytes must not be empty");
+    auto options = parse_options(req.options);
+    if (!options) return fail(options.error());
+    std::vector<uint8_t> data;
+    Result<Json> rep = run_threemf(options.value(), std::string(), std::string(), &data,
+                                   &req.source_bytes);
+    if (!rep) return fail(rep.error());
+    return ThreemfBuffer{std::move(rep.value()), std::move(data)};
   });
 }
 

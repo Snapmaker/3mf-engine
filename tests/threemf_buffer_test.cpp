@@ -1,0 +1,439 @@
+// threemf_to_3mf_buffer in-memory output parity (framework-free assert
+// style, same as stl_buffer_test):
+//   1. file entry ≡ buffer entry: identical archive entries (name order +
+//      per-entry bytes) and identical reports except output ("<memory>") and
+//      source (the buffer face reads bytes → no source key);
+//   2. determinism: the same request across calls yields identical entry
+//      bytes (p:UUID is derived from the request content);
+//   3. options validation and file-path rejection on the buffer interface;
+//   4. report shape: output = "<memory>", mode = "generic", no source key;
+//      no artifact written to disk;
+//   5. negatives through the buffer entry: garbage bytes → Threemf("not a
+//      valid 3mf/zip", no path in message); package without a 3D model → Parse.
+// Both generic assembly and migration of its generated project are covered.
+// Usage: u1c_threemf_tests; the asset root defaults to exe/../.. (= repo root).
+#include <cstdio>
+#include <cstring>
+#include <filesystem>
+#include <string>
+#include <vector>
+
+#define WIN32_LEAN_AND_MEAN
+#define NOMINMAX
+#include <windows.h>
+
+#include "base/threemf.h"
+#include "u1c/converters.hpp"  // u1c::conv::threemf_to_3mf(_buffer)
+#include "u1c/error.hpp"
+#include "u1c/u1c.hpp"  // u1c::init
+#include "util/fsio.h"
+
+namespace {
+
+int g_failed = 0;
+
+void check(bool ok, const char* what, const std::string& detail = "") {
+  std::printf("%s %s%s%s\n", ok ? "OK  " : "FAIL", what,
+              detail.empty() ? "" : " — ", detail.c_str());
+  if (!ok) ++g_failed;
+}
+
+std::string exe_dir() {
+  char buf[1024];
+  DWORD n = GetModuleFileNameA(nullptr, buf, sizeof buf);
+  std::string exe(buf, n);
+  size_t pos = exe.find_last_of("\\/");
+  return pos == std::string::npos ? std::string(".") : exe.substr(0, pos);
+}
+
+bool has_dir(const std::string& p) {
+  DWORD a = GetFileAttributesA(p.c_str());
+  return a != INVALID_FILE_ATTRIBUTES && (a & FILE_ATTRIBUTE_DIRECTORY) != 0;
+}
+
+std::string exe_asset_root() {
+  // Two-hop probe: bin/.. with rules/ = standalone repo root; otherwise
+  // bin/../u1c-kernel (mounting-side layout); if neither hits, return the
+  // first hop — init's lazy-loading error message covers it
+  std::string up = exe_dir() + "/..";
+  if (has_dir(up + "/rules")) return up;
+  if (has_dir(up + "/u1c-kernel/rules")) return up + "/u1c-kernel";
+  return up;
+}
+
+std::string exe_presets_dir() {
+  // Preset snapshots are the consumer's responsibility: the mounting-side
+  // layout keeps them at bin/../presets/snapmaker; a standalone borrowed copy
+  // falls back to the default <asset root>/presets/snapmaker — return empty
+  // to use the default
+  std::string p = exe_dir() + "/../presets/snapmaker";
+  return has_dir(p) ? p : "";
+}
+
+template <typename T>
+bool err_is(const u1c::Result<T>& r, u1c::ErrKind k, const char* needle) {
+  return !r && r.error().kind == k && r.error().message.find(needle) != std::string::npos;
+}
+
+// Entry-level archive equality (name order + per-entry bytes; a whole-file
+// comparison would be disturbed by zip's second-resolution timestamps)
+bool same_entries(const u1c::ThreemfDoc& a, const u1c::ThreemfDoc& b) {
+  if (a.entries.size() != b.entries.size()) return false;
+  for (size_t i = 0; i < a.entries.size(); ++i)
+    if (a.entries[i].first != b.entries[i].first || a.entries[i].second != b.entries[i].second)
+      return false;
+  return true;
+}
+
+// Buffer output written to disk then loaded (entry comparison/validity checks all go through ThreemfDoc::load)
+u1c::Result<u1c::ThreemfDoc> load_buffer(const std::string& path,
+                                         const std::vector<uint8_t>& bytes) {
+  if (!u1c::fsio::write_file(
+          path, std::string_view(reinterpret_cast<const char*>(bytes.data()), bytes.size())))
+    return u1c::fail(u1c::ErrKind::Io, "failed to write buffer: " + path);
+  return u1c::ThreemfDoc::load(path);
+}
+
+// File bytes → ThreemfRequest.source_bytes
+std::vector<uint8_t> file_bytes(const std::string& path) {
+  std::string raw;
+  if (!u1c::fsio::read_file(path, raw)) return {};
+  return std::vector<uint8_t>(raw.begin(), raw.end());
+}
+
+// ---- Minimal pure-model 3MF source (constants mirror generic3mf_e2e.py) ----
+
+const char* kCt =
+    "<Types xmlns=\"http://schemas.openxmlformats.org/package/2006/content-types\">"
+    "<Default Extension=\"rels\" ContentType="
+    "\"application/vnd.openxmlformats-package.relationships+xml\"/>"
+    "<Default Extension=\"model\" ContentType="
+    "\"application/vnd.ms-package.3dmanufacturing-3dmodel+xml\"/></Types>";
+const char* kRels =
+    "<Relationships xmlns=\"http://schemas.openxmlformats.org/package/2006/relationships\">"
+    "<Relationship Target=\"/3D/3dmodel.model\" Id=\"rel0\" "
+    "Type=\"http://schemas.microsoft.com/3dmanufacturing/2013/01/3dmodel\"/>"
+    "</Relationships>";
+const double kCubeV[8][3] = {{0, 0, 0}, {10, 0, 0}, {10, 10, 0}, {0, 10, 0},
+                             {0, 0, 10}, {10, 0, 10}, {10, 10, 10}, {0, 10, 10}};
+const int kCubeT[12][3] = {{0, 2, 1}, {0, 3, 2}, {4, 5, 6}, {4, 6, 7}, {0, 1, 5}, {0, 5, 4},
+                           {1, 2, 6}, {1, 6, 5}, {2, 3, 7}, {2, 7, 6}, {3, 0, 4}, {3, 4, 7}};
+
+std::string cube_mesh() {
+  std::string verts;
+  char v[96];
+  for (const auto& p : kCubeV) {
+    std::snprintf(v, sizeof v, "<vertex x=\"%g\" y=\"%g\" z=\"%g\"/>", p[0], p[1], p[2]);
+    verts += v;
+  }
+  std::string tris;
+  char t[64];
+  for (const auto& f : kCubeT) {
+    std::snprintf(t, sizeof t, "<triangle v1=\"%d\" v2=\"%d\" v3=\"%d\"/>", f[0], f[1], f[2]);
+    tris += t;
+  }
+  return "<mesh><vertices>" + verts + "</vertices><triangles>" + tris + "</triangles></mesh>";
+}
+
+std::string wrap_model(const std::string& resources, const std::string& build) {
+  return "<model unit=\"millimeter\" xml:lang=\"en-US\" "
+         "xmlns=\"http://schemas.microsoft.com/3dmanufacturing/core/2015/02\">"
+         "<resources>" +
+         resources + "</resources><build>" + build + "</build></model>";
+}
+
+// [Content_Types] + rels + one model entry, no Metadata/project_settings.config
+// (the generic branch trigger); load_raw is a plain zip read, so assembling
+// via ThreemfDoc needs no extra container entries
+void make_3mf(const std::string& path, const std::string& model_xml, bool with_model = true,
+              bool with_rels = true) {
+  u1c::ThreemfDoc doc;
+  doc.set_text("[Content_Types].xml", kCt);
+  if (with_rels) doc.set_text("_rels/.rels", kRels);
+  if (with_model) doc.set_text("3D/3dmodel.model", model_xml);
+  if (u1c::Result<void> saved = doc.save(path); !saved) {
+    std::printf("FAIL fixture save %s — %s\n", path.c_str(), saved.error().message.c_str());
+    ++g_failed;
+  }
+}
+
+}  // namespace
+
+int main() {
+  u1c::init(exe_asset_root(), exe_presets_dir());
+  namespace fs = std::filesystem;
+  std::string tmp = (fs::temp_directory_path() / "u1c_threemf_buffer_test").string();
+  u1c::fsio::make_dirs(tmp);
+
+  std::string src = tmp + "/src.3mf";
+  make_3mf(src, wrap_model("<object id=\"1\" type=\"model\">" + cube_mesh() + "</object>",
+                           "<item objectid=\"1\"/>"));
+
+  u1c::conv::ThreemfRequest br;
+  br.source_bytes = file_bytes(src);
+
+  // ---- 1. file entry ≡ buffer entry -------------------------------------------------
+  const std::string file_output = tmp + "/out_file.3mf";
+  u1c::Result<u1c::Json> f = u1c::conv::threemf_to_3mf(src, file_output);
+  check(f.has_value(), "1.1 file entry succeeds", f.has_value() ? "" : f.error().message);
+  u1c::Result<u1c::conv::ThreemfBuffer> b = u1c::conv::threemf_to_3mf_buffer(br);
+  check(b.has_value(), "1.2 buffer entry succeeds", b.has_value() ? "" : b.error().message);
+  if (f && b) {
+    u1c::Result<u1c::ThreemfDoc> fd = u1c::ThreemfDoc::load(tmp + "/out_file.3mf");
+    u1c::Result<u1c::ThreemfDoc> bd = load_buffer(tmp + "/out_buf.3mf", b.value().data);
+    check(fd.has_value() && bd.has_value(), "1.3 both artifacts open via ThreemfDoc::load");
+    if (fd && bd) check(same_entries(fd.value(), bd.value()),
+                        "1.4 buffer ≡ file (entry names + per-entry bytes)");
+    u1c::Json frn = f.value();
+    frn["output"] = "<memory>";
+    frn.erase("source");  // bytes input carries no path → the buffer report has no source key
+    check(frn == b.value().report, "1.5 reports equal except output/source");
+  }
+
+  // ---- 2. determinism -----------------------------------------------------------------
+  {
+    u1c::Result<u1c::conv::ThreemfBuffer> b2 = u1c::conv::threemf_to_3mf_buffer(br);
+    check(b2.has_value(), "2.1 second buffer call succeeds", b2.has_value() ? "" : b2.error().message);
+    if (b && b2) {
+      u1c::Result<u1c::ThreemfDoc> d1 = load_buffer(tmp + "/det1.3mf", b.value().data);
+      u1c::Result<u1c::ThreemfDoc> d2 = load_buffer(tmp + "/det2.3mf", b2.value().data);
+      check(d1 && d2 && same_entries(d1.value(), d2.value()),
+            "2.2 same request → identical entry bytes");
+    }
+  }
+
+  // ---- 3. options validation -----------------------------------------------------------
+  {
+    auto rejects = [&](const u1c::Json& options, const char* needle, const char* label) {
+      u1c::conv::ThreemfRequest bad = br;
+      bad.options = options;
+      auto buffer_error = u1c::conv::threemf_to_3mf_buffer(bad);
+      auto file_error = u1c::conv::threemf_to_3mf(src, tmp + "/x.3mf", options);
+      check(err_is(buffer_error, u1c::ErrKind::InvalidArgument, needle) &&
+                !file_error && file_error.error().kind == buffer_error.error().kind &&
+                file_error.error().message == buffer_error.error().message, label);
+    };
+    rejects(u1c::Json{{"output", tmp + "/x.3mf"}}, "options.output",
+            "3.1 buffer rejects output paths in options");
+    rejects(u1c::Json{{"source", src}}, "options.source",
+            "3.2 buffer rejects source paths in options");
+    for (const auto& options : {u1c::Json(nullptr), u1c::Json::array(),
+                                u1c::Json("invalid"), u1c::Json(1)})
+      rejects(options, "options: must be an object", "3.3 options must be an object");
+    for (const char* key : {"machine_id", "process_preset", "template_path", "rules_path"})
+      rejects(u1c::Json{{key, 1}}, "must be a string", "3.4 selection/path type validated");
+    rejects(u1c::Json{{"filament_overrides", u1c::Json::array()}}, "must be an object",
+            "3.5 filament overrides type validated");
+    rejects(u1c::Json{{"filament_presets", "Generic PLA"}}, "must be an array",
+            "3.6 filament presets type validated");
+    rejects(u1c::Json{{"unknown_option", 1}}, "unknown_option",
+            "3.7 unknown options rejected by settings whitelist");
+    rejects(u1c::Json{{"wall_loops", 7}}, "must be a string",
+            "3.7 numeric process value rejected without normalization");
+    rejects(u1c::Json{{"filament_overrides", {{"0", "PLA"}}}}, "no source-project filament slots",
+            "3.8 generic input rejects source filament overrides");
+    u1c::conv::ThreemfRequest empty;
+    check(err_is(u1c::conv::threemf_to_3mf_buffer(empty),
+                 u1c::ErrKind::InvalidArgument, "source_bytes must not be empty"),
+          "3.9 empty bytes rejected without file input fallback");
+  }
+
+  // ---- 4. report shape + nothing on disk ----------------------------------------------
+  if (b) {
+    check(b.value().report.value("output", std::string()) == "<memory>",
+          "4.1 report output = <memory>");
+    check(b.value().report.value("mode", std::string()) == "generic", "4.2 mode = generic");
+    check(!b.value().report.contains("source"), "4.3 no source key (bytes input)");
+  }
+  check(!fs::exists(tmp + "/x.3mf"), "4.4 buffer request wrote no artifact");
+  {
+    const fs::path previous_dir = fs::current_path();
+    fs::current_path(tmp);
+    auto default_output = u1c::conv::threemf_to_3mf(src);
+    fs::current_path(previous_dir);
+    check(default_output && fs::exists(tmp + "/converted_u1.3mf") &&
+              default_output.value().value("output", std::string()) == "converted_u1.3mf",
+          "4.5 omitted file output retains converted_u1.3mf default");
+  }
+
+  // ---- 5. negatives through the buffer entry -------------------------------------------
+  {
+    u1c::conv::ThreemfRequest garbage;
+    garbage.source_bytes = {'P', 'K', 3, 4, 'j', 'u', 'n', 'k'};
+    check(err_is(u1c::conv::threemf_to_3mf_buffer(garbage), u1c::ErrKind::Threemf,
+                 "not a valid 3mf/zip"),
+          "5.1 garbage bytes → Threemf error (message without path)");
+    // No rels either — with a rels target find_root_model defers to the later
+    // "3MF entry missing" error instead of the Parse branch asserted here
+    std::string nomodel = tmp + "/nomodel.3mf";
+    make_3mf(nomodel, "", false, false);
+    u1c::conv::ThreemfRequest nm;
+    nm.source_bytes = file_bytes(nomodel);
+    check(err_is(u1c::conv::threemf_to_3mf_buffer(nm), u1c::ErrKind::Parse, "missing 3D model"),
+          "5.2 package without a model entry → Parse");
+  }
+
+  // ---- 6. JSON settings reach generic output ------------------------------------------
+  {
+    u1c::conv::ThreemfRequest configured = br;
+    configured.options = {{"machine_id", "Snapmaker U1 (0.4 nozzle)"},
+                          {"process_preset", "sm_0.16_optimal"},
+                          {"filament_presets", {"Generic PLA"}},
+                          {"wall_loops", "7"}, {"layer_height", "0.16"}};
+    auto converted = u1c::conv::threemf_to_3mf_buffer(configured);
+    check(converted.has_value(), "6.1 JSON selections and process overrides succeed",
+          converted ? "" : converted.error().message);
+    if (converted) {
+      auto doc = u1c::ThreemfDoc::load_raw(converted.value().data.data(), converted.value().data.size());
+      auto cfg = doc ? doc.value().get_json("Metadata/project_settings.config")
+                     : u1c::Result<u1c::Json>(u1c::fail(doc.error()));
+      check(cfg && cfg.value().value("wall_loops", std::string()) == "7" &&
+                cfg.value().value("layer_height", std::string()) == "0.16",
+            "6.2 generated project contains requested process values");
+
+      const std::string configured_output = tmp + "/configured_file.3mf";
+      auto file_report = u1c::conv::threemf_to_3mf(src, configured_output, configured.options);
+      auto file_doc = u1c::ThreemfDoc::load(configured_output);
+      check(file_report && doc && file_doc && same_entries(doc.value(), file_doc.value()),
+            "6.3 file and buffer share JSON options and produce identical entries");
+    }
+    configured.options = {{"nozzle", "0.4"}, {"filament_preset", "Generic PLA"}};
+    auto slots = u1c::conv::threemf_to_3mf_buffer(configured);
+    check(slots.has_value(), "6.4 flat assembly slot options accepted",
+          slots ? "" : slots.error().message);
+  }
+
+  // ---- 7. JSON options also reach project migration -----------------------------------
+  if (f) {
+    u1c::conv::ThreemfRequest project;
+    project.source_bytes = file_bytes(file_output);
+    project.options = {{"machine_id", "Snapmaker U1 (0.4 nozzle)"},
+                       {"process_preset", "sm_0.16_optimal"},
+                       {"filament_overrides", {{"0", "PLA"}}},
+                       {"filament_presets", {"Generic PLA"}}, {"wall_loops", "9"}};
+    auto migrated = u1c::conv::threemf_to_3mf_buffer(project);
+    check(migrated.has_value(), "7.1 project migration accepts JSON options",
+          migrated ? "" : migrated.error().message);
+    if (migrated) {
+      auto doc = u1c::ThreemfDoc::load_raw(migrated.value().data.data(), migrated.value().data.size());
+      auto cfg = doc ? doc.value().get_json("Metadata/project_settings.config")
+                     : u1c::Result<u1c::Json>(u1c::fail(doc.error()));
+      check(cfg && cfg.value().value("wall_loops", std::string()) == "9",
+            "7.2 project migration applies JSON process overrides");
+      check(!migrated.value().report.contains("source") &&
+                migrated.value().report.value("output", std::string()) == "<memory>",
+            "7.3 project migration returns memory report");
+      const std::string migrated_output = tmp + "/migrated_file.3mf";
+      auto file_report = u1c::conv::threemf_to_3mf(file_output, migrated_output, project.options);
+      auto file_doc = u1c::ThreemfDoc::load(migrated_output);
+      check(file_report && doc && file_doc && same_entries(doc.value(), file_doc.value()),
+            "7.4 project file and buffer conversions share JSON options");
+      if (file_report) {
+        auto normalized = file_report.value();
+        normalized["output"] = "<memory>";
+        normalized.erase("source");
+        check(normalized == migrated.value().report,
+              "7.5 project reports equal except output/source");
+      }
+    }
+  }
+
+  // ---- 8. conversion_mode scopes project process migration -----------------------------
+  if (f) {
+    // Source: wall_loops listed as modified, sparse_infill_density only defined
+    auto make_source = [&](bool with_list) {
+      const std::vector<uint8_t> base = file_bytes(file_output);
+      auto doc = u1c::ThreemfDoc::load_raw(base.data(), base.size());
+      auto cfg = doc.value().get_json("Metadata/project_settings.config");
+      u1c::Json j = cfg.value();
+      j["wall_loops"] = "17";
+      j["sparse_infill_density"] = "33%";
+      if (with_list)
+        j["different_settings_to_system"] = u1c::Json::array({"wall_loops;not_a_whitelist_key", "", ""});
+      else
+        j.erase("different_settings_to_system");
+      doc.value().set_json("Metadata/project_settings.config", j);
+      return doc.value().pack().value();
+    };
+    struct Out {
+      bool ok = false;
+      u1c::Json report;
+      std::string walls, density;
+    };
+    auto run_mode = [&](std::vector<uint8_t> bytes, u1c::Json options) {
+      Out out;
+      u1c::conv::ThreemfRequest req;
+      req.source_bytes = std::move(bytes);
+      req.options = std::move(options);
+      auto r = u1c::conv::threemf_to_3mf_buffer(req);
+      if (!r) return out;
+      auto doc = u1c::ThreemfDoc::load_raw(r.value().data.data(), r.value().data.size());
+      auto cfg = doc.value().get_json("Metadata/project_settings.config");
+      out.ok = cfg.has_value();
+      out.report = r.value().report;
+      out.walls = cfg.value().value("wall_loops", std::string());
+      out.density = cfg.value().value("sparse_infill_density", std::string());
+      return out;
+    };
+    auto has_warning = [](const u1c::Json& rep, const char* needle) {
+      for (const auto& w : rep["warnings"])
+        if (w.get<std::string>().find(needle) != std::string::npos) return true;
+      return false;
+    };
+    const std::vector<uint8_t> listed = make_source(true);
+
+    Out def = run_mode(listed, u1c::Json::object());
+    check(def.ok && def.walls != "17" && def.density != "33%" &&
+              def.report["craft"].value("total", -1) == 0 &&
+              def.report.value("conversion_mode", std::string()) == "system",
+          "8.1 default is system: no source process values migrated");
+    Out sys = run_mode(listed, u1c::Json{{"conversion_mode", "system"}});
+    check(sys.ok && sys.report == def.report, "8.2 explicit system equals the default");
+
+    Out mod = run_mode(listed, u1c::Json{{"conversion_mode", "modified"}});
+    check(mod.ok && mod.walls == "17" && mod.density != "33%" &&
+              mod.report["craft"].value("total", -1) == 1 &&
+              mod.report.value("conversion_mode", std::string()) == "modified",
+          "8.3 modified migrates only whitelisted listed keys");
+
+    Out full = run_mode(listed, u1c::Json{{"conversion_mode", "full"}});
+    check(full.ok && full.walls == "17" && full.density == "33%" &&
+              full.report["craft"].value("total", -1) > 1 &&
+              full.report.value("conversion_mode", std::string()) == "full",
+          "8.4 full migrates every whitelisted key");
+
+    Out none = run_mode(make_source(false), u1c::Json{{"conversion_mode", "modified"}});
+    check(none.ok && none.walls != "17" && none.report["craft"].value("total", -1) == 0 &&
+              has_warning(none.report, "no different_settings_to_system"),
+          "8.5 modified without a source diff list warns and migrates nothing");
+
+    Out over = run_mode(listed, u1c::Json{{"wall_loops", "9"}});
+    check(over.ok && over.walls == "9", "8.6 flat overrides still apply in system mode");
+
+    Out null_mode = run_mode(listed, u1c::Json{{"conversion_mode", nullptr}});
+    check(null_mode.ok && null_mode.report == def.report, "8.7 null conversion_mode = default");
+
+    for (const u1c::Json& v : std::vector<u1c::Json>{"bad", 1, true}) {
+      u1c::conv::ThreemfRequest req;
+      req.source_bytes = listed;
+      req.options = u1c::Json::object();
+      req.options["conversion_mode"] = v;
+      check(err_is(u1c::conv::threemf_to_3mf_buffer(req), u1c::ErrKind::InvalidArgument,
+                   "options.conversion_mode: must be one of"),
+            ("8.7 conversion_mode=" + v.dump() + " → InvalidArgument").c_str());
+    }
+
+    u1c::conv::ThreemfRequest generic = br;
+    generic.options = {{"conversion_mode", "full"}};
+    auto g = u1c::conv::threemf_to_3mf_buffer(generic);
+    check(g && has_warning(g.value().report, "conversion_mode has no effect"),
+          "8.8 generic 3MF accepts the mode with a warning", g ? "" : g.error().message);
+  }
+
+  if (g_failed) {
+    std::printf("\n%d FAILED\n", g_failed);
+    return 2;
+  }
+  std::printf("\nall passed\n");
+  return 0;
+}

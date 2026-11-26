@@ -11,8 +11,7 @@ Entry points when implementing (aligned with the existing converters' shape):
   parsing it calls straight into the sunk assembly core `u1c_conv_mesh`
   (`conv::detail::assemble` in [../mesh/assemble.h](../mesh/assemble.h) —
   same shape as stl, no need to duplicate the assembly pipeline);
-- The registry `src/converters/converters.cpp` gains the `Kind::Obj` switch
-  case (one of the three allowed #ifdef locations for features); the `Kind`
-  enum in `include/u1c/converters.hpp` is registered in sync;
 - The bridge export surfaces (pyd m.def / cabi dllexport / CLI subcommands)
-  are trimmed with the feature.
+  are trimmed with the feature (the two allowed #ifdef locations); `u1c_engine`'s
+  hub link in `src/CMakeLists.txt` gains the gated `u1c_conv_obj`;
+- declare `obj_to_3mf` in `include/u1c/converters.hpp`.

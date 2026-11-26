@@ -53,6 +53,48 @@ Result<Json> ThreemfDoc::get_json(const std::string& name) const {
   }
 }
 
+namespace {
+
+// Shared body of load_raw's two overloads; non-empty label = the source path,
+// carried by failure messages (empty = in-memory source, no path context)
+Result<ThreemfDoc> extract_zip(const char* bytes, size_t size, const std::string& label) {
+  const std::string at = label.empty() ? std::string() : ": " + text::py_path_str(label);
+  mz_zip_archive zip{};
+  ThreemfDoc doc;
+  if (!mz_zip_reader_init_mem(&zip, bytes, size, 0)) {
+    return fail(ErrKind::Threemf, "not a valid 3mf/zip" + at);
+  }
+  mz_uint count = mz_zip_reader_get_num_files(&zip);
+  for (mz_uint i = 0; i < count; ++i) {
+    mz_zip_archive_file_stat stat{};
+    if (!mz_zip_reader_file_stat(&zip, i, &stat)) {
+      mz_zip_reader_end(&zip);
+      return fail(ErrKind::Threemf, "not a valid 3mf/zip" + at);
+    }
+    if (stat.m_is_directory) continue;
+    size_t esize = 0;
+    void* data = mz_zip_reader_extract_to_heap(&zip, i, &esize, 0);
+    if (!data) {
+      mz_zip_reader_end(&zip);
+      return fail(ErrKind::Threemf, "not a valid 3mf/zip" + at);
+    }
+    std::string name(stat.m_filename);
+    if (doc.has(name)) {  // duplicate entries are not silently shadowed — a round trip would alter file content with no diagnostic
+      mz_zip_reader_end(&zip);
+      mz_free(data);
+      return fail(ErrKind::Threemf,
+                  "duplicate zip entry: " + name +
+                      (label.empty() ? std::string() : " in " + text::py_path_str(label)));
+    }
+    doc.set_text(std::move(name), std::string(static_cast<const char*>(data), esize));
+    mz_free(data);
+  }
+  mz_zip_reader_end(&zip);
+  return doc;
+}
+
+}  // namespace
+
 Result<ThreemfDoc> ThreemfDoc::load_raw(const std::string& path) {
   if (!fsio::exists(path)) {
     return fail(ErrKind::Threemf, "file not found: " + text::py_path_str(path));
@@ -61,37 +103,11 @@ Result<ThreemfDoc> ThreemfDoc::load_raw(const std::string& path) {
   if (!fsio::read_file(path, bytes)) {
     return fail(ErrKind::Io, "unable to read file: " + text::py_path_str(path));
   }
-  mz_zip_archive zip{};
-  ThreemfDoc doc;
-  if (!mz_zip_reader_init_mem(&zip, bytes.data(), bytes.size(), 0)) {
-    return fail(ErrKind::Threemf, "not a valid 3mf/zip: " + text::py_path_str(path));
-  }
-  mz_uint count = mz_zip_reader_get_num_files(&zip);
-  for (mz_uint i = 0; i < count; ++i) {
-    mz_zip_archive_file_stat stat{};
-    if (!mz_zip_reader_file_stat(&zip, i, &stat)) {
-      mz_zip_reader_end(&zip);
-      return fail(ErrKind::Threemf, "not a valid 3mf/zip: " + text::py_path_str(path));
-    }
-    if (stat.m_is_directory) continue;
-    size_t size = 0;
-    void* data = mz_zip_reader_extract_to_heap(&zip, i, &size, 0);
-    if (!data) {
-      mz_zip_reader_end(&zip);
-      return fail(ErrKind::Threemf, "not a valid 3mf/zip: " + text::py_path_str(path));
-    }
-    std::string name(stat.m_filename);
-    if (doc.has(name)) {  // duplicate entries are not silently shadowed — a round trip would alter file content with no diagnostic
-      mz_zip_reader_end(&zip);
-      mz_free(data);
-      return fail(ErrKind::Threemf,
-                  "duplicate zip entry: " + name + " in " + text::py_path_str(path));
-    }
-    doc.set_text(std::move(name), std::string(static_cast<const char*>(data), size));
-    mz_free(data);
-  }
-  mz_zip_reader_end(&zip);
-  return doc;
+  return extract_zip(bytes.data(), bytes.size(), path);
+}
+
+Result<ThreemfDoc> ThreemfDoc::load_raw(const uint8_t* data, size_t size) {
+  return extract_zip(reinterpret_cast<const char*>(data), size, std::string());
 }
 
 Result<ThreemfDoc> ThreemfDoc::load(const std::string& path) {

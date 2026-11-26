@@ -58,7 +58,6 @@
 namespace u1c::conv::detail {
 namespace {
 
-using u1c::conv::Request;
 using u1c::conv::SourceForm;
 
 // ---- XML traversal primitives (aligned with geometry.cpp) -----------------------------------------
@@ -599,9 +598,9 @@ std::string unique_name(const std::string& base, std::set<std::string>& used) {
   }
 }
 
-// ---- Request re-selection → assembly Settings mapping ------------------------------------------
+// ---- Conversion options → assembly settings ------------------------------------------
 
-Result<Settings> map_settings(const Request& req) {
+Result<Settings> map_settings(const ThreemfOptions& req) {
   Settings st;  // Defaults: nozzle 0.4 / Generic PLA / 0.20mm Standard follows the machine
   if (req.machine_id) {
     const mpres::MachinePreset* p = mpres::lookup(*req.machine_id);
@@ -682,7 +681,7 @@ struct Layout {
 };
 
 Result<Layout> build_layout(const SrcScene& scene, const std::vector<FlatItem>& items,
-                            const Request& req) {
+                            const ThreemfOptions& req) {
   using Key = std::pair<std::string, std::string>;  // (file, oid)
 
   // Per-item leaf key order (determines model registration order = naming/UUID derivation order)
@@ -793,8 +792,11 @@ Result<Layout> build_layout(const SrcScene& scene, const std::vector<FlatItem>& 
 
 }  // namespace
 
-Result<Json> convert_generic(const Request& req, ThreemfDoc doc, const std::string& out_path) {
+Result<Json> convert_generic(const ThreemfOptions& req, ThreemfDoc doc, const std::string& out_path,
+                             std::vector<uint8_t>* out_buf) {
   std::vector<std::string> warnings;
+  if (req.conversion_mode != CraftMode::System)
+    warnings.push_back("conversion_mode has no effect on a generic 3MF (source has no process settings)");
   SrcScene scene;
   Result<std::string> root_r = find_root_model(doc);
   if (!root_r) return fail(root_r.error());
@@ -836,7 +838,7 @@ Result<Json> convert_generic(const Request& req, ThreemfDoc doc, const std::stri
     return p;
   };
   Result<Json> rep =
-      assemble(lay.sc, out_path, load_mesh, std::string(), nullptr,
+      assemble(lay.sc, out_path, load_mesh, std::string(), out_buf,
                req.template_path, req.rules_path);
   if (!rep) return fail(rep.error());
   // Appended at the tail: parse warnings merged in + mode marker (the host
@@ -845,7 +847,6 @@ Result<Json> convert_generic(const Request& req, ThreemfDoc doc, const std::stri
   // before the parse warnings — v1 ordering)
   for (const std::string& w : warnings) rep.value()["warnings"].push_back(w);
   rep.value()["mode"] = "generic";
-  rep.value()["source"] = req.source;
   return rep;
 }
 

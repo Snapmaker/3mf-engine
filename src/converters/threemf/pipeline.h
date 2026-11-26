@@ -32,7 +32,9 @@ Result<void> open_source_doc(ConversionContext& ctx, ThreemfDoc doc);
 fil::FilamentPlan build_plan(ConversionContext& ctx);
 
 // Run the full migration: writes the 3mf; returns the report dict on success,
-// err on failure (filament generation/geometry parsing/packaging)
-Result<Json> convert(ConversionContext& ctx, const std::string& out_path);
+// err on failure (filament generation/geometry parsing/packaging). out_buf !=
+// nullptr → in-memory pack instead of disk write (report output = "<memory>")
+Result<Json> convert(ConversionContext& ctx, const std::string& out_path,
+                     std::vector<uint8_t>* out_buf = nullptr);
 
 }  // namespace u1c::pipe

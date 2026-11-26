@@ -1,10 +1,13 @@
 # tests self-managed - mounted by the root CMakeLists.txt's U1C_BUILD_TESTS toggle
-# (the default-value derivation from features lives at the root). Four
+# (the default-value derivation from features lives at the root). Five
 # framework-free assert-style exes each follow their feature; an exe is not built
 # when its feature is off:
 #   u1c_tests      - migrate/geometry layer comparison dump (needs CONVERT; golden
 #                    replay is driven by the consumer repo - snapmaker-3mf-agent's
 #                    tests/replay.py)
+#   u1c_threemf_tests - threemf_to_3mf_buffer comparison (needs CONVERT; generic
+#                    mode: buffer ≡ file entries + report alignment / determinism /
+#                    exit mutual exclusion / negatives)
 #   u1c_mesh_tests - mesh_to_3mf_buffer in-memory output comparison (needs MESH;
 #                    pack ≡ save entry consistency / report alignment / archive
 #                    openability / determinism / exit mutual exclusion)
@@ -23,6 +26,13 @@ if(U1C_FEATURE_CONVERT)
   endif()
   target_include_directories(u1c_tests PRIVATE ${PROJECT_SOURCE_DIR}/src)
   target_link_libraries(u1c_tests PRIVATE u1c_conv_threemf)  # migrate layer + geometry comparison dump
+
+  add_executable(u1c_threemf_tests threemf_buffer_test.cpp)
+  if(MSVC)
+    target_compile_options(u1c_threemf_tests PRIVATE /utf-8 /W4 /permissive-)
+  endif()
+  target_include_directories(u1c_threemf_tests PRIVATE ${PROJECT_SOURCE_DIR}/src)
+  target_link_libraries(u1c_threemf_tests PRIVATE u1c_conv_threemf)  # threemf_to_3mf(_buffer) + ThreemfDoc::load
 endif()
 
 if(U1C_FEATURE_MESH)

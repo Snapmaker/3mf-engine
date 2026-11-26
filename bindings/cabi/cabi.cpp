@@ -5,7 +5,7 @@
 // the C ABI has a text-only channel).
 //
 // Memory contract: the report strings returned on success by u1c_stl_to_3mf
-// / u1c_glb_to_3mf / u1c_convert_3mf_to_3mf / u1c_mesh_to_3mf /
+// / u1c_glb_to_3mf / u1c_threemf_to_3mf / u1c_mesh_to_3mf /
 // u1c_mesh_to_3mf_json are allocated on this DLL's heap; the caller must
 // **not** free/delete them -- release via u1c_free (the DLL and the host CRT
 // may differ). All exports are thread-safe (idempotent init; no shared
@@ -20,6 +20,7 @@
 
 #include "u1c/converters.hpp"
 #include "u1c/error.hpp"
+#include "u1c/threemf_engine.hpp"
 #include "u1c/u1c.hpp"
 
 namespace {
@@ -115,6 +116,48 @@ u1c::conv::SceneNode fill_scene_node(const u1c::Json& j, const std::string& wher
 #endif  // U1C_FEATURE_MESH
 
 }  // namespace
+
+#if U1C_FEATURE_CONVERT
+// ThreemfEngine vtable backing (include/u1c/threemf_engine.hpp): forwards to
+// the kernel free functions; options/report stay serialized strings so no
+// vendored-Json layout crosses the DLL boundary.
+namespace {
+class ThreemfEngineImpl final : public u1c::ThreemfEngine {
+ public:
+  std::string version() const override { return u1c::version(); }
+
+  u1c::Result<void> init(const std::string& asset_root, const std::string& presets_dir) override {
+    if (asset_root.empty())
+      return u1c::fail(u1c::ErrKind::InvalidArgument, "asset root must not be empty");
+    u1c::init(asset_root, presets_dir);  // static setup only, no IO, never throws
+    return {};
+  }
+
+  u1c::Result<u1c::conv::SourceForm> probe_3mf(const std::string& path) override {
+    return u1c::guarded([&] { return u1c::conv::probe_3mf(path); });
+  }
+
+  u1c::Result<std::string> threemf_to_3mf(const std::string& source_path, const std::string& out_path,
+                                          const std::string& options_json) override {
+    u1c::Json options = u1c::Json::object();
+    if (!options_json.empty()) {
+      try {
+        options = u1c::Json::parse(options_json);
+      } catch (const std::exception& e) {  // malformed user data -> Parse (guarded would say Internal)
+        return u1c::fail(u1c::ErrKind::Parse, std::string("options_json: ") + e.what());
+      }
+    }
+    return u1c::guarded([&]() -> u1c::Result<std::string> {
+      u1c::Result<u1c::Json> rep = u1c::conv::threemf_to_3mf(source_path, out_path, options);
+      if (!rep) return u1c::fail(rep.error());
+      // replace handler: source file names may be non-UTF-8; strict dump would
+      // throw on the success path (same reason as u1c_threemf_to_3mf)
+      return rep.value().dump(2, ' ', false, u1c::Json::error_handler_t::replace);
+    });
+  }
+};
+}  // namespace
+#endif  // U1C_FEATURE_CONVERT
 
 extern "C" {
 
@@ -510,20 +553,20 @@ __declspec(dllexport) char* __cdecl u1c_mesh_to_3mf_json(const char* request_jso
 #endif  // U1C_FEATURE_MESH
 
 // 3MF -> 3MF single-shot migration (protocol and semantics:
-// convert_3mf_to_3mf in include/u1c/converters.hpp; requires u1c_init
+// threemf_to_3mf in include/u1c/converters.hpp; requires u1c_init
 // first). request_json is the request object as a JSON string, fields
-// mapping one-to-one onto u1c::conv::Request (omitted = no selection /
-// auto-suggestion):
+// containing source/output paths and flat conversion options (omitted selections
+// use automatic suggestions):
 //   {"source": "in.3mf",                  // required: source 3mf
 //    "output": "out.3mf",                 // default "converted_u1.3mf"
 //    "template_path": "", "rules_path": "",
 //    "machine_id": "", "process_preset": "",
 //    "filament_overrides": {"0": "PLA"},  // source slot -> filament class
 //    "filament_presets": ["Generic PLA"], // per-output-slot preset ids
-//    "wall_loops": 3, ...}                // flat craft keys / slot keys: any key beyond
+//    "wall_loops": "3", ...}              // flat craft keys / slot keys: any key beyond
 //                                         // the fields above (key domain fully adjudicated
 //                                         // by the table, same table and same validation as
-//                                         // the settings flat keys -- see Request.overrides)
+//                                         // the settings flat keys -- see ThreemfRequest.options)
 // Success: heap-allocated UTF-8 report JSON (indent=2, NUL-terminated),
 // free with u1c_free; failure: returns NULL, err_message (if given,
 // truncated NUL-safe) carries the error text (missing/mistyped request
@@ -531,7 +574,7 @@ __declspec(dllexport) char* __cdecl u1c_mesh_to_3mf_json(const char* request_jso
 // Export is feature-gated (no export when U1C_FEATURE_CONVERT=OFF --
 // bridge-level #if is position-tolerant)
 #if U1C_FEATURE_CONVERT
-__declspec(dllexport) char* __cdecl u1c_convert_3mf_to_3mf(const char* request_json,
+__declspec(dllexport) char* __cdecl u1c_threemf_to_3mf(const char* request_json,
                                                            char* err_message,
                                                            size_t err_cap) {
   if (!request_json || !*request_json) {
@@ -547,41 +590,23 @@ __declspec(dllexport) char* __cdecl u1c_convert_3mf_to_3mf(const char* request_j
         throw std::invalid_argument(std::string("request field type error: ") + key);
       return j.at(key).get<std::string>();
     };
-    u1c::conv::Request req;
-    req.source = str_or("source");
-    if (req.source.empty()) throw std::invalid_argument("request missing required field source");
-    req.output = str_or("output");
-    req.template_path = str_or("template_path");
-    req.rules_path = str_or("rules_path");
-    if (j.contains("machine_id") && !j.at("machine_id").is_null())
-      req.machine_id = str_or("machine_id");
-    if (j.contains("process_preset") && !j.at("process_preset").is_null())
-      req.process_preset = str_or("process_preset");
+    const std::string source = str_or("source");
+    if (source.empty()) throw std::invalid_argument("request missing required field source");
+    const std::string output = str_or("output");
+    for (const char* key : {"template_path", "rules_path", "machine_id", "process_preset"})
+      (void)str_or(key);
     if (j.contains("filament_overrides") && !j.at("filament_overrides").is_null()) {
       if (!j.at("filament_overrides").is_object())
         throw std::invalid_argument("request field type error: filament_overrides");
-      req.filament_overrides = j.at("filament_overrides");
     }
     if (j.contains("filament_presets") && !j.at("filament_presets").is_null()) {
       if (!j.at("filament_presets").is_array())
         throw std::invalid_argument("request field type error: filament_presets");
-      req.filament_presets = j.at("filament_presets");
     }
-    // flat keys: any key beyond the known Request fields -> req.overrides
-    // (key domain/slots/validation all adjudicated by the kernel table --
-    // same table and same messages as the settings flat keys, validate
-    // only, no normalization)
-    {
-      u1c::Json craft = u1c::Json::object();
-      for (auto it = j.begin(); it != j.end(); ++it)
-        if (it.key() != "source" && it.key() != "output" &&
-            it.key() != "template_path" && it.key() != "rules_path" &&
-            it.key() != "machine_id" && it.key() != "process_preset" &&
-            it.key() != "filament_overrides" && it.key() != "filament_presets")
-          craft[it.key()] = it.value();
-      if (!craft.empty()) req.overrides = std::move(craft);
-    }
-    u1c::Result<u1c::Json> rep_r = u1c::conv::convert_3mf_to_3mf(req);
+    u1c::Json options = j;
+    options.erase("source");
+    options.erase("output");
+    u1c::Result<u1c::Json> rep_r = u1c::conv::threemf_to_3mf(source, output, options);
     if (!rep_r) {
       set_err(err_message, err_cap, rep_r.error().message.c_str());
       return nullptr;
@@ -607,7 +632,7 @@ __declspec(dllexport) char* __cdecl u1c_convert_3mf_to_3mf(const char* request_j
 }
 #endif  // U1C_FEATURE_CONVERT
 
-// 3MF source-form probe (public face of convert_3mf_to_3mf's dispatch rule;
+// 3MF source-form probe (public face of threemf_to_3mf's dispatch rule;
 // see SourceForm in converters.hpp). Needs no assets, no u1c_init required.
 // Returns 0 = Project (project 3MF with project_settings.config ->
 // migration path); 1 = GenericModel (model-only 3MF -> assembly path);
@@ -642,4 +667,16 @@ __declspec(dllexport) int __cdecl u1c_probe_3mf(const char* path,
 
 // Release a string allocated by this DLL (pairs with malloc; NULL-safe)
 __declspec(dllexport) void __cdecl u1c_free(void* p) { std::free(p); }
+
+#if U1C_FEATURE_CONVERT
+// C++ delivery face (include/u1c/threemf_engine.hpp): the one symbol C++
+// hosts resolve by name; all further calls go through the vtable. The
+// instance has static storage in this DLL and is never freed. Export is
+// feature-gated (no export when U1C_FEATURE_CONVERT=OFF -- bridge-level #if
+// is position-tolerant)
+__declspec(dllexport) u1c::ThreemfEngine* __cdecl u1c_make_threemf_engine() {
+  static ThreemfEngineImpl engine;
+  return &engine;
+}
+#endif  // U1C_FEATURE_CONVERT
 }
