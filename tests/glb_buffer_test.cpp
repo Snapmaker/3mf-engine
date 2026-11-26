@@ -1576,13 +1576,16 @@ int main() {
       const std::string input = tmp + "/too_many_colors.glb";
       const std::string output = tmp + "/too_many_colors.3mf";
       const auto glb = build_colors(65);
-      { FILE* f = std::fopen(input.c_str(), "wb");
-        if (f) { std::fwrite(glb.data(), 1, glb.size(), f); std::fclose(f); } }
-      std::filesystem::remove(output);
-      auto rejected = u1c::conv::glb_to_3mf(input, output);
-      check(!rejected && rejected.error().kind == u1c::ErrKind::GlbColorLimitExceeded &&
-                !std::filesystem::exists(output),
-            "9.4 rejected input does not create an output file");
+      const bool written = u1c::fsio::write_file(
+          input, std::string_view(reinterpret_cast<const char*>(glb.data()), glb.size()));
+      check(written, "9.4 write input with too many colors", input);
+      if (written) {
+        std::filesystem::remove(output);
+        auto rejected = u1c::conv::glb_to_3mf(input, output);
+        check(!rejected && rejected.error().kind == u1c::ErrKind::GlbColorLimitExceeded &&
+                  !std::filesystem::exists(output),
+              "9.4 rejected input does not create an output file");
+      }
     }
 
     // 9.4 Error surface: 0 / -1 / 65 / 1.5 / "16" / true → InvalidArgument "1-64"
