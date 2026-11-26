@@ -238,6 +238,17 @@ the source bytes from the same project and produces the requested edit on demand
 | `convert_project_settings_with_process(source, plan)` | `Metadata/project_settings.config` |
 | `convert_model_settings(source, plan)` | `Metadata/model_settings.config`, when present |
 
+`convert_model_settings` returns `Keep` when no object or part filament reference
+changes. Identity numbering bypasses XML parsing; changed numbering rewrites only
+references present in the mapping. Default, unknown, and unchanged numbers retain
+their values. Existing plate `filament_maps` values are preserved, not rebuilt.
+Unavailable Creality mixed rows are removed: object/part extruders become zero,
+feature overrides are removed, and later virtual IDs move down. References no
+longer fall back to a surviving component. Full-project migration follows the
+same model-settings rules. When references
+change, XML serialization may change formatting; otherwise the original entry
+bytes are preserved.
+
 Pass a saved process baseline as `process_config` in the preparation options
 along with the target `machine_id` and system `process_preset`. In `modified`
 mode, valid source changes marked in `different_settings_to_system` take
@@ -249,6 +260,13 @@ for the target machine, filaments, and process migration. Each entry's
 warnings remain on its edit. Hosts can use the keys to preserve the
 converted values while restoring local preset identity, inheritance, and
 options outside the kernel schema.
+
+`finish_entry_geometry` also returns `filament_remap` when numbering changes.
+Hosts must apply this one-based map to native paint, height-range overrides, and
+layer commands after parsing. Zero means no explicit filament; remove feature
+overrides and tool changes targeting removed rows. Do not remap object/part
+settings twice: `convert_model_settings` already handles those references.
+The result layout changed; rebuild the host and shared library together.
 
 Other metadata, including height ranges, per-layer G-code, layer height profiles,
 brim ear points, and cut information, is read and parsed directly by the host.

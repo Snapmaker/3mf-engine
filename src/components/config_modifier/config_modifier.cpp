@@ -1,9 +1,4 @@
-// 3mf config modifier implementation — function bodies migrated verbatim from
-// converters/threemf/pipeline.cpp (remap_model_settings de-ctx'd by changing
-// only parameter passing; warnings push sites checked one by one). Anonymous-ns
-// helpers (jget/py_int/diff key sets/kJsonNull) migrated under the "whoever
-// uses it takes it" rule, not merged with the pipeline side (pipeline keeps its
-// own kJsonNull copy).
+// Targeted project configuration and filament-reference updates.
 #include <algorithm>
 #include <limits>
 #include <map>
@@ -300,28 +295,24 @@ Result<Json> write_diff_to_system(Json& out_cfg, const std::string& process_pres
   return out;
 }
 
-Result<void> remap_model_settings(ThreemfDoc& out_doc, const fil::FilamentPlan& plan, const std::string& machine_id,
-                                  const Json& template_cfg, std::vector<std::string>& warnings,
-                                  bool preserve_unchanged) {
+Result<void> remap_model_settings(ThreemfDoc& out_doc, const fil::FilamentPlan& plan,
+                                  std::vector<std::string>& warnings) {
   if (!out_doc.has(MODEL_SETTINGS)) {
     return {};
   }
-  std::map<int, int> src_to_out;
-  for (size_t out_idx = 0; out_idx < plan.groups.size(); ++out_idx)
-    for (int src_idx : plan.groups[out_idx]) src_to_out[src_idx] = static_cast<int>(out_idx);
-  // Toolhead count from the selected machine chain (4, matching the template;
-  // taken from the machine rather than the template so it follows machine changes)
-  auto machine_result = mpres::lookup(machine_id);
-  if (!machine_result) {
-    return fail(machine_result.error());
+  std::map<long long, int> numbers;
+  for (size_t out_idx = 0; out_idx < plan.groups.size(); ++out_idx) {
+    for (int src_idx : plan.groups[out_idx]) {
+      numbers[static_cast<long long>(src_idx) + 1] = static_cast<int>(out_idx) + 1;
+    }
   }
-  const mpres::MachinePreset* machine = machine_result.value();
-  int toolheads = 4;
-  {
-    const Json* nd = machine ? jget(machine->config, "nozzle_diameter") : nullptr;
-    if (!(nd && nd->is_array() && !nd->empty()))
-      nd = jget(template_cfg, "nozzle_diameter");
-    if (nd && nd->is_array() && !nd->empty()) toolheads = static_cast<int>(nd->size());
+  for (size_t i = 1; i < plan.source_numbers.size(); ++i) {
+    numbers[static_cast<long long>(i)] = plan.source_numbers[i];
+  }
+  const bool renumbered =
+      std::any_of(numbers.begin(), numbers.end(), [](const auto& mapping) { return mapping.first != mapping.second; });
+  if (!renumbered) {
+    return {};
   }
 
   et::Node root;
@@ -331,76 +322,42 @@ Result<void> remap_model_settings(ThreemfDoc& out_doc, const fil::FilamentPlan& 
   }
 
   int remapped = 0;
-  bool changed = false;
-  const auto set_value = [&](et::Node& meta, std::string value) {
-    const auto* previous = meta.get("value");
-    if (!previous || *previous != value) {
-      changed = true;
-      meta.set("value", std::move(value));
-    }
+  const auto remap_children = [&](auto&& self, et::Node& node) -> void {
+    node.children.erase(std::remove_if(node.children.begin(), node.children.end(),
+                                       [&](et::Node& child) {
+                                         if (child.tag != "metadata") {
+                                           self(self, child);
+                                           return false;
+                                         }
+                                         const auto* key = child.get("key");
+                                         const auto* value = child.get("value");
+                                         if (!key || (*key != "extruder" && !is_feature_filament_key(*key)) || !value) {
+                                           return false;
+                                         }
+                                         const auto number = py_int(*value);
+                                         if (!number || *number < 1) {
+                                           return false;
+                                         }
+                                         const auto found = numbers.find(*number);
+                                         if (found == numbers.end() || found->second == *number) {
+                                           return false;
+                                         }
+                                         ++remapped;
+                                         if (found->second == 0 && *key != "extruder") {
+                                           return true;
+                                         }
+                                         child.set("value", std::to_string(found->second));
+                                         return false;
+                                       }),
+                        node.children.end());
   };
-  et::iter(root, "object", [&](et::Node& obj) {
-    et::iter(obj, "metadata", [&](et::Node& meta) {
-      const std::string* key = meta.get("key");
-      if (!key) {
-        return;
-      }
-      const bool is_extruder = *key == "extruder";
-      if (!is_extruder && !is_feature_filament_key(*key)) {
-        return;
-      }
-      const std::string* val_attr = meta.get("value");
-      auto e = py_int(val_attr ? *val_attr : std::string("0"));
-      if (!e) {
-        return;  // ValueError → continue
-      }
-      if (*e < 1) {
-        return;  // 0/negative = default extruder (unspecified); semantics kept unchanged
-      }
-      if (auto number = mapped_filament_number(*e, plan.source_numbers)) {
-        if (*number != *e) {
-          ++remapped;
-        }
-        set_value(meta, std::to_string(*number));
-        return;
-      }
-      if (!is_extruder) {
-        return;
-      }
-      int out0 = [&] {
-        auto it = src_to_out.find(static_cast<int>(*e) - 1);
-        return it != src_to_out.end()
-                   ? it->second
-                   : static_cast<int>(std::min<long long>(*e - 1, plan.out_count - 1));
-      }();
-      int newv = out0 + 1;
-      if (newv != *e) ++remapped;
-      set_value(meta, std::to_string(newv));
-    });
-  });
+  et::iter(root, "object", [&](et::Node& obj) { remap_children(remap_children, obj); });
 
-  // filament_maps rebuild: output slot -> toolhead (1-based), round-robin assignment
-  et::iter(root, "plate", [&](et::Node& plate) {
-    et::iter(plate, "metadata", [&](et::Node& meta) {
-      const std::string* key = meta.get("key");
-      if (!key || *key != "filament_maps") {
-        return;
-      }
-      std::string v;
-      for (int i = 0; i < plan.out_count; ++i) {
-        if (i) v += ' ';
-        v += std::to_string((i % toolheads) + 1);
-      }
-      set_value(meta, std::move(v));
-    });
-  });
-
-  if (changed || !preserve_unchanged) {
+  if (remapped) {
     out_doc.set_text(MODEL_SETTINGS, "<?xml version=\"1.0\" encoding=\"UTF-8\"?>\n" + et::tostring(root));
-  }
-  if (remapped)
     warnings.push_back("object extruder remapping " + std::to_string(remapped) +
                        " places (source slot → merged output slot)");
+  }
   return {};
 }
 

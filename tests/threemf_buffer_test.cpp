@@ -24,6 +24,7 @@
 #include <sstream>
 #include <stdexcept>
 #include <type_traits>
+#include <utility>
 #include <string>
 #include <string_view>
 #include <vector>
@@ -36,6 +37,8 @@
 #include "components/preset_reader/machine_presets.h"
 #include "components/preset_reader/process_presets.h"
 #include "components/config_modifier/filament.h"
+#include "components/config_modifier/config_modifier.h"
+#include "converters/threemf/mixed_filament.h"
 #include "converters/threemf/apply_overrides.h"
 #include "components/preset_reader/presets.h"
 #include "u1c/converters.hpp"  // u1c::conv::threemf_to_3mf(_buffer)
@@ -780,10 +783,114 @@ void test_filament_override_validation() {
         "null overrides restore original sparse slots");
 }
 
+/** @brief Check byte preservation and targeted filament remapping without preset assets. */
+void test_model_settings_remapping() {
+  const auto contains = [](const std::string* text, const std::string& needle) {
+    return text && text->find(needle) != std::string::npos;
+  };
+  const std::string unchanged =
+      "<?xml version='1.0'?>\n<!-- preserve formatting -->\n"
+      "<config><object id='1'><metadata value='01' key='extruder'/>"
+      "<metadata key='wall_filament' value='0'/><metadata key='support_filament' value='-1'/>"
+      "<part id='1'><metadata key='extruder' value='99'/></part></object>"
+      "<plate><metadata key='filament_maps' value='4 2 1 3'/></plate></config>";
+  u1c::fil::FilamentPlan plan;
+  plan.out_count = 4;
+  plan.groups = {{0}, {1}, {2}, {3}};
+  plan.source_numbers = {0, 1, 2, 3, 4};
+  u1c::ThreemfDoc doc;
+  doc.set_text(u1c::MODEL_SETTINGS, unchanged);
+  std::vector<std::string> warnings;
+  auto identity = u1c::cmod::remap_model_settings(doc, plan, warnings);
+  check(identity && *doc.get_text(u1c::MODEL_SETTINGS) == unchanged && warnings.empty(),
+        "identity numbering preserves XML bytes and custom plate mappings");
+
+  plan.source_numbers.clear();
+  auto direct = u1c::cmod::remap_model_settings(doc, plan, warnings);
+  check(direct && *doc.get_text(u1c::MODEL_SETTINGS) == unchanged && warnings.empty(),
+        "direct physical slots preserve original model settings without a mixed-number table");
+
+  plan.source_numbers = {0, 1, 4, 2, 3};
+  plan.out_count = 3;
+  plan.groups = {{0}, {2}, {3}};
+  auto unused = u1c::cmod::remap_model_settings(doc, plan, warnings);
+  check(unused && *doc.get_text(u1c::MODEL_SETTINGS) == unchanged && warnings.empty(),
+        "unused renumbering preserves bytes, defaults, unknown references and leading zeros");
+
+  const std::string changed =
+      "<config><object id=\"1\"><metadata key=\"extruder\" value=\"02\"/>"
+      "<metadata key=\"wall_filament\" value=\"3\"/>"
+      "<metadata key=\"sparse_infill_filament\" value=\"2\"/>"
+      "<metadata key=\"solid_infill_filament\" value=\"4\"/>"
+      "<metadata key=\"support_filament\" value=\"3\"/>"
+      "<metadata key=\"support_interface_filament\" value=\"4\"/>"
+      "<metadata key=\"wipe_tower_filament\" value=\"2\"/>"
+      "<part id=\"1\"><metadata key=\"extruder\" value=\"4\"/>"
+      "<metadata key=\"wall_loops\" value=\"2\"/></part></object>"
+      "<plate><metadata key=\"filament_maps\" value=\"4 2 1 3\"/></plate></config>";
+  doc.set_text(u1c::MODEL_SETTINGS, changed);
+  auto mapped = u1c::cmod::remap_model_settings(doc, plan, warnings);
+  const auto* result = doc.get_text(u1c::MODEL_SETTINGS);
+  check(mapped && contains(result, "key=\"extruder\" value=\"4\"") && contains(result, "key=\"extruder\" value=\"3\""),
+        "mixed numbering remaps object and part extruders");
+  for (const auto& field : std::vector<std::pair<std::string, int>>{{"wall_filament", 2},
+                                                                    {"sparse_infill_filament", 4},
+                                                                    {"solid_infill_filament", 3},
+                                                                    {"support_filament", 2},
+                                                                    {"support_interface_filament", 3},
+                                                                    {"wipe_tower_filament", 4}}) {
+    check(contains(result, "key=\"" + field.first + "\" value=\"" + std::to_string(field.second) + "\""),
+          "feature filament reference follows changed numbering", field.first);
+  }
+  check(contains(result, "key=\"filament_maps\" value=\"4 2 1 3\"") &&
+            contains(result, "key=\"wall_loops\" value=\"2\"") && warnings.size() == 1,
+        "renumbering preserves plate mappings and unrelated options and reports changes");
+}
+
+/** @brief Missing Creality components remove virtual rows and reset references instead of selecting a survivor. */
+void test_missing_mixed_components() {
+  const u1c::Json config{{"mixed_filament_definitions", "0,2,0,1,50,0,g,w,m2,d0,o0,u1;1,2,1,1,30,0,g,w,m2,d0,o0,u2"}};
+  const auto mixed = u1c::mixed::make_plan(config, u1c::conv::SourceSlicer::Creality, 2);
+  check(mixed.numbers == std::vector<int>({0, 1, 2, 0, 3}) && mixed.rows.size() == 1 && mixed.renumbered,
+        "disabled incomplete Creality row resets to default while later virtual IDs move down");
+  u1c::fil::FilamentPlan plan;
+  plan.groups = {{0}, {1}};
+  plan.out_count = 2;
+  plan.source_numbers = mixed.numbers;
+  u1c::ThreemfDoc doc;
+  doc.set_text(u1c::MODEL_SETTINGS,
+               "<config><object id='1'><metadata key='extruder' value='3'/>"
+               "<metadata key='wall_filament' value='3'/><metadata key='support_filament' value='4'/>"
+               "<part id='1'><metadata key='extruder' value='4'/>"
+               "<metadata key='support_interface_filament' value='3'/></part></object></config>");
+  std::vector<std::string> warnings;
+  const auto converted = u1c::cmod::remap_model_settings(doc, plan, warnings);
+  pugi::xml_document xml;
+  check(converted && xml.load_string(doc.get_text(u1c::MODEL_SETTINGS)->c_str()), "deleted mixed references convert");
+  auto object = xml.child("config").child("object");
+  check(object.find_child_by_attribute("metadata", "key", "extruder").attribute("value").as_int(-1) == 0 &&
+            !object.find_child_by_attribute("metadata", "key", "wall_filament") &&
+            !object.child("part").find_child_by_attribute("metadata", "key", "support_interface_filament"),
+        "deleted mixed object reference defaults and feature overrides disappear");
+  check(
+      object.find_child_by_attribute("metadata", "key", "support_filament").attribute("value").as_int() == 3 &&
+          object.child("part").find_child_by_attribute("metadata", "key", "extruder").attribute("value").as_int() == 3,
+      "surviving feature and part references are renumbered once");
+  std::string layers =
+      "<custom_gcodes_per_layer><plate><layer type='2' extruder='3'/>"
+      "<layer type='2' extruder='4'/></plate></custom_gcodes_per_layer>";
+  check(u1c::mixed::remap_layer_gcode(layers, mixed) && xml.load_string(layers.c_str()), "layer selectors convert");
+  auto plate = xml.child("custom_gcodes_per_layer").child("plate");
+  check(plate.child("layer").attribute("extruder").as_int() == 3 && !plate.child("layer").next_sibling("layer"),
+        "removed mixed tool changes disappear and surviving tool changes move down");
+}
+
 }  // namespace
 
 int main(int argc, char** argv) {
   test_error_contract();
+  test_model_settings_remapping();
+  test_missing_mixed_components();
   namespace fs = std::filesystem;
   std::string tmp = (fs::temp_directory_path() / "u1c_threemf_buffer_test").u8string();
   u1c::fsio::make_dirs(tmp);
@@ -1849,6 +1956,8 @@ int main(int argc, char** argv) {
           std::vector<InstanceBounds> bounds{{"1", std::array<double, 5>{300, 280, 310, 290, 10}}};
           auto placed = finish_entry_geometry(bounds, pending.value());
           check(placed && placed.value().offsets.size() == 1, "streaming accepts exact host instance bounds");
+          check(placed && placed.value().filament_remap == std::vector<unsigned int>({0, 1, 4, 2, 3}),
+                "streaming exposes changed numbering for native paint and metadata remapping");
           if (!placed) {
             return u1c::fail(placed.error());
           }
@@ -1866,6 +1975,12 @@ int main(int argc, char** argv) {
           return placed.value().plan;
         }();
         if (plan) {
+          const std::string untouched_settings =
+              "<config><!-- keep bytes --><object id='1'><metadata key='extruder' value='01'/></object>"
+              "<plate><metadata key='filament_maps' value='4 2 1 3'/></plate></config>";
+          auto kept = convert_model_settings(untouched_settings, plan.value());
+          check(kept && kept.value().operation == EntryOperation::Keep && kept.value().warnings.empty(),
+                "entry settings stay original when no referenced number changes");
           auto model_settings = convert_model_settings(kSettings, plan.value());
           auto project = convert_project_settings_with_process(settings_bytes, plan.value());
           check(model_settings && model_settings.value().operation == EntryOperation::Replace &&
@@ -2150,8 +2265,8 @@ int main(int argc, char** argv) {
         u1c::ThreemfDoc doc = output_doc(out.value());
         check(contains(doc.get_text("Metadata/model_settings.config"), "key=\"extruder\" value=\"3\""),
               "10.29 number after the incomplete row moves up");
-        check(contains(doc.get_text("3D/3dmodel.model"), "paint_color=\"8\""),
-              "10.30 paint on the incomplete row uses its remaining component", *doc.get_text("3D/3dmodel.model"));
+        check(contains(doc.get_text("3D/3dmodel.model"), "paint_color=\"0\""),
+              "10.30 paint on the incomplete row resets to NONE", *doc.get_text("3D/3dmodel.model"));
       }
 
       u1c::Json creality_gradient = slots2;

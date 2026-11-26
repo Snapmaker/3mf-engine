@@ -205,7 +205,11 @@ Result<std::optional<std::string>> translate_option(std::string& key, const std:
   if (!field) return fail(field.error());
   if (!field.value() || !field.value()->role.empty()) return std::optional<std::string>();
   if (cmod::is_feature_filament_key(key)) {
-    return std::make_optional(remap_range_filament(value, context.source_numbers));
+    auto mapped = remap_range_filament(value, context.source_numbers);
+    if (mapped == "0" && mapped != value) {
+      return std::optional<std::string>();
+    }
+    return std::make_optional(std::move(mapped));
   }
 
   std::string translated = value;

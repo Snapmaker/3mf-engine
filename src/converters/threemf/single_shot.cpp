@@ -330,7 +330,13 @@ Result<PlacedEntryPlan> finish_entry_geometry(const std::vector<InstanceBounds>&
       }
     }
     auto warnings = data->plan.geometry_warnings;
-    return PlacedEntryPlan{EntryConversionPlan(std::move(data)), std::move(offsets), std::move(warnings)};
+    std::vector<unsigned int> remap;
+    if (data->context->mix_plan.renumbered) {
+      const auto& numbers = data->context->mix_plan.numbers;
+      remap.assign(numbers.begin(), numbers.end());
+    }
+    return PlacedEntryPlan{EntryConversionPlan(std::move(data)), std::move(offsets), std::move(warnings),
+                           std::move(remap)};
   });
 }
 

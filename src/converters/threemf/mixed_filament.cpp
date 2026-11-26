@@ -502,11 +502,8 @@ void plan_from_rows(std::string_view definitions, conv::SourceSlicer slicer, Pla
       plan.rows.push_back(serialize_row(build_row(raw, physical, name, plan.warnings), plan.rows.size() + 1));
       if (has_number) plan.numbers.push_back(physical + static_cast<int>(plan.rows.size()));
     } else if (has_number) {
-      int fallback = 0;
-      if (raw.a >= 1 && raw.a <= physical) fallback = raw.a;
-      else if (raw.b >= 1 && raw.b <= physical) fallback = raw.b;
-      plan.warnings.push_back(name + " is not available and now prints as filament " + std::to_string(fallback));
-      plan.numbers.push_back(fallback);
+      plan.warnings.push_back(name + " is not available and was removed; filament references use defaults");
+      plan.numbers.push_back(0);
     } else if (raw.enabled && !raw.deleted) {
       plan.warnings.push_back(name + " is not valid and was dropped");
     }
@@ -734,15 +731,44 @@ bool remap_layer_gcode(std::string& xml, const Plan& plan) {
   if (!plan.renumbered) {
     return true;
   }
-  return rewrite_attribute(xml, "layer", "extruder", [&](std::string_view value) -> std::optional<std::string> {
-    auto number = parse_int(value);
-    if (number) {
-      if (auto mapped = cmod::mapped_filament_number(*number, plan.numbers)) {
-        return std::to_string(*mapped);
+  pugi::xml_document doc;
+  const auto parsed = doc.load_buffer(xml.data(), xml.size(), pugi::parse_full | pugi::parse_ws_pcdata);
+  if (!parsed) {
+    return false;
+  }
+  bool changed = false;
+  const auto visit = [&](auto&& self, pugi::xml_node parent) -> void {
+    for (auto node = parent.first_child(); node;) {
+      const auto next = node.next_sibling();
+      const auto number = parse_int(node.attribute("extruder").value());
+      const auto mapped = number ? cmod::mapped_filament_number(*number, plan.numbers) : std::nullopt;
+      std::string_view name = node.name();
+      if (const auto colon = name.rfind(':'); colon != std::string_view::npos) {
+        name.remove_prefix(colon + 1);
       }
+      if (name == "layer" && mapped && *mapped != *number) {
+        changed = true;
+        if (*mapped == 0 && node.attribute("type").as_int(-1) == 2) {
+          parent.remove_child(node);
+          node = next;
+          continue;
+        }
+        node.attribute("extruder").set_value(*mapped);
+      }
+      self(self, node);
+      node = next;
     }
-    return std::nullopt;
-  });
+  };
+  visit(visit, doc);
+  if (changed) {
+    struct Writer final : pugi::xml_writer {
+      std::string text;
+      void write(const void* data, size_t size) override { text.append(static_cast<const char*>(data), size); }
+    } writer;
+    doc.save(writer, "", pugi::format_raw | pugi::format_no_declaration, parsed.encoding);
+    xml = std::move(writer.text);
+  }
+  return true;
 }
 
 void remap_documents(ThreemfDoc& doc, const Plan& plan, std::vector<std::string>& warnings) {

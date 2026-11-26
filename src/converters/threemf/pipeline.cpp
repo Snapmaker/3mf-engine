@@ -811,13 +811,12 @@ Result<conv::ProjectSettingsEdit> convert_project_entry(const ConversionContext&
   return result;
 }
 
-Result<conv::EntryEdit> convert_model_settings_entry(const ConversionContext& ctx, const EntryPlan& plan,
+Result<conv::EntryEdit> convert_model_settings_entry(const ConversionContext&, const EntryPlan& plan,
                                                      std::string_view source) {
   ThreemfDoc entry;
   entry.set_text(MODEL_SETTINGS, std::string(source));
   std::vector<std::string> warnings;
-  auto remapped =
-      cmod::remap_model_settings(entry, plan.settings.filaments, ctx.machine_id, ctx.template_cfg, warnings, true);
+  auto remapped = cmod::remap_model_settings(entry, plan.settings.filaments, warnings);
   if (!remapped) {
     return fail(remapped.error());
   }
@@ -877,7 +876,7 @@ Result<Json> convert(ConversionContext& ctx, const ThreemfOutput& output) {
     }
   }
   report["project_info"] = collect_project_info(*ctx.source_doc);
-  auto remapped = cmod::remap_model_settings(out_doc, plan, ctx.machine_id, ctx.template_cfg, ctx.warnings);
+  auto remapped = cmod::remap_model_settings(out_doc, plan, ctx.warnings);
   if (!remapped) {
     return fail(remapped.error());
   }

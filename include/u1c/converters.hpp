@@ -193,6 +193,8 @@ struct PlacedEntryPlan {
   EntryConversionPlan plan;
   std::vector<std::array<double, 2>> offsets;
   std::vector<std::string> warnings;
+  /** @brief Source-to-output filament IDs; zero restores defaults, empty means identity. */
+  std::vector<unsigned int> filament_remap;
 };
 
 /** @return A new immutable plan with placement and wipe-tower data, without reading any model XML. */
