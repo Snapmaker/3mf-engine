@@ -115,9 +115,7 @@ Result<const std::vector<ProcessPreset>*> default_table() { return presets_for(m
 // appended to written.
 void align_flow_variants(Json& cfg, const Json& resolved,
                          std::vector<std::string>& written) {
-  const Json* pfs = nullptr;
-  auto pit = resolved.find("process_flow_support");
-  if (pit != resolved.end() && pit->is_array() && !pit->empty()) pfs = &*pit;
+  const Json* pfs = declared_flow_modes(resolved);
   size_t n = pfs ? pfs->size() : 0;
   auto push_written = [&](const std::string& k) {
     if (std::find(written.begin(), written.end(), k) == written.end())
@@ -161,6 +159,11 @@ void align_flow_variants(Json& cfg, const Json& resolved,
 }
 
 }  // namespace
+
+const Json* declared_flow_modes(const Json& config) {
+  auto modes = config.find("process_flow_support");
+  return modes != config.end() && modes->is_array() && !modes->empty() ? &*modes : nullptr;
+}
 
 const std::set<std::string> PROCESS_OVERLAY_SKIP = {
     "type",           "instantiation",             "setting_id", "from",

@@ -1425,7 +1425,7 @@ int main(int argc, char** argv) {
     u1c::Json speed_options = {{"conversion_mode", "modified"},
                                {"process_config",
                                 {{"process_flow_support", u1c::Json::array({"standard"})},
-                                 {"support_speed", u1c::Json::array({"150"})},
+                                 {"support_speed", u1c::Json::array({"150", "150"})},
                                  {"support_interface_speed", u1c::Json::array({"80"})},
                                  {"slow_down_layers", u1c::Json::array({"2"})}}}};
     const Out single_flow = run_mode(speed_source, speed_options);
@@ -1446,13 +1446,37 @@ int main(int argc, char** argv) {
     speed_baseline["process_flow_support"] = u1c::Json::array({"standard", "high_flow"});
     speed_baseline["support_speed"] = u1c::Json::array({"150", "210"});
     speed_baseline["support_interface_speed"] = u1c::Json::array({"80", "100"});
-    speed_baseline["slow_down_layers"] = u1c::Json::array({"2", "3"});
     const Out dual_flow = run_mode(speed_source, speed_options);
     check(dual_flow.ok && dual_flow.config["support_speed"] == speed_baseline["support_speed"] &&
               dual_flow.config["support_interface_speed"] == speed_baseline["support_interface_speed"] &&
               dual_flow.config["slow_down_layers"] == speed_baseline["slow_down_layers"] &&
               dual_flow.report["craft"]["actions"]["keep_template"] == 3,
-          "dual-flow baseline preserves both values for each flow field");
+          "declared dual-flow baseline preserves both paired and single-entry fields");
+
+    speed_cfg["different_settings_to_system"][0] =
+        "default_acceleration;outer_wall_acceleration;inner_wall_acceleration";
+    speed_cfg["default_acceleration"] = {"8500"};
+    speed_cfg["outer_wall_acceleration"] = {"3000"};
+    speed_cfg["inner_wall_acceleration"] = {"3500"};
+    speed_doc.value().set_json(u1c::PROJECT_SETTINGS, speed_cfg);
+    const auto accelerations = speed_doc.value().pack().value();
+    u1c::Json accel_options = {{"conversion_mode", "modified"},
+                               {"process_preset", "0.10mm Color Mixing @Snapmaker U1 (0.4 nozzle)"},
+                               {"process_config",
+                                {{"default_acceleration", {"4000", "4000"}},
+                                 {"outer_wall_acceleration", {"2000", "2000"}},
+                                 {"inner_wall_acceleration", {"4000", "4000"}}}}};
+    for (bool empty_declaration : {false, true}) {
+      if (empty_declaration) {
+        accel_options["process_config"]["process_flow_support"] = u1c::Json::array();
+      }
+      const Out accel = run_mode(accelerations, accel_options);
+      check(accel.ok && accel.config["default_acceleration"] == speed_cfg["default_acceleration"] &&
+                accel.config["outer_wall_acceleration"] == speed_cfg["outer_wall_acceleration"] &&
+                accel.config["inner_wall_acceleration"] == speed_cfg["inner_wall_acceleration"] &&
+                accel.report["craft"]["actions"]["collapse_then_copy"] == 3,
+            "implicit standard flow migrates all three accelerations despite duplicate baseline entries");
+    }
 
     Out def = run_mode(listed, u1c::Json::object());
     check(def.ok && def.walls != "17" && def.density != "33%" &&

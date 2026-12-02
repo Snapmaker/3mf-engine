@@ -154,8 +154,11 @@ This check applies to migrated source values, not explicit flat overrides.
 Hosts supplying the field table must refresh its bounds when parameter
 definitions change.
 
-Flow-dependent process fields can migrate into a single-value target preset.
-Targets with multiple flow values keep the entire baseline vector. Fields
+Flow-dependent process fields follow the target's effective `process_flow_support`
+declaration. A missing or empty declaration defaults to standard flow. With one
+effective mode, migration writes the source value even when the target field
+contains extra entries. With multiple declared modes, migration keeps the
+target baseline for that field. Fields
 that store per-nozzle values, tool indices, or calibration curves require
 field-specific handling to preserve their structure.
 
