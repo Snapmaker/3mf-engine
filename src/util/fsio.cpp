@@ -53,8 +53,10 @@ bool is_dir(const std::string& utf8_path) {
   return fs::is_directory(to_path(utf8_path), ec);
 }
 
+std::FILE* open_read(const std::string& utf8_path) { return open_file(utf8_path, false); }
+
 bool read_file(const std::string& utf8_path, std::string& out) {
-  FILE* f = open_file(utf8_path, false);
+  FILE* f = open_read(utf8_path);
   if (!f) return false;
   std::string data;
   char buf[65536];
@@ -68,15 +70,20 @@ bool read_file(const std::string& utf8_path, std::string& out) {
 }
 
 bool read_file(const std::string& utf8_path, std::vector<uint8_t>& out) {
-  FILE* f = open_file(utf8_path, false);
+  FILE* f = open_read(utf8_path);
   if (!f) return false;
   std::vector<uint8_t> data;
   // Get the file size first and resize once (avoids realloc spikes during
   // append growth)
   if (std::fseek(f, 0, SEEK_END) == 0) {
-    long size = std::ftell(f);
-    if (size > 0) data.resize(static_cast<size_t>(size));
-    std::rewind(f);
+    const long size = std::ftell(f);
+    if (std::fseek(f, 0, SEEK_SET) != 0) {
+      std::fclose(f);
+      return false;
+    }
+    if (size > 0) {
+      data.resize(static_cast<size_t>(size));
+    }
   }
   char buf[65536];
   size_t off = 0;

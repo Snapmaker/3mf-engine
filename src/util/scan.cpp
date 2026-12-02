@@ -1,5 +1,9 @@
 #include "util/scan.h"
 
+#include <limits>
+#include <locale>
+#include <sstream>
+
 namespace u1c::scan {
 
 namespace {
@@ -22,6 +26,38 @@ size_t match_number(std::string_view s, size_t i) {
 }
 
 }  // namespace
+
+std::optional<double> decimal_number(std::string_view s) {
+  if (s.empty() || s.front() == '+') {
+    return std::nullopt;
+  }
+  std::string token(s);
+  for (char& c : token) {
+    c = lower(c);
+  }
+  if (token == "nan" || token == "-nan") {
+    return std::numeric_limits<double>::quiet_NaN();
+  }
+  if (token == "inf" || token == "infinity") {
+    return std::numeric_limits<double>::infinity();
+  }
+  if (token == "-inf" || token == "-infinity") {
+    return -std::numeric_limits<double>::infinity();
+  }
+  std::istringstream input{std::string(s)};
+  input.imbue(std::locale::classic());
+  double value = 0;
+  if (!(input >> std::noskipws >> value) || !input.eof()) {
+    return std::nullopt;
+  }
+  if (value == 0) {
+    const auto significand = s.substr(0, s.find_first_of("eE"));
+    if (significand.find_first_of("123456789") != std::string_view::npos) {
+      return std::nullopt;
+    }
+  }
+  return value;
+}
 
 std::optional<std::string> number_unit(std::string_view s, std::string_view unit,
                                        bool ignore_case) {

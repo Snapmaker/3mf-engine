@@ -20,9 +20,7 @@
 #include <utility>
 #include <vector>
 
-#define WIN32_LEAN_AND_MEAN
-#define NOMINMAX
-#include <windows.h>
+#include "platform.h"
 
 #include "base/threemf.h"
 #include "u1c/converters.hpp"  // u1c::conv::mesh_to_3mf(_buffer)/MeshRequest
@@ -41,18 +39,8 @@ void check(bool ok, const char* what, const std::string& detail = "") {
   if (!ok) ++g_failed;
 }
 
-std::string exe_dir() {
-  char buf[1024];
-  DWORD n = GetModuleFileNameA(nullptr, buf, sizeof buf);
-  std::string exe(buf, n);
-  size_t pos = exe.find_last_of("\\/");
-  return pos == std::string::npos ? std::string(".") : exe.substr(0, pos);
-}
-
-bool has_dir(const std::string& p) {
-  DWORD a = GetFileAttributesA(p.c_str());
-  return a != INVALID_FILE_ATTRIBUTES && (a & FILE_ATTRIBUTE_DIRECTORY) != 0;
-}
+using u1c::test::exe_dir;
+using u1c::test::has_dir;
 
 std::string exe_asset_root() {
   // Two-hop probe: bin/.. with rules/ = standalone repo root; otherwise
@@ -97,16 +85,16 @@ bool same_entries(const u1c::ThreemfDoc& a, const u1c::ThreemfDoc& b) {
 // Load the buffer artifact after writing it to disk (entry comparison / validity checks all go through ThreemfDoc::load)
 u1c::Result<u1c::ThreemfDoc> load_buffer(const std::string& path,
                                          const std::vector<uint8_t>& bytes) {
-  if (!u1c::fsio::write_file(
-          path, std::string_view(reinterpret_cast<const char*>(bytes.data()), bytes.size())))
-    return u1c::fail(u1c::ErrKind::Io, "buffer write to disk failed: " + path);
+  if (!u1c::fsio::write_file(path, std::string_view(reinterpret_cast<const char*>(bytes.data()), bytes.size()))) {
+    return u1c::fail(u1c::ErrorCode::OutputWriteFailed, "buffer write to disk failed: " + path);
+  }
   return u1c::ThreemfDoc::load(path);
 }
 
 }  // namespace
 
-int main() {
-  u1c::init(exe_asset_root(), exe_presets_dir());
+int main(int argc, char** argv) {
+  u1c::init(argc > 1 ? argv[1] : exe_asset_root(), argc > 2 ? argv[2] : exe_presets_dir());
 
   // Three meshes: two with explicit colors + one with default name/color; the
   // third carries one degenerate triangle (dropped_degenerate path -- both
@@ -129,26 +117,24 @@ int main() {
   };
 
   namespace fs = std::filesystem;
-  std::string tmp = (fs::temp_directory_path() / "u1c_mesh_buffer_test").string();
+  std::string tmp = (fs::temp_directory_path() / "u1c_mesh_buffer_test").u8string();
   u1c::fsio::make_dirs(tmp);
   std::string out_path = tmp + "/mesh.3mf";
 
   // On-disk version (reference)
   u1c::Result<u1c::Json> file_r = u1c::conv::mesh_to_3mf(build_req(out_path));
-  check(file_r.has_value(), "mesh_to_3mf on-disk succeeds",
-        file_r.has_value() ? "" : file_r.error().message);
+  check(file_r.has_value(), "mesh_to_3mf on-disk succeeds", file_r.has_value() ? "" : file_r.error().message());
   if (!file_r) {
     std::printf("\nFAILED: %d\n", g_failed + 1);
     return 2;
   }
   u1c::Result<u1c::ThreemfDoc> on_disk = u1c::ThreemfDoc::load(out_path);
   check(on_disk.has_value(), "on-disk artifact opens with ThreemfDoc::load",
-        on_disk.has_value() ? "" : on_disk.error().message);
+        on_disk.has_value() ? "" : on_disk.error().message());
 
   // In-memory output version
   u1c::Result<u1c::conv::ThreemfBuffer> buf_r = u1c::conv::mesh_to_3mf_buffer(build_req(""));
-  check(buf_r.has_value(), "mesh_to_3mf_buffer succeeds",
-        buf_r.has_value() ? "" : buf_r.error().message);
+  check(buf_r.has_value(), "mesh_to_3mf_buffer succeeds", buf_r.has_value() ? "" : buf_r.error().message());
   if (!buf_r) {
     std::printf("\nFAILED: %d\n", g_failed + 1);
     return 2;
@@ -159,7 +145,7 @@ int main() {
 
   // 1. pack == save: entry-level byte-for-byte identical (zip metadata timestamps out of scope)
   check(buf_doc.has_value(), "buffer artifact opens with ThreemfDoc::load after writing to disk",
-        buf_doc.has_value() ? "" : buf_doc.error().message);
+        buf_doc.has_value() ? "" : buf_doc.error().message());
   if (on_disk.has_value() && buf_doc.has_value()) {
     size_t n = buf_doc.value().entries.size();
     check(same_entries(on_disk.value(), buf_doc.value()), "buffer and on-disk byte-for-byte identical at entry level",
@@ -195,15 +181,13 @@ int main() {
   // 5. Exit mutual exclusion
   {
     u1c::Result<u1c::conv::ThreemfBuffer> e1 = u1c::conv::mesh_to_3mf_buffer(build_req(out_path));
-    check(!e1 && e1.error().kind == u1c::ErrKind::InvalidArgument &&
-              e1.error().message.find("must be empty") != std::string::npos,
-          "buffer version with non-empty output -> InvalidArgument",
-          e1.has_value() ? "" : e1.error().message);
+    check(!e1 && e1.error().kind() == u1c::ErrKind::InvalidArgument &&
+              e1.error().message().find("must be empty") != std::string::npos,
+          "buffer version with non-empty output -> InvalidArgument", e1.has_value() ? "" : e1.error().message());
     u1c::Result<u1c::Json> e2 = u1c::conv::mesh_to_3mf(build_req(""));
-    check(!e2 && e2.error().kind == u1c::ErrKind::InvalidArgument &&
-              e2.error().message.find("must be non-empty") != std::string::npos,
-          "on-disk version with empty output -> InvalidArgument",
-          e2.has_value() ? "" : e2.error().message);
+    check(!e2 && e2.error().kind() == u1c::ErrKind::InvalidArgument &&
+              e2.error().message().find("must be non-empty") != std::string::npos,
+          "on-disk version with empty output -> InvalidArgument", e2.has_value() ? "" : e2.error().message());
   }
 
   // 6. nodes scene graph: group "gear" (90° about Z, three leaves = box_20 x2
@@ -238,9 +222,9 @@ int main() {
     };
     std::string tree_out = tmp + "/tree.3mf";
     u1c::Result<u1c::Json> tf = u1c::conv::mesh_to_3mf(build_tree(tree_out));
-    check(tf.has_value(), "nodes request on-disk succeeds", tf.has_value() ? "" : tf.error().message);
+    check(tf.has_value(), "nodes request on-disk succeeds", tf.has_value() ? "" : tf.error().message());
     u1c::Result<u1c::conv::ThreemfBuffer> tb = u1c::conv::mesh_to_3mf_buffer(build_tree(""));
-    check(tb.has_value(), "nodes request buffer succeeds", tb.has_value() ? "" : tb.error().message);
+    check(tb.has_value(), "nodes request buffer succeeds", tb.has_value() ? "" : tb.error().message());
     if (tf && tb) {
       u1c::Result<u1c::ThreemfDoc> td = u1c::ThreemfDoc::load(tree_out);
       u1c::Result<u1c::ThreemfDoc> bd = load_buffer(tmp + "/tree_from_buffer.3mf", tb.value().data);
@@ -285,17 +269,17 @@ int main() {
       req.nodes.clear();
       req.nodes.push_back({"empty", std::nullopt, {}, {}});
       u1c::Result<u1c::conv::ThreemfBuffer> e = u1c::conv::mesh_to_3mf_buffer(req);
-      check(!e && e.error().kind == u1c::ErrKind::InvalidArgument &&
-                e.error().message.find("must reference resource or contain children") != std::string::npos,
-            "negative: empty node errors", e.has_value() ? "" : e.error().message);
+      check(!e && e.error().kind() == u1c::ErrKind::Parse &&
+                e.error().message().find("must reference resource or contain children") != std::string::npos,
+            "negative: empty node errors", e.has_value() ? "" : e.error().message());
     }
     {
       u1c::conv::MeshRequest req = build_tree("");
       req.nodes.push_back({"", size_t(9), {}, std::nullopt, u1c::Json::object(), {}});
       u1c::Result<u1c::conv::ThreemfBuffer> e = u1c::conv::mesh_to_3mf_buffer(req);
-      check(!e && e.error().kind == u1c::ErrKind::InvalidArgument &&
-                e.error().message.find("index out of range") != std::string::npos,
-            "negative: resource index out of range errors", e.has_value() ? "" : e.error().message);
+      check(!e && e.error().kind() == u1c::ErrKind::Parse &&
+                e.error().message().find("index out of range") != std::string::npos,
+            "negative: resource index out of range errors", e.has_value() ? "" : e.error().message());
     }
     {
       // plate multi-plate: top-level group gear -> plate 2, top-level standalone
@@ -305,7 +289,7 @@ int main() {
       req.nodes[0].plate = 2;
       req.nodes[0].children[1].plate = 3;
       u1c::Result<u1c::conv::ThreemfBuffer> pb = u1c::conv::mesh_to_3mf_buffer(req);
-      check(pb.has_value(), "plate multi-plate request succeeds", pb.has_value() ? "" : pb.error().message);
+      check(pb.has_value(), "plate multi-plate request succeeds", pb.has_value() ? "" : pb.error().message());
       if (pb) {
         const u1c::Json& rep = pb.value().report;
         const u1c::Json* gear = nullptr;
@@ -331,17 +315,16 @@ int main() {
       u1c::conv::MeshRequest req = build_tree("");
       req.nodes[1].plate = -1;
       u1c::Result<u1c::conv::ThreemfBuffer> e = u1c::conv::mesh_to_3mf_buffer(req);
-      check(!e && e.error().kind == u1c::ErrKind::InvalidArgument &&
-                e.error().message.find("plate") != std::string::npos,
-            "negative: negative plate errors", e.has_value() ? "" : e.error().message);
+      check(!e && e.error().kind() == u1c::ErrKind::Parse && e.error().message().find("plate") != std::string::npos,
+            "negative: negative plate errors", e.has_value() ? "" : e.error().message());
     }
     {
       u1c::conv::MeshRequest req = build_tree("");
       req.nodes[1].plate = 3;  // only 1 and 3 -- non-contiguous
       u1c::Result<u1c::conv::ThreemfBuffer> e = u1c::conv::mesh_to_3mf_buffer(req);
-      check(!e && e.error().kind == u1c::ErrKind::InvalidArgument &&
-                e.error().message.find("plate numbers must be contiguous starting from 1") != std::string::npos,
-            "negative: non-contiguous plate numbers error", e.has_value() ? "" : e.error().message);
+      check(!e && e.error().kind() == u1c::ErrKind::Parse &&
+                e.error().message().find("plate numbers must be contiguous starting from 1") != std::string::npos,
+            "negative: non-contiguous plate numbers error", e.has_value() ? "" : e.error().message());
     }
   }
 
@@ -367,7 +350,7 @@ int main() {
       return req;
     };
     u1c::Result<u1c::conv::ThreemfBuffer> hb = u1c::conv::mesh_to_3mf_buffer(craft_req());
-    check(hb.has_value(), "7 multi-type process keys convert successfully", hb.has_value() ? "" : hb.error().message);
+    check(hb.has_value(), "7 multi-type process keys convert successfully", hb.has_value() ? "" : hb.error().message());
     if (hb) {
       const u1c::Json& st = hb.value().report["settings"];
       check(st["layer_height"] == "0.16" && st["initial_layer_print_height"] == "1.8" &&
@@ -377,7 +360,7 @@ int main() {
                 st["default_acceleration"][1] == "2000" && st["initial_layer_speed"] == "35",
             "7 settings echoed verbatim after validation (arrays not collapsed / scalar pass-through)", st.dump());
       u1c::Result<u1c::ThreemfDoc> doc = load_buffer(tmp + "/craft.3mf", hb.value().data);
-      check(doc.has_value(), "7 override artifact loads", doc.has_value() ? "" : doc.error().message);
+      check(doc.has_value(), "7 override artifact loads", doc.has_value() ? "" : doc.error().message());
       if (doc) {
         u1c::Result<u1c::Json> ps = doc.value().get_json("Metadata/project_settings.config");
         bool land = false;
@@ -391,7 +374,7 @@ int main() {
                  cfg["initial_layer_speed"] == "35";
         }
         check(land, "7 process keys written key-by-key into project_settings (verbatim on disk)",
-              ps.has_value() ? ps.value().dump() : ps.error().message);
+              ps.has_value() ? ps.value().dump() : ps.error().message());
       }
       const u1c::Json& proc = hb.value().report["diff_to_system"]["process"];
       auto diff_has = [&](const char* k) {
@@ -414,15 +397,15 @@ int main() {
         u1c::Result<u1c::ThreemfDoc> doc2 = load_buffer(tmp + "/craft_2.3mf", hb2.value().data);
         det = doc2.has_value() && doc.has_value() && same_entries(doc.value(), doc2.value());
       }
-      check(det, "7 override request deterministic across two runs", hb2.has_value() ? "" : hb2.error().message);
+      check(det, "7 override request deterministic across two runs", hb2.has_value() ? "" : hb2.error().message());
     }
     auto opt_err = [&](const u1c::Json& opt, const char* needle, const char* what) {
       u1c::conv::MeshRequest req = build_req("");
       req.options = opt;
       u1c::Result<u1c::conv::ThreemfBuffer> e = u1c::conv::mesh_to_3mf_buffer(req);
-      check(!e && e.error().kind == u1c::ErrKind::InvalidArgument &&
-                e.error().message.find(needle) != std::string::npos,
-            what, e.has_value() ? "" : e.error().message);
+      check(!e && e.error().kind() == u1c::ErrKind::InvalidArgument &&
+                e.error().message().find(needle) != std::string::npos,
+            what, e.has_value() ? "" : e.error().message());
     };
     opt_err(u1c::Json{{"wall_loops", 3}}, "settings.wall_loops: must be a string",
             "7 numeric value errors (validate-only; pass the on-disk form)");
@@ -433,6 +416,13 @@ int main() {
             "7 coEnum miss errors");
     opt_err(u1c::Json{{"layer_height", "abc"}}, "settings.layer_height: not a valid number: abc",
             "7 unparseable numeric key errors");
+    opt_err(u1c::Json{{"wall_loops", "1.5"}}, "settings.wall_loops: must be an integer",
+            "7 fractional integer override rejected");
+    opt_err(u1c::Json{{"sparse_infill_density", "101%"}}, "settings.sparse_infill_density: must be in range",
+            "7 out-of-range percentage override rejected");
+    opt_err(u1c::Json{{"default_acceleration", u1c::Json::array({"3000", "nan"})}},
+            "settings.default_acceleration[1]: must be a finite number",
+            "7 non-finite vector element reports its index");
     opt_err(u1c::Json{{"default_acceleration", u1c::Json::array()}},
             "settings.default_acceleration: array must not be empty", "7 vector key empty array errors");
     opt_err(u1c::Json{{"default_acceleration", u1c::Json::array({"3000", 2000})}},
@@ -476,7 +466,7 @@ int main() {
       return req;
     };
     u1c::Result<u1c::conv::ThreemfBuffer> pb = u1c::conv::mesh_to_3mf_buffer(prop_tree(""));
-    check(pb.has_value(), "8 property request converts successfully", pb.has_value() ? "" : pb.error().message);
+    check(pb.has_value(), "8 property request converts successfully", pb.has_value() ? "" : pb.error().message());
     if (pb) {
       const u1c::Json& rep = pb.value().report;
       const u1c::Json* gear = nullptr;
@@ -497,7 +487,7 @@ int main() {
                     u1c::Json{{"wall_loops", "4"}},
             "8 report parts[].property: per-edge properties for multi-instance, no key without property", rep.dump());
       u1c::Result<u1c::ThreemfDoc> doc = load_buffer(tmp + "/prop.3mf", pb.value().data);
-      check(doc.has_value(), "8 property artifact loads", doc.has_value() ? "" : doc.error().message);
+      check(doc.has_value(), "8 property artifact loads", doc.has_value() ? "" : doc.error().message());
       if (doc) {
         const std::string* ms = doc.value().get_text(u1c::MODEL_SETTINGS);
         // Line-leading indentation marks the block position (\n-anchored to
@@ -533,7 +523,7 @@ int main() {
         noop = bd.has_value() && same_entries(base.value(), bd.value());
       }
       check(noop, "8 empty property request byte-for-byte identical at entry level to the no-property baseline",
-            bb.has_value() ? "" : bb.error().message);
+            bb.has_value() ? "" : bb.error().message());
     }
     {
       // Nested group property: "has no effect" warning (same as the plate case); root group object level still applies
@@ -549,7 +539,7 @@ int main() {
       root.children.push_back(std::move(inner));
       req.nodes.push_back(std::move(root));
       u1c::Result<u1c::conv::ThreemfBuffer> nb = u1c::conv::mesh_to_3mf_buffer(req);
-      check(nb.has_value(), "8 nested group property request succeeds", nb.has_value() ? "" : nb.error().message);
+      check(nb.has_value(), "8 nested group property request succeeds", nb.has_value() ? "" : nb.error().message());
       if (nb) {
         const u1c::Json& rep = nb.value().report;
         bool warned = false;
@@ -567,9 +557,9 @@ int main() {
       u1c::conv::MeshRequest req = prop_tree("");
       req.nodes[0].property = property;  // top-level group slot (object-level entry)
       u1c::Result<u1c::conv::ThreemfBuffer> e = u1c::conv::mesh_to_3mf_buffer(req);
-      check(!e && e.error().kind == u1c::ErrKind::InvalidArgument &&
-                e.error().message.find(needle) != std::string::npos,
-            what, e.has_value() ? "" : e.error().message);
+      check(!e && e.error().kind() == u1c::ErrKind::InvalidArgument &&
+                e.error().message().find(needle) != std::string::npos,
+            what, e.has_value() ? "" : e.error().message());
     };
     prop_err(u1c::Json{{"extruder", "2"}},
              "manifest nodes[0].property.extruder: extruder is derived from model colors",
@@ -588,16 +578,21 @@ int main() {
     prop_err(u1c::Json{{"enable_arc_fitting", "yes"}},
              "manifest nodes[0].property.enable_arc_fitting: must be \"0\" or \"1\"",
              "8 negative: coBool other than 0/1 errors (same validate_scalar source)");
+    prop_err(u1c::Json{{"wall_loops", "-1"}}, "nodes[0].property.wall_loops: must be in range",
+             "8 negative: per-node integer bounds checked");
+    prop_err(u1c::Json{{"wall_loops", "1.5"}}, "nodes[0].property.wall_loops: must be an integer",
+             "8 negative: per-node fractional integer rejected");
+    prop_err(u1c::Json{{"layer_height", "inf"}}, "nodes[0].property.layer_height: must be a finite number",
+             "8 negative: per-node non-finite value rejected");
     {
       // Child node path: in-group leaf property error carries the children[j] anchor
       u1c::conv::MeshRequest req = prop_tree("");
       req.nodes[0].children[1].property = u1c::Json{{"threads", "8"}};
       u1c::Result<u1c::conv::ThreemfBuffer> e = u1c::conv::mesh_to_3mf_buffer(req);
-      check(!e && e.error().kind == u1c::ErrKind::InvalidArgument &&
-                e.error().message.find(
-                    "manifest nodes[0].children[1].property.threads: unknown field threads") !=
+      check(!e && e.error().kind() == u1c::ErrKind::InvalidArgument &&
+                e.error().message().find("manifest nodes[0].children[1].property.threads: unknown field threads") !=
                     std::string::npos,
-            "8 negative: in-group leaf path children[1] anchor", e.has_value() ? "" : e.error().message);
+            "8 negative: in-group leaf path children[1] anchor", e.has_value() ? "" : e.error().message());
     }
   }
 

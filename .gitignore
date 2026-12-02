@@ -7,4 +7,5 @@ rules/orca_field_labels.json
 template/
 /web-ui/
 .vscode
+samples/
 clice.toml

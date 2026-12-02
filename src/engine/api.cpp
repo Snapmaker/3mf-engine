@@ -1,7 +1,7 @@
 // Public API implementation (session model: open_project returns a sid, the
 // rest take a sid, close releases it). Business failures (validation/parsing/
 // container/session) → err (message is data); every entry goes through the
-// guarded() funnel, and residual exceptions (Init lazy loading / third-party
+// guarded() funnel, and residual exceptions (third-party
 // escapes) also land as Result values.
 #include "u1c/engine.hpp"
 
@@ -36,9 +36,7 @@ const char* const kCategories[] = {"PLA",  "PETG",   "ABS", "ASA", "TPU",
                                    "PA",   "PC",     "PVA", "Support"};
 
 // Unified invalid-session probe message (moved from SessionTable::get's throw text)
-Fail bad_session(int sid) {
-  return fail(ErrKind::Session, "invalid session: " + std::to_string(sid));
-}
+Fail bad_session(int sid) { return fail(u1c::ErrorCode::InvalidSession, "invalid session: " + std::to_string(sid)); }
 
 using fmt::jget;  // former local copy, now consolidated into util
 
@@ -51,8 +49,12 @@ bool truthy(const Json& v) {
 }
 
 // Machine info block (shared by open_project and get_machine_options)
-Json machine_block(const ConversionContext& ctx) {
-  const mpres::MachinePreset* machine = mpres::lookup(ctx.machine_id);
+Result<Json> machine_block(const ConversionContext& ctx) {
+  auto machine_result = mpres::lookup(ctx.machine_id);
+  if (!machine_result) {
+    return fail(machine_result.error());
+  }
+  const mpres::MachinePreset* machine = machine_result.value();
   Json j = Json::object();
   j["source_printer"] = ctx.source_printer.empty() ? "(unlabeled)" : ctx.source_printer;
   j["detected_nozzle"] = ctx.detected_nozzle;
@@ -60,8 +62,16 @@ Json machine_block(const ConversionContext& ctx) {
   j["manual"] = ctx.machine_manual;
   j["default_print_profile"] = machine ? machine->default_print_profile : "";
   Json variants = Json::array();
-  for (const auto& n : mpres::variant_nozzles()) {
-    const mpres::MachinePreset& v = mpres::variant_for_nozzle(n);  // exact hit, no warning
+  auto options_result_1 = mpres::variant_nozzles();
+  if (!options_result_1) {
+    return fail(options_result_1.error());
+  }
+  for (const auto& n : options_result_1.value()) {
+    auto v_result = mpres::variant_for_nozzle(n);
+    if (!v_result) {
+      return fail(v_result.error());
+    }
+    const mpres::MachinePreset& v = v_result.value();  // exact hit, no warning
     Json e = Json::object();
     e["id"] = v.id;
     e["nozzle"] = n;
@@ -80,14 +90,18 @@ Result<Json> plan_slot(const ConversionContext& ctx, const fil::FilamentPlan& pl
   if (ctx.preset_ids) {
     cur = (*ctx.preset_ids)[static_cast<size_t>(i)];
   } else {
-    Result<const presets::FilamentPreset*> p =
-        fil::preset_for(s.category, ctx.rules, s.subtype, ctx.machine_id, nullptr);
+    Result<const presets::FilamentPreset*> p = fil::preset_for(s, ctx.rules, ctx.machine_id, nullptr);
     if (!p) return fail(p.error());
     cur = p.value()->id;
   }
   Json options = Json::array();
-  for (const auto* p : presets::presets_for_category(s.category, ctx.machine_id))
+  auto candidates_result_1 = presets::presets_for_category(s.category, ctx.machine_id);
+  if (!candidates_result_1) {
+    return fail(candidates_result_1.error());
+  }
+  for (const auto* p : candidates_result_1.value()) {
     options.push_back(p->id);
+  }
   bool has = false;
   for (const auto& e : options)
     if (e.get_ref<const std::string&>() == cur) {
@@ -109,7 +123,11 @@ Result<Json> plan_slot(const ConversionContext& ctx, const fil::FilamentPlan& pl
   j["source_indices"] = std::move(si);
   j["preset"] = cur;
   j["preset_options"] = std::move(options);
-  const presets::FilamentPreset* p = presets::find_fil_preset(cur);
+  auto p_result = presets::find_fil_preset(cur);
+  if (!p_result) {
+    return fail(p_result.error());
+  }
+  const presets::FilamentPreset* p = p_result.value();
   j["preset_summary"] = p ? p->summary() : "";
   return j;
 }
@@ -136,6 +154,10 @@ Result<Json> open_project(const std::string& path, const std::string& template_p
     ctx->template_doc = std::move(tmpl.doc);
     ctx->template_cfg = std::move(tmpl.cfg);
     ctx->template_m = tmpl.m;
+    auto machine = machine_block(*ctx);
+    if (!machine) {
+      return fail(machine.error());
+    }
     const int sid = sessions().add(std::move(ctx));
     auto held = sessions().get(sid);  // read-only summary; no conflict with the in-session mutex (no concurrent writers here)
     const ConversionContext& c = *held;
@@ -147,7 +169,7 @@ Result<Json> open_project(const std::string& path, const std::string& template_p
     out["source_path"] = c.source_path;
     out["template_path"] = c.template_path;
     out["template_slots"] = c.template_m;
-    out["machine"] = machine_block(c);
+    out["machine"] = std::move(machine).value();
     Json fils = Json::array();
     for (const auto& s : c.slots) {
       Json j = Json::object();
@@ -261,7 +283,11 @@ Result<Json> diff_craft(int sid) {
     Json diffs = Json::array();
     for (const auto& ck : plan.keys) {
       FieldDiff d = apply_field(*ck.rule, ctx->source_cfg, base_cfg, ck.source_key);
-      d.label = display_label(ck.target_key);
+      auto label = display_label(ck.target_key);
+      if (!label) {
+        return fail(label.error());
+      }
+      d.label = std::move(label).value();
       if (ck.source_key != ck.target_key) {
         d.note = d.note.empty() ? "" : d.note + "; ";
         d.note += "key alias " + ck.source_key + " → " + ck.target_key;
@@ -295,10 +321,18 @@ Result<Json> get_process_options(int sid) {
     const Json* lh = jget(ctx->source_cfg, "layer_height");
     out["source_layer_height"] = lh ? *lh : Json(nullptr);
     out["machine"] = ctx->machine_id;
-    out["suggested"] = ppres::suggest_for(ctx->source_cfg, ctx->machine_id).id;
+    auto suggested = ppres::suggest_for(ctx->source_cfg, ctx->machine_id);
+    if (!suggested) {
+      return fail(suggested.error());
+    }
+    out["suggested"] = suggested.value()->id;
     out["selected"] = ctx->process_preset_id;
     Json ps = Json::array();
-    for (const auto& p : ppres::presets_for(ctx->machine_id)) {
+    auto options_result_2 = ppres::presets_for(ctx->machine_id);
+    if (!options_result_2) {
+      return fail(options_result_2.error());
+    }
+    for (const auto& p : *options_result_2.value()) {
       Json j = Json::object();
       j["id"] = p.id;
       j["label"] = p.label;
@@ -331,7 +365,11 @@ Result<Json> get_preset_options(int sid) {
     fil::FilamentPlan plan = pipe::build_plan(*ctx);
     Json out = Json::object();
     Json all = Json::array();
-    for (const auto& p : presets::fil_presets()) {
+    auto candidates_result_2 = presets::fil_presets();
+    if (!candidates_result_2) {
+      return fail(candidates_result_2.error());
+    }
+    for (const auto& p : *candidates_result_2.value()) {
       Json j = Json::object();
       j["id"] = p.id;
       j["label"] = p.label;
@@ -344,8 +382,7 @@ Result<Json> get_preset_options(int sid) {
     for (int i = 0; i < plan.out_count; ++i) {
       const fil::SourceSlot& s = plan.slots[static_cast<size_t>(i)];
       // both preset_for calls pass no warnings (none are produced here)
-      Result<const presets::FilamentPreset*> suggested =
-          fil::preset_for(s.category, ctx->rules, s.subtype, ctx->machine_id, nullptr);
+      Result<const presets::FilamentPreset*> suggested = fil::preset_for(s, ctx->rules, ctx->machine_id, nullptr);
       if (!suggested) return fail(suggested.error());
       Json j = Json::object();
       j["output_slot"] = i;

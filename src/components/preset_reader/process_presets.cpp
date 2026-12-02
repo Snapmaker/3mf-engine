@@ -28,9 +28,13 @@ std::string legacy_alias(const std::string& pid) {
   return pid;
 }
 
-std::vector<ProcessPreset> load_presets(const std::string& printer) {
+Result<std::vector<ProcessPreset>> load_presets(const std::string& printer) {
+  auto directory = assets::presets_dir();
+  if (!directory) {
+    return fail(directory.error());
+  }
   // Snapshot load: standard layer-height profiles instantiated for this machine (nozzle variant), sorted by layer height
-  Json raw = presets::load_raw(assets::presets_dir() + "/process");
+  Json raw = presets::load_raw(directory.value() + "/process");
   std::string suffix = "@" + printer;
   std::vector<ProcessPreset> list;
   for (auto it = raw.begin(); it != raw.end(); ++it) {
@@ -97,9 +101,7 @@ Tables& tables() {
   return t;
 }
 
-const std::vector<ProcessPreset>& default_table() {
-  return presets_for(mpres::default_machine());
-}
+Result<const std::vector<ProcessPreset>*> default_table() { return presets_for(mpres::default_machine()); }
 
 // Flow variant alignment (post-pass after overlay_chain): the arity authority is this
 // process chain's process_flow_support declaration (in the snapshot only 0.20mm Standard 0.4
@@ -134,7 +136,7 @@ void align_flow_variants(Json& cfg, const Json& resolved,
   for (auto it = cfg.begin(); it != cfg.end(); ++it) {
     const std::string& k = it.key();
     if (!is_process_flow_variant(k)) continue;
-    Json before = it.value();
+    const Json& before = it.value();
     auto rit = resolved.find(k);
     Json v = rit != resolved.end() ? *rit : before;  // undefined in the chain: the template value fills the positions itself
     if (v.is_array() && v.size() == 1) v = v[0];
@@ -178,53 +180,98 @@ std::string default_printer() { return mpres::default_machine(); }
 
 std::string default_process_preset() { return "0.20mm Standard @" + mpres::default_machine(); }
 
-const std::vector<ProcessPreset>& presets_for(const std::string& printer) {
+Result<const std::vector<ProcessPreset>*> presets_for(const std::string& printer) {
   Tables& t = tables();
   std::lock_guard<std::mutex> lock(t.mtx);
   invalidate_if_stale(t);
   auto it = t.presets_cache.find(printer);
   if (it == t.presets_cache.end()) {
-    auto [ins, _] = t.presets_cache.emplace(printer, load_presets(printer));
-    it = ins;
+    auto loaded_result = load_presets(printer);
+    if (!loaded_result) {
+      return fail(loaded_result.error());
+    }
+    auto loaded = std::move(loaded_result).value();
     // loading the default ladder doubles as its validation
     if (printer == mpres::default_machine()) {
       const std::string def = default_process_preset();
       bool found = false;
-      for (const auto& p : it->second)
-        if (p.id == def) { found = true; break; }
+      for (const auto& p : loaded) {
+        if (p.id == def) {
+          found = true;
+          break;
+        }
+      }
       if (!found) {
-        throw Error(ErrKind::Init, "process preset snapshot is missing default preset: " + def +
-                                       " — check the snapshot under " + assets::presets_dir());
+        auto directory = assets::presets_dir();
+        if (!directory) {
+          return fail(directory.error());
+        }
+        return fail(u1c::ErrorCode::RequiredProcessPresetMissing,
+                    "process preset snapshot is missing default preset: " + def + " — check the snapshot under " +
+                        directory.value());
       }
     }
+    it = t.presets_cache.emplace(printer, std::move(loaded)).first;
   }
-  return it->second;
+  return &it->second;
 }
 
-const ProcessPreset* lookup(const std::string& preset_id,
-                            const std::optional<std::string>& printer) {
+Result<const ProcessPreset*> lookup(const std::string& preset_id, const std::optional<std::string>& printer) {
   std::string pid = legacy_alias(preset_id);
   const auto find_in = [&](const std::vector<ProcessPreset>& table) -> const ProcessPreset* {
     for (const auto& p : table)
       if (p.id == pid) return &p;
-    return nullptr;
+    return static_cast<const ProcessPreset*>(nullptr);
   };
   if (printer) {
-    const std::vector<ProcessPreset>& table = presets_for(*printer);  // takes the lock internally
-    return find_in(table);
+    auto table = presets_for(*printer);
+    if (!table) {
+      return fail(table.error());
+    }
+    return find_in(*table.value());
   }
-  if (const ProcessPreset* p = find_in(default_table())) return p;
+  auto defaults = default_table();
+  if (!defaults) {
+    return fail(defaults.error());
+  }
+  if (const ProcessPreset* p = find_in(*defaults.value())) {
+    return p;
+  }
   Tables& t = tables();
   std::lock_guard<std::mutex> lock(t.mtx);
   for (const auto& [printer_name, table] : t.presets_cache)
     if (const ProcessPreset* p = find_in(table)) return p;
-  return nullptr;
+  return static_cast<const ProcessPreset*>(nullptr);
 }
 
-Json resolved_config(const std::string& preset_id) {
+Result<const ProcessPreset*> require_preset(const std::string& preset_id, const std::string& printer) {
+  auto found = lookup(preset_id, printer);
+  if (!found) {
+    return fail(found.error());
+  }
+  if (found.value()) {
+    return found.value();
+  }
+  auto directory = assets::presets_dir();
+  if (!directory) {
+    return fail(directory.error());
+  }
+  const Json raw = presets::load_raw(directory.value() + "/process");
+  if (!raw.contains(legacy_alias(preset_id))) {
+    return fail(ErrorCode::UnknownProcessPreset, "unknown process preset: " + preset_id);
+  }
+  return fail(ErrorCode::IncompatibleProcessPreset,
+              "process preset " + preset_id + " is not available for machine " + printer);
+}
+
+Result<Json> resolved_config(const std::string& preset_id) {
   std::string pid = legacy_alias(preset_id);
   // lookup/default_table reach presets_for, which locks t.mtx — must be done before taking our own lock
-  const ProcessPreset* p = lookup(pid);
+  auto found = lookup(pid);
+  if (!found) {
+    return fail(found.error());
+  }
+  const ProcessPreset* p = found.value();
   Tables& t = tables();
   {
     std::lock_guard<std::mutex> lock(t.mtx);
@@ -232,18 +279,27 @@ Json resolved_config(const std::string& preset_id) {
     auto it = t.resolved_cache.find(pid);
     if (it != t.resolved_cache.end()) return it->second;
   }
-  Json cfg = p ? p->config
-               : presets::resolve_chain(presets::load_raw(assets::presets_dir() + "/process"), pid);
+  auto directory = assets::presets_dir();
+  if (!directory) {
+    return fail(directory.error());
+  }
+  Json cfg = p ? p->config : presets::resolve_chain(presets::load_raw(directory.value() + "/process"), pid);
   std::lock_guard<std::mutex> lock(t.mtx);
   return t.resolved_cache.emplace(pid, std::move(cfg)).first->second;
 }
 
-const ProcessPreset& suggest_for(const Json& source_cfg, const std::string& printer) {
-  const std::vector<ProcessPreset>& table = [&]() -> const std::vector<ProcessPreset>& {
-    if (printer.empty()) return default_table();
-    const auto& t = presets_for(printer);
-    return t.empty() ? default_table() : t;
-  }();
+Result<const ProcessPreset*> suggest_for(const Json& source_cfg, const std::string& printer) {
+  auto loaded = printer.empty() ? default_table() : presets_for(printer);
+  if (!loaded) {
+    return fail(loaded.error());
+  }
+  if (loaded.value()->empty()) {
+    loaded = default_table();
+    if (!loaded) {
+      return fail(loaded.error());
+    }
+  }
+  const auto& table = *loaded.value();
   // table contains at least the default process (validated at load time); every branch below is safe
   std::string name;  // str(source_cfg.get("print_settings_id") or "")
   {
@@ -258,14 +314,22 @@ const ProcessPreset& suggest_for(const Json& source_cfg, const std::string& prin
     if (it != source_cfg.end()) lh = presets::py_num_percent(*it);
   }
   if (!lh) {
-    const mpres::MachinePreset* machine = mpres::lookup(printer.empty() ? mpres::default_machine() : printer);
+    auto selected = mpres::lookup(printer.empty() ? mpres::default_machine() : printer);
+    if (!selected) {
+      return fail(selected.error());
+    }
+    const mpres::MachinePreset* machine = selected.value();
     const std::string& default_id = machine ? machine->default_print_profile : std::string();
     for (const auto& p : table)
-      if (p.id == default_id) return p;
+      if (p.id == default_id) {
+        return &p;
+      }
     const std::string def = default_process_preset();
     for (const auto& p : table)
-      if (p.id == def) return p;
-    return table.front();
+      if (p.id == def) {
+        return &p;
+      }
+    return &table.front();
   }
   // nearest layer height wins; equidistant takes the finer one (steadier quality) — first minimum wins
   const ProcessPreset* best = &table.front();
@@ -278,7 +342,7 @@ const ProcessPreset& suggest_for(const Json& source_cfg, const std::string& prin
     auto k = key(p);
     if (k < best_key) { best = &p; best_key = k; }
   }
-  return *best;
+  return best;
 }
 
 std::vector<std::string> apply_process_overlay(Json& cfg, const ProcessPreset& preset) {

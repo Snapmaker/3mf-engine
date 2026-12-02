@@ -41,17 +41,25 @@ using text::join;  // same as above
 
 }  // namespace
 
-std::string default_template() {
+Result<std::string> default_template() {
+  auto root = assets::root();
+  if (!root) {
+    return fail(root.error());
+  }
   std::error_code ec;
 #ifdef _WIN32
-  fs::path p = fs::absolute(fs::path(text::utf8_to_wide(assets::root())), ec);
-  if (ec) p = fs::path(text::utf8_to_wide(assets::root()));
+  fs::path p = fs::absolute(fs::path(text::utf8_to_wide(root.value())), ec);
+  if (ec) {
+    p = fs::path(text::utf8_to_wide(root.value()));
+  }
   p = p.lexically_normal() / "template" / "snapmaker-u1-template.3mf";
   return text::wide_to_utf8(p.wstring());  // native separators (\), aligned with str(Path)
 #else
   // Non-Windows: narrow bytes are native UTF-8, used directly (aligned with the fsio platform layer)
-  fs::path p = fs::absolute(fs::path(assets::root()), ec);
-  if (ec) p = fs::path(assets::root());
+  fs::path p = fs::absolute(fs::path(root.value()), ec);
+  if (ec) {
+    p = fs::path(root.value());
+  }
   p = p.lexically_normal() / "template" / "snapmaker-u1-template.3mf";
   return p.string();
 #endif
@@ -59,13 +67,30 @@ std::string default_template() {
 
 Result<LoadedTemplate> load_template(const std::optional<std::string>& template_path) {
   LoadedTemplate out;
-  out.path = (template_path && !template_path->empty()) ? *template_path
-                                                        : default_template();
+  if (template_path && !template_path->empty()) {
+    out.path = *template_path;
+  } else {
+    auto path = default_template();
+    if (!path) {
+      return fail(path.error());
+    }
+    out.path = std::move(path).value();
+  }
   Result<ThreemfDoc> doc = ThreemfDoc::load(out.path);
-  if (!doc) return fail(doc.error());
+  if (!doc) {
+    ErrorCode code = ErrorCode::RequiredAssetInvalid;
+    if (doc.error().code() == ErrorCode::InputFileNotFound) {
+      code = ErrorCode::RequiredAssetMissing;
+    } else if (doc.error().code() == ErrorCode::InputReadFailed) {
+      code = ErrorCode::RequiredAssetReadFailed;
+    }
+    return fail(code, "template " + out.path + ": " + doc.error().message());
+  }
   out.doc = std::move(doc.value());
   Result<Json> cfg = out.doc.get_json("Metadata/project_settings.config");
-  if (!cfg) return fail(cfg.error());
+  if (!cfg) {
+    return fail(ErrorCode::RequiredAssetInvalid, "template " + out.path + ": " + cfg.error().message());
+  }
   out.cfg = std::move(cfg.value());
   const Json* colors = jget(out.cfg, "filament_colour");
   out.m = (colors && truthy(*colors) && !colors->is_array())
@@ -74,6 +99,7 @@ Result<LoadedTemplate> load_template(const std::optional<std::string>& template_
   return out;
 }
 
+// 以模板配置为起点，依次叠加目标机器预设、工艺预设，生成后续迁移使用的配置基准
 Result<Overlays> apply_overlays(const Json& template_cfg, const std::string& machine_id,
                                 const std::string& process_preset_id) {
   // Template → machine chain full overlay → process chain full overlay (per-key
@@ -85,21 +111,30 @@ Result<Overlays> apply_overlays(const Json& template_cfg, const std::string& mac
   // process chain applied (typical source: suggest_for falls back to the
   // default table for machine variants with an empty process table; cross-scope
   // ids are intercepted here)
-  const mpres::MachinePreset* machine = mpres::lookup(machine_id);
-  if (!machine)
-    return fail(ErrKind::InvalidArgument, "unknown machine: " + machine_id);
-  const ppres::ProcessPreset* preset = ppres::lookup(process_preset_id, machine_id);
-  if (!preset) {
-    std::vector<std::string> ids;
-    for (const auto& p : ppres::presets_for(machine_id)) ids.push_back(p.id);
-    return fail(ErrKind::InvalidArgument,
-                "process preset " + process_preset_id + " unavailable in machine " + machine_id +
-                    " scope (available: " + join(" / ", ids) + ")");
+
+  // 查找机器预设
+  auto machine_result = mpres::lookup(machine_id);
+  if (!machine_result) {
+    return fail(machine_result.error());
   }
+  const mpres::MachinePreset* machine = machine_result.value();
+  if (!machine) {
+    return fail(u1c::ErrorCode::UnknownMachine, "unknown machine: " + machine_id);
+  }
+
+  // 查找工艺预设
+  auto preset_result = ppres::require_preset(process_preset_id, machine_id);
+  if (!preset_result) {
+    return fail(preset_result.error());
+  }
+  const ppres::ProcessPreset* preset = preset_result.value();
+
+  // 复制模板，依次覆盖
   Overlays out;
   out.cfg = template_cfg;
   out.mkeys = mpres::apply_machine_overlay(out.cfg, *machine);
   out.pkeys = ppres::apply_process_overlay(out.cfg, *preset);
+
   return out;
 }
 

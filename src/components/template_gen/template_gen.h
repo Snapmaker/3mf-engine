@@ -16,7 +16,7 @@
 namespace u1c::tgen {
 
 // Built-in template <asset_root>/template/snapmaker-u1-template.3mf (DEFAULT_TEMPLATE)
-std::string default_template();
+Result<std::string> default_template();
 
 // Load a template (empty path → built-in default). path is the actually loaded
 // path (native separators, goes straight into report["template"]); cfg =

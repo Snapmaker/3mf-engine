@@ -1,0 +1,29 @@
+# 仅格式化修改过的行：使用 git clang-format，不要格式化整个文件。
+# 以 Google 风格为基础，未列出的选项沿用其默认值。
+BasedOnStyle: Google
+# 目标行宽为 100 个字符；无法拆分的内容仍可能超出。
+ColumnLimit: 120
+# 不根据现有代码推断指针和引用符号的对齐方式。
+DerivePointerAlignment: false
+# 指针星号靠近类型，例如 int* ptr；引用默认沿用此对齐方式。
+PointerAlignment: Left
+# public/protected/private 标签相对成员缩进向左偏移 1 个空格。
+AccessModifierOffset: -1
+# 为 if/else/for/while/do 控制语句补上大括号（宏等特殊情况除外）。
+InsertBraces: true
+# 不将简短的 if 语句合并到同一行。
+AllowShortIfStatementsOnASingleLine: Never
+# 不将简短的循环语句合并到同一行。
+AllowShortLoopsOnASingleLine: false
+# 不将简短的代码块合并到同一行。
+AllowShortBlocksOnASingleLine: Never
+# 控制 #include 指令的排序行为。
+SortIncludes:
+  # 禁用排序，保留现有头文件顺序。
+  Enabled: false
+# 保留由空行分隔的 #include 分组，不合并或重新分组。
+IncludeBlocks: Preserve
+# 不重新排版注释，保留注释原有格式。
+ReflowComments: Never
+# 在非空文件末尾补上缺失的换行符。
+InsertNewlineAtEOF: true

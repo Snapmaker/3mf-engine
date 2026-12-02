@@ -9,6 +9,7 @@
 #include <vector>
 
 #include "u1c/json.hpp"
+#include "u1c/result.hpp"
 
 namespace u1c::presets {
 
@@ -54,15 +55,15 @@ struct FilamentPreset {
 };
 
 // PRESETS (load order = sorted stem order); built on first call (thread-safe)
-const std::vector<FilamentPreset>& fil_presets();
-const FilamentPreset* find_fil_preset(const std::string& id);
+Result<const std::vector<FilamentPreset>*> fil_presets();
+Result<const FilamentPreset*> find_fil_preset(const std::string& id);
 
 // Resolve a filament preset along its inherits chain
-Json resolve_config(const std::string& name);
+Result<Json> resolve_config(const std::string& name);
 
 // Candidate presets under a major category: Snapmaker-branded first, each group sorted by id.
 // With printer given, restrict by compatible_printers and drop special-purpose filaments (Support/Breakaway/Benchy)
-std::vector<const FilamentPreset*> presets_for_category(
+Result<std::vector<const FilamentPreset*>> presets_for_category(
     const std::string& category, const std::optional<std::string>& printer = std::nullopt);
 
 // Same-family nozzle variant resolution (fallback chain step 2, shared by the mesh and 3mf
@@ -70,7 +71,6 @@ std::vector<const FilamentPreset*> presets_for_category(
 // with that canonical name + " @" (base name → machine-qualified family, e.g. "Generic PLA" →
 // "Generic PLA @U1 0.6 nozzle") and are compatible with printer
 // @return first variant id after sorting; none → nullopt
-std::optional<std::string> resolve_compatible(const std::string& preset_id,
-                                              const std::string& printer);
+Result<std::optional<std::string>> resolve_compatible(const std::string& preset_id, const std::string& printer);
 
 }  // namespace u1c::presets

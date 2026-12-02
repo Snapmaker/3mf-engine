@@ -19,6 +19,7 @@
 #include <string>
 
 #include "u1c/converters.hpp"
+#include "u1c/export.hpp"
 #include "u1c/error.hpp"
 #include "u1c/threemf_engine.hpp"
 #include "u1c/u1c.hpp"
@@ -114,26 +115,36 @@ u1c::conv::SceneNode fill_scene_node(const u1c::Json& j, const std::string& wher
   return n;
 }
 #endif  // U1C_FEATURE_MESH
-
 }  // namespace
 
 #if U1C_FEATURE_CONVERT
-// ThreemfEngine vtable backing (include/u1c/threemf_engine.hpp): forwards to
-// the kernel free functions; options/report stay serialized strings so no
-// vendored-Json layout crosses the DLL boundary.
 namespace {
+
+/** @return Parsed native engine options or a typed JSON parse error. */
+u1c::Result<u1c::Json> parse_engine_options(const std::string& options_json) {
+  if (options_json.empty()) {
+    return u1c::Json::object();
+  }
+  try {
+    return u1c::Json::parse(options_json);
+  } catch (const u1c::Json::exception& e) {
+    return u1c::fail(u1c::ErrorCode::MalformedInput, std::string("options_json: ") + e.what());
+  }
+}
+
 class ThreemfEngineImpl final : public u1c::ThreemfEngine {
  public:
   std::string version() const override { return u1c::version(); }
 
   u1c::Result<void> init(const std::string& asset_root, const std::string& presets_dir) override {
-    if (asset_root.empty())
-      return u1c::fail(u1c::ErrKind::InvalidArgument, "asset root must not be empty");
+    if (asset_root.empty()) {
+      return u1c::fail(u1c::ErrorCode::InvalidAssetConfiguration, "asset root must not be empty");
+    }
     u1c::init(asset_root, presets_dir);  // static setup only, no IO, never throws
     return {};
   }
 
-  u1c::Result<u1c::conv::SourceForm> probe_3mf(const std::string& path) override {
+  u1c::Result<u1c::conv::ThreemfProbe> probe_3mf(const std::string& path) override {
     return u1c::guarded([&] { return u1c::conv::probe_3mf(path); });
   }
 
@@ -144,7 +155,7 @@ class ThreemfEngineImpl final : public u1c::ThreemfEngine {
       try {
         options = u1c::Json::parse(options_json);
       } catch (const std::exception& e) {  // malformed user data -> Parse (guarded would say Internal)
-        return u1c::fail(u1c::ErrKind::Parse, std::string("options_json: ") + e.what());
+        return u1c::fail(u1c::ErrorCode::MalformedInput, std::string("options_json: ") + e.what());
       }
     }
     return u1c::guarded([&]() -> u1c::Result<std::string> {
@@ -155,6 +166,55 @@ class ThreemfEngineImpl final : public u1c::ThreemfEngine {
       return rep.value().dump(2, ' ', false, u1c::Json::error_handler_t::replace);
     });
   }
+
+  u1c::Result<u1c::ThreemfDocumentResult> threemf_to_document(const std::string& source_path,
+                                                              const std::string& options_json) override {
+    return u1c::guarded([&]() -> u1c::Result<u1c::ThreemfDocumentResult> {
+      auto options = parse_engine_options(options_json);
+      if (!options) {
+        return u1c::fail(options.error());
+      }
+      auto result = u1c::conv::threemf_to_document(source_path, options.value());
+      if (!result) {
+        return u1c::fail(result.error());
+      }
+      return u1c::ThreemfDocumentResult{result.value().report.dump(2, ' ', false, u1c::Json::error_handler_t::replace),
+                                        std::move(result.value().entries)};
+    });
+  }
+
+  u1c::Result<u1c::conv::EntryConversionPlan> prepare_entry_conversion(const u1c::conv::ProjectInput& source,
+                                                                       const std::string& options_json) override {
+    return u1c::guarded([&]() -> u1c::Result<u1c::conv::EntryConversionPlan> {
+      auto options = parse_engine_options(options_json);
+      if (!options) {
+        return u1c::fail(options.error());
+      }
+      return u1c::conv::prepare_entry_conversion(source, options.value());
+    });
+  }
+
+  u1c::Result<u1c::conv::EntryEdit> convert_model_settings(std::string_view source,
+                                                           const u1c::conv::EntryConversionPlan& plan) override {
+    return u1c::conv::convert_model_settings(source, plan);
+  }
+
+  u1c::Result<u1c::conv::ThreemfProbe> probe_project(std::string_view root_model,
+                                                     std::string_view project_settings) override {
+    return u1c::conv::probe_project(root_model, project_settings);
+  }
+
+  u1c::Result<u1c::conv::ProjectSettingsEdit> convert_project_settings_with_process(
+      std::string_view source, const u1c::conv::EntryConversionPlan& plan) override {
+    return u1c::conv::convert_project_settings_with_process(source, plan);
+  }
+  u1c::Result<std::string> entry_application(const u1c::conv::EntryConversionPlan& plan) override {
+    return u1c::conv::entry_application(plan);
+  }
+  u1c::Result<u1c::conv::PlacedEntryPlan> finish_entry_geometry(const std::vector<u1c::conv::InstanceBounds>& instances,
+                                                                const u1c::conv::EntryConversionPlan& plan) override {
+    return u1c::conv::finish_entry_geometry(instances, plan);
+  }
 };
 }  // namespace
 #endif  // U1C_FEATURE_CONVERT
@@ -162,7 +222,7 @@ class ThreemfEngineImpl final : public u1c::ThreemfEngine {
 extern "C" {
 
 // Version string (static storage, do not free)
-__declspec(dllexport) const char* __cdecl u1c_version(void) {
+U1C_API const char* U1C_CALL u1c_version(void) {
   static const std::string v = u1c::version();
   return v.c_str();
 }
@@ -175,7 +235,7 @@ __declspec(dllexport) const char* __cdecl u1c_version(void) {
 // (template/presets/rules) and require this call first, otherwise the first
 // conversion request fails with "u1c not initialized". Returns 0 on
 // success; NULL/empty assets_root returns 1.
-__declspec(dllexport) int __cdecl u1c_init(const char* assets_root, const char* presets_dir) {
+U1C_API int U1C_CALL u1c_init(const char* assets_root, const char* presets_dir) {
   if (!assets_root || !*assets_root) return 1;
   u1c::init(assets_root, presets_dir ? presets_dir : "");
   return 0;
@@ -190,10 +250,8 @@ __declspec(dllexport) int __cdecl u1c_init(const char* assets_root, const char* 
 // feature-gated (no export when U1C_FEATURE_STL=OFF -- bridge-level #if is
 // position-tolerant)
 #if U1C_FEATURE_STL
-__declspec(dllexport) char* __cdecl u1c_stl_to_3mf(const char* manifest_path,
-                                                   const char* out_path,
-                                                   char* err_message,
-                                                   size_t err_cap) {
+U1C_API char* U1C_CALL u1c_stl_to_3mf(const char* manifest_path, const char* out_path, char* err_message,
+                                      size_t err_cap) {
   if (!manifest_path || !*manifest_path) {
     set_err(err_message, err_cap, "manifest_path must not be empty");
     return nullptr;
@@ -201,7 +259,7 @@ __declspec(dllexport) char* __cdecl u1c_stl_to_3mf(const char* manifest_path,
   try {
     u1c::Result<u1c::Json> rep_r = u1c::conv::stl_to_3mf(manifest_path, out_path ? out_path : "");
     if (!rep_r) {
-      set_err(err_message, err_cap, rep_r.error().message.c_str());
+      set_err(err_message, err_cap, rep_r.error().message().c_str());
       return nullptr;
     }
     // replace handler: the report string may contain non-UTF-8 names from
@@ -239,16 +297,10 @@ __declspec(dllexport) char* __cdecl u1c_stl_to_3mf(const char* manifest_path,
 // go through the wasm/embind bridge. Export is feature-gated (no export
 // when U1C_FEATURE_GLB=OFF -- bridge-level #if is position-tolerant)
 #if U1C_FEATURE_GLB
-__declspec(dllexport) char* __cdecl u1c_glb_to_3mf_ex(const char* glb_path,
-                                                      const char* out_path,
-                                                      const char* options_json,
-                                                      char* err_message,
-                                                      size_t err_cap);
+U1C_API char* U1C_CALL u1c_glb_to_3mf_ex(const char* glb_path, const char* out_path, const char* options_json,
+                                         char* err_message, size_t err_cap);
 
-__declspec(dllexport) char* __cdecl u1c_glb_to_3mf(const char* glb_path,
-                                                   const char* out_path,
-                                                   char* err_message,
-                                                   size_t err_cap) {
+U1C_API char* U1C_CALL u1c_glb_to_3mf(const char* glb_path, const char* out_path, char* err_message, size_t err_cap) {
   return u1c_glb_to_3mf_ex(glb_path, out_path, nullptr, err_message, err_cap);
 }
 
@@ -257,11 +309,8 @@ __declspec(dllexport) char* __cdecl u1c_glb_to_3mf(const char* glb_path,
 // in cabi.cpp as needed): options_json NULL/"" = all defaults; not JSON /
 // not an object -> NULL + err (same bridge message source as
 // u1c_mesh_to_3mf's options_json)
-__declspec(dllexport) char* __cdecl u1c_glb_to_3mf_ex(const char* glb_path,
-                                                      const char* out_path,
-                                                      const char* options_json,
-                                                      char* err_message,
-                                                      size_t err_cap) {
+U1C_API char* U1C_CALL u1c_glb_to_3mf_ex(const char* glb_path, const char* out_path, const char* options_json,
+                                         char* err_message, size_t err_cap) {
   if (!glb_path || !*glb_path) {
     set_err(err_message, err_cap, "glb_path must not be empty");
     return nullptr;
@@ -279,7 +328,7 @@ __declspec(dllexport) char* __cdecl u1c_glb_to_3mf_ex(const char* glb_path,
     u1c::Result<u1c::Json> rep_r = u1c::conv::glb_to_3mf(glb_path, out_path ? out_path : "",
                                                          options);
     if (!rep_r) {
-      set_err(err_message, err_cap, rep_r.error().message.c_str());
+      set_err(err_message, err_cap, rep_r.error().message().c_str());
       return nullptr;
     }
     // replace handler: the report string may contain non-UTF-8 names from
@@ -326,18 +375,17 @@ __declspec(dllexport) char* __cdecl u1c_glb_to_3mf_ex(const char* glb_path,
 // Export is feature-gated (no export when U1C_FEATURE_MESH=OFF --
 // bridge-level #if is position-tolerant)
 #if U1C_FEATURE_MESH
-__declspec(dllexport) char* __cdecl u1c_mesh_to_3mf(
-    size_t mesh_count,                 // >= 1
-    const float* const* positions,     // [mesh_count] vertex coords (xyz flat)
-    const uint32_t* const* indices,    // [mesh_count] triangle vertex indices
-    const size_t* vertex_counts,       // [mesh_count] vertex counts
-    const size_t* triangle_counts,     // [mesh_count] triangle counts
-    const char* const* names,          // [mesh_count] array may be NULL, elements may be NULL
-    const char* const* colors,         // [mesh_count] array may be NULL, elements may be NULL
-    const char* output_path,           // required non-empty
-    const char* options_json,          // NULL/"" = all defaults
-    char* err_message,
-    size_t err_cap) {
+U1C_API char* U1C_CALL
+u1c_mesh_to_3mf(size_t mesh_count,               // >= 1
+                const float* const* positions,   // [mesh_count] vertex coords (xyz flat)
+                const uint32_t* const* indices,  // [mesh_count] triangle vertex indices
+                const size_t* vertex_counts,     // [mesh_count] vertex counts
+                const size_t* triangle_counts,   // [mesh_count] triangle counts
+                const char* const* names,        // [mesh_count] array may be NULL, elements may be NULL
+                const char* const* colors,       // [mesh_count] array may be NULL, elements may be NULL
+                const char* output_path,         // required non-empty
+                const char* options_json,        // NULL/"" = all defaults
+                char* err_message, size_t err_cap) {
   if (mesh_count == 0) {
     set_err(err_message, err_cap, "mesh_count must not be 0");
     return nullptr;
@@ -379,7 +427,7 @@ __declspec(dllexport) char* __cdecl u1c_mesh_to_3mf(
     }
     u1c::Result<u1c::Json> rep_r = u1c::conv::mesh_to_3mf(req);
     if (!rep_r) {
-      set_err(err_message, err_cap, rep_r.error().message.c_str());
+      set_err(err_message, err_cap, rep_r.error().message().c_str());
       return nullptr;
     }
     // replace handler: the report string may contain non-UTF-8 names from
@@ -431,9 +479,7 @@ __declspec(dllexport) char* __cdecl u1c_mesh_to_3mf(
 // pyd bridge; the rest match mesh_to_3mf).
 // Export is feature-gated (no export when U1C_FEATURE_MESH=OFF --
 // bridge-level #if is position-tolerant)
-__declspec(dllexport) char* __cdecl u1c_mesh_to_3mf_json(const char* request_json,
-                                                        char* err_message,
-                                                        size_t err_cap) {
+U1C_API char* U1C_CALL u1c_mesh_to_3mf_json(const char* request_json, char* err_message, size_t err_cap) {
   if (!request_json || !*request_json) {
     set_err(err_message, err_cap, "request_json must not be empty");
     return nullptr;
@@ -528,7 +574,7 @@ __declspec(dllexport) char* __cdecl u1c_mesh_to_3mf_json(const char* request_jso
     }
     u1c::Result<u1c::Json> rep_r = u1c::conv::mesh_to_3mf(req);
     if (!rep_r) {
-      set_err(err_message, err_cap, rep_r.error().message.c_str());
+      set_err(err_message, err_cap, rep_r.error().message().c_str());
       return nullptr;
     }
     // replace handler: the report string may contain non-UTF-8 names from
@@ -574,9 +620,7 @@ __declspec(dllexport) char* __cdecl u1c_mesh_to_3mf_json(const char* request_jso
 // Export is feature-gated (no export when U1C_FEATURE_CONVERT=OFF --
 // bridge-level #if is position-tolerant)
 #if U1C_FEATURE_CONVERT
-__declspec(dllexport) char* __cdecl u1c_threemf_to_3mf(const char* request_json,
-                                                           char* err_message,
-                                                           size_t err_cap) {
+U1C_API char* U1C_CALL u1c_threemf_to_3mf(const char* request_json, char* err_message, size_t err_cap) {
   if (!request_json || !*request_json) {
     set_err(err_message, err_cap, "request_json must not be empty");
     return nullptr;
@@ -608,7 +652,7 @@ __declspec(dllexport) char* __cdecl u1c_threemf_to_3mf(const char* request_json,
     options.erase("output");
     u1c::Result<u1c::Json> rep_r = u1c::conv::threemf_to_3mf(source, output, options);
     if (!rep_r) {
-      set_err(err_message, err_cap, rep_r.error().message.c_str());
+      set_err(err_message, err_cap, rep_r.error().message().c_str());
       return nullptr;
     }
     // replace handler: the report string may contain non-UTF-8 names from
@@ -641,20 +685,18 @@ __declspec(dllexport) char* __cdecl u1c_threemf_to_3mf(const char* request_json,
 // Export is feature-gated (no export when U1C_FEATURE_CONVERT=OFF --
 // bridge-level #if is position-tolerant)
 #if U1C_FEATURE_CONVERT
-__declspec(dllexport) int __cdecl u1c_probe_3mf(const char* path,
-                                                char* err_message,
-                                                size_t err_cap) {
+U1C_API int U1C_CALL u1c_probe_3mf(const char* path, char* err_message, size_t err_cap) {
   if (!path || !*path) {
     set_err(err_message, err_cap, "path must not be empty");
     return -1;
   }
   try {
-    u1c::Result<u1c::conv::SourceForm> r = u1c::conv::probe_3mf(path);
+    u1c::Result<u1c::conv::ThreemfProbe> r = u1c::conv::probe_3mf(path);
     if (!r) {
-      set_err(err_message, err_cap, r.error().message.c_str());
+      set_err(err_message, err_cap, r.error().message().c_str());
       return -1;
     }
-    return r.value() == u1c::conv::SourceForm::Project ? 0 : 1;
+    return r.value().form == u1c::conv::SourceForm::Project ? 0 : 1;
   } catch (const std::exception& e) {
     set_err(err_message, err_cap, e.what());
     return -1;
@@ -666,15 +708,10 @@ __declspec(dllexport) int __cdecl u1c_probe_3mf(const char* path,
 #endif  // U1C_FEATURE_CONVERT
 
 // Release a string allocated by this DLL (pairs with malloc; NULL-safe)
-__declspec(dllexport) void __cdecl u1c_free(void* p) { std::free(p); }
+U1C_API void U1C_CALL u1c_free(void* p) { std::free(p); }
 
 #if U1C_FEATURE_CONVERT
-// C++ delivery face (include/u1c/threemf_engine.hpp): the one symbol C++
-// hosts resolve by name; all further calls go through the vtable. The
-// instance has static storage in this DLL and is never freed. Export is
-// feature-gated (no export when U1C_FEATURE_CONVERT=OFF -- bridge-level #if
-// is position-tolerant)
-__declspec(dllexport) u1c::ThreemfEngine* __cdecl u1c_make_threemf_engine() {
+U1C_API u1c::ThreemfEngine* U1C_CALL u1c_make_threemf_engine() {
   static ThreemfEngineImpl engine;
   return &engine;
 }

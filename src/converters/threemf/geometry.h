@@ -9,6 +9,7 @@
 #include <map>
 #include <optional>
 #include <string>
+#include <string_view>
 #include <utility>
 #include <vector>
 
@@ -40,14 +41,33 @@ Result<std::optional<Memberships>> plate_memberships(const std::optional<std::st
 // stripped) -> text; missing file -> nullopt
 using Loader = std::function<std::optional<std::string>(const std::string&)>;
 
+/** @brief Per-item world offsets and per-plate grid offsets computed from source geometry. */
+struct Placement {
+  std::vector<std::optional<std::pair<double, double>>> item_deltas;
+  std::vector<std::array<double, 2>> plate_grid_shifts;
+  Json info;
+};
+
+struct InstanceBounds {
+  std::string object_id;
+  std::optional<std::array<double, 5>> bounds;
+};
+
+/** @return Placement from host-computed exact instance bounds. */
+Result<Placement> analyze_bounds(const std::vector<InstanceBounds>& instances, const std::optional<Bed>& src_bed,
+                                 const Bed& dst_bed, const std::optional<Memberships>& memberships);
+
 // Main per-plate translation-clamping flow. Returns (rewritten model_xml,
 // report info dict) on success; returns the XML unchanged on illegal XML / no
 // item and explains in info.note (not an error); bad vertices in the root
-// file -> err (Parse)
+// file -> err (Parse). plate_grid_shifts (optional), parallel to info.plates:
+// add to a plate's world delta to get its plate-local delta.
 Result<std::pair<std::string, Json>> relocate_plates(const std::string& model_xml,
                                              const std::optional<Bed>& src_bed, const Bed& dst_bed,
                                              const Loader& loader = nullptr,
                                              const std::optional<Memberships>& memberships =
-                                                 std::nullopt);
+                                                 std::nullopt,
+                                             std::vector<std::array<double, 2>>* plate_grid_shifts =
+                                                 nullptr);
 
 }  // namespace u1c::geo

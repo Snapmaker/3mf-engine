@@ -4,6 +4,7 @@
 // the "whoever uses it takes it along" rule as api-side copies (py_int is the
 // digits-only variant, semantically different from the pipeline version and
 // not mergeable).
+#include <algorithm>
 #include <limits>
 #include <map>
 #include <optional>
@@ -57,26 +58,35 @@ std::optional<long long> py_int(std::string_view s) {
 }  // namespace
 
 Result<void> apply_machine_selection(ConversionContext& ctx, const std::string& machine_id) {
-  if (!mpres::lookup(machine_id)) {
-    return fail(ErrKind::InvalidArgument,
-                "unknown machine: " + machine_id + " (options: " +
-                    join(" / ", mpres::variant_nozzles()) + ")");
+  auto machine = mpres::lookup(machine_id);
+  if (!machine) {
+    return fail(machine.error());
+  }
+  if (!machine.value()) {
+    auto nozzles = mpres::variant_nozzles();
+    if (!nozzles) {
+      return fail(nozzles.error());
+    }
+    return fail(u1c::ErrorCode::UnknownMachine,
+                "unknown machine: " + machine_id + " (options: " + join(" / ", nozzles.value()) + ")");
+  }
+  auto process = ppres::suggest_for(ctx.source_cfg, machine_id);
+  if (!process) {
+    return fail(process.error());
   }
   ctx.machine_id = machine_id;
   ctx.machine_manual = true;
-  ctx.process_preset_id = ppres::suggest_for(ctx.source_cfg, machine_id).id;
+  ctx.process_preset_id = process.value()->id;
   ctx.preset_ids.reset();
   return {};
 }
 
 Result<void> apply_process_selection(ConversionContext& ctx, const std::string& preset_id) {
-  if (!ppres::lookup(preset_id, ctx.machine_id)) {
-    std::vector<std::string> ids;
-    for (const auto& p : ppres::presets_for(ctx.machine_id)) ids.push_back(p.id);
-    return fail(ErrKind::InvalidArgument,
-                "unknown or incompatible process preset: " + preset_id + " (" + ctx.machine_id +
-                    " options: " + join(" / ", ids) + ")");
+  auto preset = ppres::require_preset(preset_id, ctx.machine_id);
+  if (!preset) {
+    return fail(preset.error());
   }
+
   ctx.process_preset_id = preset_id;
   return {};
 }
@@ -87,9 +97,11 @@ Result<void> apply_filament_overrides(ConversionContext& ctx, const Json& type_o
     // pre-first-override snapshot; presets restored to automatic suggestion
     if (ctx.type_overrides) {
       for (const auto& [ix, base] : ctx.slot_base) {
-        if (ix >= 0 && static_cast<size_t>(ix) < ctx.slots.size()) {
-          ctx.slots[static_cast<size_t>(ix)].subtype = base.first;
-          ctx.slots[static_cast<size_t>(ix)].category = base.second;
+        // Keyed by source slot; virtual slots are absent, so positions may differ.
+        for (auto& slot : ctx.slots) {
+          if (slot.index != ix) continue;
+          slot.subtype = base.first;
+          slot.category = base.second;
         }
       }
       ctx.slot_base.clear();
@@ -98,17 +110,38 @@ Result<void> apply_filament_overrides(ConversionContext& ctx, const Json& type_o
     }
     return {};
   }
-  if (!type_overrides.is_object())
-    return fail(ErrKind::InvalidArgument,
+  if (!type_overrides.is_object()) {
+    return fail(u1c::ErrorCode::InvalidOptionType,
                 "filament_overrides must be an object of {source slot index: category}");
+  }
   if (!type_overrides.empty()) {
     std::map<int, std::string> ov;
     for (auto it = type_overrides.begin(); it != type_overrides.end(); ++it) {
       auto k = py_int(it.key());
-      if (!k)
-        return fail(ErrKind::InvalidArgument,
+      if (!k) {
+        return fail(u1c::ErrorCode::InvalidFilamentAssignment,
                     "invalid literal for int() with base 10: '" + it.key() + "'");
-      ov[static_cast<int>(*k)] = fmt::py_str(it.value());
+      }
+      const std::string path = "filament_overrides." + it.key();
+      if (*k < 0 || *k > std::numeric_limits<int>::max()) {
+        return fail(u1c::ErrorCode::InvalidFilamentAssignment, path + ": source slot index out of range");
+      }
+      const int index = static_cast<int>(*k);
+      if (std::none_of(ctx.slots.begin(), ctx.slots.end(),
+                       [index](const fil::SourceSlot& slot) { return slot.index == index; })) {
+        return fail(u1c::ErrorCode::InvalidFilamentAssignment, path + ": unknown source slot");
+      }
+      if (!it->is_string()) {
+        return fail(u1c::ErrorCode::InvalidOptionType, path + ": category must be a string");
+      }
+      const std::string& category = it->get_ref<const std::string&>();
+      if (std::find(ctx.rules.subtype_categories.begin(), ctx.rules.subtype_categories.end(), *it) ==
+          ctx.rules.subtype_categories.end()) {
+        return fail(u1c::ErrorCode::InvalidFilamentAssignment, path + ": unknown filament category: " + category);
+      }
+      if (!ov.emplace(index, category).second) {
+        return fail(u1c::ErrorCode::InvalidFilamentAssignment, path + ": duplicate source slot index");
+      }
     }
     // Snapshot before the first override (later overwrites do not re-snapshot;
     // a null clear rolls back to the original)
@@ -129,22 +162,36 @@ Result<void> apply_filament_overrides(ConversionContext& ctx, const Json& type_o
 
 Result<void> apply_preset_selection(ConversionContext& ctx, const Json& preset_ids) {
   if (!preset_ids.is_null()) {
-    if (!preset_ids.is_array())
-      return fail(ErrKind::InvalidArgument, "preset_ids must be an array of preset id strings");
+    if (!preset_ids.is_array()) {
+      return fail(u1c::ErrorCode::InvalidFilamentAssignment, "preset_ids must be an array of preset id strings");
+    }
     std::vector<std::string> unknown;
     std::vector<std::string> ids;
     for (const auto& e : preset_ids) {
       std::string p = fmt::py_str(e);
-      if (!presets::find_fil_preset(p)) unknown.push_back(p);
+      auto selected_result = presets::find_fil_preset(p);
+      if (!selected_result) {
+        return fail(selected_result.error());
+      }
+      const auto* selected = selected_result.value();
+      if (!selected) {
+        unknown.push_back(p);
+      } else if (std::find(selected->compatible_printers.begin(), selected->compatible_printers.end(),
+                           ctx.machine_id) == selected->compatible_printers.end()) {
+        return fail(u1c::ErrorCode::IncompatibleFilamentPreset,
+                    "filament preset " + p + " incompatible with " + ctx.machine_id);
+      }
       ids.push_back(std::move(p));
     }
-    if (!unknown.empty())
-      return fail(ErrKind::InvalidArgument, "unknown filament preset: " + join(", ", unknown));
+    if (!unknown.empty()) {
+      return fail(u1c::ErrorCode::UnknownFilamentPreset, "unknown filament preset: " + join(", ", unknown));
+    }
     const int k = build_plan(ctx).out_count;
-    if (ids.size() != static_cast<size_t>(k))
-      return fail(ErrKind::InvalidArgument,
-                  "preset list length " + std::to_string(ids.size()) +
-                      " does not match output slot count " + std::to_string(k));
+    if (ids.size() != static_cast<size_t>(k)) {
+      return fail(u1c::ErrorCode::InvalidFilamentAssignment, "preset list length " + std::to_string(ids.size()) +
+                                                                 " does not match output slot count " +
+                                                                 std::to_string(k));
+    }
     ctx.preset_ids = std::move(ids);
   } else {
     ctx.preset_ids.reset();  // None = restore automatic suggestion

@@ -3,6 +3,7 @@
 // the native UTF-8 encoding (see the platform layer in fsio.cpp).
 #pragma once
 
+#include <cstdio>
 #include <cstdint>
 #include <string>
 #include <string_view>
@@ -12,6 +13,9 @@ namespace u1c::fsio {
 
 bool exists(const std::string& utf8_path);
 bool is_dir(const std::string& utf8_path);
+
+/** @return A binary input stream owned by the caller, or nullptr on failure. */
+std::FILE* open_read(const std::string& utf8_path);
 
 // Reads the whole file as bytes; returns false on failure
 bool read_file(const std::string& utf8_path, std::string& out);

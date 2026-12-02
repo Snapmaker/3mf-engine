@@ -18,21 +18,37 @@ struct Table {
 };
 
 Result<Table> load_table() {
-  const std::string p = assets::root() + "/rules/orca_override_fields.json";
+  auto root = assets::root();
+  if (!root) {
+    return fail(root.error());
+  }
+  const std::string p = root.value() + "/rules/orca_override_fields.json";
   std::string text;
-  if (!fsio::read_file(p, text))
-    return fail(ErrKind::Io, "unable to read override fields table: " + text::py_path_str(p));
+  if (!fsio::read_file(p, text)) {
+    return fail(fsio::exists(p) ? ErrorCode::RequiredAssetReadFailed : ErrorCode::RequiredAssetMissing,
+                "unable to read override fields table: " + text::py_path_str(p));
+  }
   Json raw;
   // BOM-tolerant parsing (same policy as the preset reader): a regenerated JSON with utf-8-sig must not be rejected wholesale
-  if (!fmt::parse_json_text(text, raw))
-    return fail(ErrKind::Io, "override fields table is not valid JSON: " + text::py_path_str(p));
-  if (!raw.is_object())
-    return fail(ErrKind::Io, "override fields table must be a JSON object: " + text::py_path_str(p));
+  if (!fmt::parse_json_text(text, raw)) {
+    return fail(u1c::ErrorCode::RequiredAssetInvalid,
+                "override fields table is not valid JSON: " + text::py_path_str(p));
+  }
+  if (!raw.is_object()) {
+    return fail(u1c::ErrorCode::RequiredAssetInvalid,
+                "override fields table must be a JSON object: " + text::py_path_str(p));
+  }
 
   Table t;
   for (auto it = raw.begin(); it != raw.end(); ++it) {
     if (it.key() == "meta" || !it->is_object()) continue;
     OverrideField f;
+    if (it->contains("min") && it->at("min").is_number()) {
+      f.min = it->at("min").get<double>();
+    }
+    if (it->contains("max") && it->at("max").is_number()) {
+      f.max = it->at("max").get<double>();
+    }
     if (const Json* ty = it->contains("type") ? &it->at("type") : nullptr; ty && ty->is_string())
       f.type = ty->get_ref<const std::string&>();
     if (const Json* u = it->contains("unit") ? &it->at("unit") : nullptr; u && u->is_string())
@@ -53,11 +69,11 @@ Result<Table> load_table() {
   const Json* meta = raw.contains("meta") && raw.at("meta").is_object() ? &raw.at("meta") : nullptr;
   if (meta && meta->contains("key_count") && (*meta)["key_count"].is_number_integer()) {
     long long expect = (*meta)["key_count"].get<long long>();
-    if (expect != static_cast<long long>(t.fields.size()))
-      return fail(ErrKind::Io, "override fields table truncated (meta.key_count " +
-                                   std::to_string(expect) + " != " +
-                                   std::to_string(t.fields.size()) + " entries): " +
-                                   text::py_path_str(p));
+    if (expect != static_cast<long long>(t.fields.size())) {
+      return fail(u1c::ErrorCode::RequiredAssetInvalid,
+                  "override fields table truncated (meta.key_count " + std::to_string(expect) +
+                      " != " + std::to_string(t.fields.size()) + " entries): " + text::py_path_str(p));
+    }
   }
   return t;
 }

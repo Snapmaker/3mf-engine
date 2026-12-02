@@ -1,9 +1,4 @@
-// 3mf config modifier implementation — function bodies migrated verbatim from
-// converters/threemf/pipeline.cpp (remap_model_settings de-ctx'd by changing
-// only parameter passing; warnings push sites checked one by one). Anonymous-ns
-// helpers (jget/py_int/diff key sets/kJsonNull) migrated under the "whoever
-// uses it takes it" rule, not merged with the pipeline side (pipeline keeps its
-// own kJsonNull copy).
+// Targeted project configuration and filament-reference updates.
 #include <algorithm>
 #include <limits>
 #include <map>
@@ -16,6 +11,7 @@
 #include "base/threemf.h"
 #include "components/config_modifier/config_modifier.h"
 #include "components/preset_reader/machine_presets.h"
+#include "components/preset_reader/override_fields.h"
 #include "components/preset_reader/presets.h"
 #include "components/preset_reader/process_presets.h"
 #include "util/et.h"
@@ -23,6 +19,18 @@
 #include "util/text.h"
 
 namespace u1c::cmod {
+
+bool is_feature_filament_key(std::string_view key) {
+  return key == "wall_filament" || key == "sparse_infill_filament" || key == "solid_infill_filament" ||
+         key == "support_filament" || key == "support_interface_filament" || key == "wipe_tower_filament";
+}
+
+std::optional<int> mapped_filament_number(long long number, const std::vector<int>& source_numbers) {
+  if (number < 1 || static_cast<unsigned long long>(number) >= source_numbers.size()) {
+    return std::nullopt;
+  }
+  return source_numbers[static_cast<size_t>(number)];
+}
 
 namespace {
 
@@ -107,19 +115,29 @@ std::optional<std::string> scalarize(const Json& v) {
 
 const Json kJsonNull = Json(nullptr);  // dict.get miss → JSON null → displayed as "None"
 
-std::vector<std::string> process_diff_keys(const Json& out_cfg, const Json& base_cfg,
-                                           const std::string& preset_id,
-                                           const CraftPlan& plan,
-                                           const std::vector<std::string>& user_override_keys) {
-  Json resolved = ppres::resolved_config(preset_id);
+Result<std::vector<std::string>> process_diff_keys(const Json& out_cfg, const Json& base_cfg,
+                                                   const std::string& preset_id, const CraftPlan& plan,
+                                                   const std::vector<std::string>& user_override_keys) {
+  auto resolved_result = ppres::resolved_config(preset_id);
+  if (!resolved_result) {
+    return fail(resolved_result.error());
+  }
+  Json resolved = resolved_result.value();
   std::set<std::string> keys;
   for (auto it = resolved.begin(); it != resolved.end(); ++it) {
     const std::string& key = it.key();
     const Json& val = it.value();
     const Json* out = jget(out_cfg, key);
-    if (diff_ignore_keys().count(key) || !out || out->is_array()) continue;
+    if (diff_ignore_keys().count(key) || !out) {
+      continue;
+    }
+    if (out->is_array() && (out->size() != 1 || !is_process_flow_variant(key))) {
+      continue;
+    }
     std::optional<std::string> pv = scalarize(val);
-    if (pv && values_differ(*out, *pv)) keys.insert(key);
+    if (pv && values_differ(out->is_array() ? out->front() : *out, *pv)) {
+      keys.insert(key);
+    }
   }
   // Keys in the migration key set whose value changed but are undefined in the
   // preset chain (system value unknown) are also listed: better to over-list
@@ -145,9 +163,12 @@ std::vector<std::string> process_diff_keys(const Json& out_cfg, const Json& base
   return std::vector<std::string>(keys.begin(), keys.end());  // sorted
 }
 
-std::vector<std::string> filament_diff_keys(const Json& out_cfg, const std::string& preset_id,
-                                            int slot) {
-  const presets::FilamentPreset* preset = presets::find_fil_preset(preset_id);
+Result<std::vector<std::string>> filament_diff_keys(const Json& out_cfg, const std::string& preset_id, int slot) {
+  auto preset_result = presets::find_fil_preset(preset_id);
+  if (!preset_result) {
+    return fail(preset_result.error());
+  }
+  const presets::FilamentPreset* preset = preset_result.value();
   Json cfg = preset ? preset->config : Json::object();
   std::set<std::string> keys;
   for (auto it = cfg.begin(); it != cfg.end(); ++it) {
@@ -158,7 +179,9 @@ std::vector<std::string> filament_diff_keys(const Json& out_cfg, const std::stri
     std::optional<std::string> pv = scalarize(val);
     if (!pv) continue;
     if (out->is_array()) {
-      if (static_cast<size_t>(slot) < out->size() && values_differ((*out)[slot], *pv))
+      const size_t index = fil::is_flow_segmented_key(key) ? fil::flow_segment_start(out_cfg, slot)
+                                                           : static_cast<size_t>(slot);
+      if (index < out->size() && values_differ((*out)[index], *pv))
         keys.insert(key);
     } else if (values_differ(*out, *pv)) {
       keys.insert(key);
@@ -167,8 +190,12 @@ std::vector<std::string> filament_diff_keys(const Json& out_cfg, const std::stri
   return std::vector<std::string>(keys.begin(), keys.end());
 }
 
-std::vector<std::string> printer_diff_keys(const Json& out_cfg, const std::string& machine_id) {
-  Json resolved = mpres::resolved_config(machine_id);
+Result<std::vector<std::string>> printer_diff_keys(const Json& out_cfg, const std::string& machine_id) {
+  auto resolved_result = mpres::resolved_config(machine_id);
+  if (!resolved_result) {
+    return fail(resolved_result.error());
+  }
+  Json resolved = resolved_result.value();
   std::set<std::string> skip = diff_ignore_keys();
   skip.insert(mpres::MACHINE_OVERLAY_SKIP.begin(), mpres::MACHINE_OVERLAY_SKIP.end());
   std::set<std::string> keys;
@@ -197,17 +224,29 @@ std::vector<std::string> printer_diff_keys(const Json& out_cfg, const std::strin
 
 }  // namespace
 
-Json write_diff_to_system(Json& out_cfg, const std::string& process_preset_id,
-                          const std::string& machine_id,
-                          const std::vector<std::string>& eff_preset_ids,
-                          const Json& base_cfg, const CraftPlan& plan, Json& events,
-                          const std::vector<std::string>& user_override_keys) {
-  std::vector<std::string> proc =
-      process_diff_keys(out_cfg, base_cfg, process_preset_id, plan, user_override_keys);
+Result<Json> write_diff_to_system(Json& out_cfg, const std::string& process_preset_id, const std::string& machine_id,
+                                  const std::vector<std::string>& eff_preset_ids, const Json& base_cfg,
+                                  const CraftPlan& plan, Json& events,
+                                  const std::vector<std::string>& user_override_keys) {
+  auto proc_result = process_diff_keys(out_cfg, base_cfg, process_preset_id, plan, user_override_keys);
+  if (!proc_result) {
+    return fail(proc_result.error());
+  }
+  auto proc = std::move(proc_result).value();
   std::vector<std::vector<std::string>> fils;
-  for (size_t i = 0; i < eff_preset_ids.size(); ++i)
-    fils.push_back(filament_diff_keys(out_cfg, eff_preset_ids[i], static_cast<int>(i)));
-  std::vector<std::string> printer = printer_diff_keys(out_cfg, machine_id);
+  fils.reserve(eff_preset_ids.size());
+  for (size_t i = 0; i < eff_preset_ids.size(); ++i) {
+    auto diff = filament_diff_keys(out_cfg, eff_preset_ids[i], static_cast<int>(i));
+    if (!diff) {
+      return fail(diff.error());
+    }
+    fils.push_back(std::move(diff).value());
+  }
+  auto printer_result = printer_diff_keys(out_cfg, machine_id);
+  if (!printer_result) {
+    return fail(printer_result.error());
+  }
+  auto printer = std::move(printer_result).value();
 
   auto semijoin = [](const std::vector<std::string>& parts) {
     std::string out;
@@ -256,111 +295,70 @@ Json write_diff_to_system(Json& out_cfg, const std::string& process_preset_id,
   return out;
 }
 
-void remap_model_settings(ThreemfDoc& out_doc, const fil::FilamentPlan& plan,
-                          const std::string& machine_id, const Json& template_cfg,
-                          std::vector<std::string>& warnings) {
-  if (!out_doc.has(MODEL_SETTINGS)) return;
-  std::map<int, int> src_to_out;
-  for (size_t out_idx = 0; out_idx < plan.groups.size(); ++out_idx)
-    for (int src_idx : plan.groups[out_idx]) src_to_out[src_idx] = static_cast<int>(out_idx);
-  // Toolhead count from the selected machine chain (4, matching the template;
-  // taken from the machine rather than the template so it follows machine changes)
-  const mpres::MachinePreset* machine = mpres::lookup(machine_id);
-  int toolheads = 4;
-  {
-    const Json* nd = machine ? jget(machine->config, "nozzle_diameter") : nullptr;
-    if (!(nd && nd->is_array() && !nd->empty()))
-      nd = jget(template_cfg, "nozzle_diameter");
-    if (nd && nd->is_array() && !nd->empty()) toolheads = static_cast<int>(nd->size());
+Result<void> remap_model_settings(ThreemfDoc& out_doc, const fil::FilamentPlan& plan,
+                                  std::vector<std::string>& warnings) {
+  if (!out_doc.has(MODEL_SETTINGS)) {
+    return {};
+  }
+  std::map<long long, int> numbers;
+  for (size_t out_idx = 0; out_idx < plan.groups.size(); ++out_idx) {
+    for (int src_idx : plan.groups[out_idx]) {
+      numbers[static_cast<long long>(src_idx) + 1] = static_cast<int>(out_idx) + 1;
+    }
+  }
+  for (size_t i = 1; i < plan.source_numbers.size(); ++i) {
+    numbers[static_cast<long long>(i)] = plan.source_numbers[i];
+  }
+  const bool renumbered =
+      std::any_of(numbers.begin(), numbers.end(), [](const auto& mapping) { return mapping.first != mapping.second; });
+  if (!renumbered) {
+    return {};
   }
 
   et::Node root;
   if (!et::parse(*out_doc.get_text(MODEL_SETTINGS), root)) {
     warnings.push_back("failed to parse model_settings.config, object mapping kept as-is");
-    return;
+    return {};
   }
 
   int remapped = 0;
-  et::iter(root, "object", [&](et::Node& obj) {
-    et::iter(obj, "metadata", [&](et::Node& meta) {
-      const std::string* key = meta.get("key");
-      if (!key || *key != "extruder") return;
-      const std::string* val_attr = meta.get("value");
-      auto e = py_int(val_attr ? *val_attr : std::string("0"));
-      if (!e) return;  // ValueError → continue
-      if (*e < 1) return;  // 0/negative = default extruder (unspecified); semantics kept unchanged
-      int out0 = [&] {
-        auto it = src_to_out.find(static_cast<int>(*e) - 1);
-        return it != src_to_out.end()
-                   ? it->second
-                   : static_cast<int>(std::min<long long>(*e - 1, plan.out_count - 1));
-      }();
-      int newv = out0 + 1;
-      if (newv != *e) ++remapped;
-      meta.set("value", std::to_string(newv));
-    });
-  });
+  const auto remap_children = [&](auto&& self, et::Node& node) -> void {
+    node.children.erase(std::remove_if(node.children.begin(), node.children.end(),
+                                       [&](et::Node& child) {
+                                         if (child.tag != "metadata") {
+                                           self(self, child);
+                                           return false;
+                                         }
+                                         const auto* key = child.get("key");
+                                         const auto* value = child.get("value");
+                                         if (!key || (*key != "extruder" && !is_feature_filament_key(*key)) || !value) {
+                                           return false;
+                                         }
+                                         const auto number = py_int(*value);
+                                         if (!number || *number < 1) {
+                                           return false;
+                                         }
+                                         const auto found = numbers.find(*number);
+                                         if (found == numbers.end() || found->second == *number) {
+                                           return false;
+                                         }
+                                         ++remapped;
+                                         if (found->second == 0 && *key != "extruder") {
+                                           return true;
+                                         }
+                                         child.set("value", std::to_string(found->second));
+                                         return false;
+                                       }),
+                        node.children.end());
+  };
+  et::iter(root, "object", [&](et::Node& obj) { remap_children(remap_children, obj); });
 
-  // Face-level painting slot indices are encoded in the color id suffix; not
-  // remapped (demo limitation) — warn when out of range
-  std::string raw = et::tostring(root);
-  {
-    size_t pos = 0;
-    for (;;) {
-      size_t pc = raw.find("paint_color=\"", pos);
-      if (pc == std::string::npos) break;
-      size_t vs = pc + 13, qe = raw.find('"', vs);
-      if (qe == std::string::npos) break;  // tostring output always has the closing quote
-      long long max_id = -1;
-      size_t i = vs;
-      while (i < qe) {
-        if (raw[i] == '#' && i + 1 < qe && raw[i + 1] >= '0' && raw[i + 1] <= '9') {
-          // Saturate to LLONG_MAX: the value is only used for out-of-range
-          // checks; a bare multiply-accumulate would wrap on very long digit strings
-          constexpr long long kMax = std::numeric_limits<long long>::max();
-          long long v = 0;
-          size_t j = i + 1;
-          while (j < qe && raw[j] >= '0' && raw[j] <= '9') {
-            int d = raw[j] - '0';
-            if (v > (kMax - d) / 10) v = kMax;
-            else v = v * 10 + d;
-            ++j;
-          }
-          max_id = std::max(max_id, v);
-          i = j;
-        } else {
-          ++i;
-        }
-      }
-      if (max_id >= plan.out_count) {
-        warnings.push_back("detected face-level painting referencing an out-of-range slot index (>" +
-                           std::to_string(plan.out_count - 1) +
-                           "), paint colors may be misaligned — demo limitation, see research doc 14.6 rejection strategy");
-        break;
-      }
-      pos = qe + 1;
-    }
-  }
-
-  // filament_maps rebuild: output slot -> toolhead (1-based), round-robin assignment
-  et::iter(root, "plate", [&](et::Node& plate) {
-    et::iter(plate, "metadata", [&](et::Node& meta) {
-      const std::string* key = meta.get("key");
-      if (!key || *key != "filament_maps") return;
-      std::string v;
-      for (int i = 0; i < plan.out_count; ++i) {
-        if (i) v += ' ';
-        v += std::to_string((i % toolheads) + 1);
-      }
-      meta.set("value", std::move(v));
-    });
-  });
-
-  out_doc.set_text(MODEL_SETTINGS,
-                   "<?xml version=\"1.0\" encoding=\"UTF-8\"?>\n" + et::tostring(root));
-  if (remapped)
+  if (remapped) {
+    out_doc.set_text(MODEL_SETTINGS, "<?xml version=\"1.0\" encoding=\"UTF-8\"?>\n" + et::tostring(root));
     warnings.push_back("object extruder remapping " + std::to_string(remapped) +
                        " places (source slot → merged output slot)");
+  }
+  return {};
 }
 
 }  // namespace u1c::cmod

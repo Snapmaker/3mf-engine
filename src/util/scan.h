@@ -10,6 +10,9 @@
 
 namespace u1c::scan {
 
+/** @return A fully parsed decimal or non-finite token; rejects whitespace, leading plus, hex, and overflow. */
+std::optional<double> decimal_number(std::string_view s);
+
 // First match of (\d+(?:\.\d+)?)\s*<unit> (IGNORECASE optional), returns the
 // number's original text. Covers "0.20mm" in suggest_for and "0.4 nozzle" in
 // detect_nozzle.

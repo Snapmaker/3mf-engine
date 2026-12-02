@@ -16,7 +16,11 @@
 
 namespace u1c::conv::detail {
 
-Result<Json> convert_generic(const ThreemfOptions& req, ThreemfDoc doc, const std::string& out_path,
-                             std::vector<uint8_t>* out_buf = nullptr);
+/** @return Shared source classification for file probing and in-memory project migration. */
+Result<ThreemfProbe> probe_document(const ThreemfDoc& doc);
 
+/** @return Source classification for an editable project supplied as memory entries. */
+Result<ThreemfProbe> probe_project_model(std::string_view model, const Json& project_settings);
+
+Result<Json> convert_generic(const ThreemfOptions& req, const ThreemfDoc& doc, const ThreemfOutput& output);
 }

@@ -64,17 +64,22 @@ bool eq_ci(const char* a, const char* b, size_t n) {
 
 Result<void> parse_vec3(const Json& arr, double out[3], const std::string& path,
                         const char* what) {
-  if (!arr.is_array() || arr.size() != 3)
-    return bad(path, std::string(what) + " must be an array of exactly 3 numbers");
+  if (!arr.is_array() || arr.size() != 3) {
+    return bad(path, u1c::ErrorCode::InvalidTransform, std::string(what) + " must be an array of exactly 3 numbers");
+  }
   for (int i = 0; i < 3; ++i) {
-    if (!arr.at(i).is_number()) return bad(path, std::string(what) + " must be an array of exactly 3 numbers");
+    if (!arr.at(i).is_number()) {
+      return bad(path, u1c::ErrorCode::InvalidTransform, std::string(what) + " must be an array of exactly 3 numbers");
+    }
     out[i] = arr.at(i).get<double>();
   }
   return {};
 }
 
 Result<Xf> parse_transform(const Json& j, const std::string& path) {
-  if (!j.is_object()) return bad(path, "transform must be an object");
+  if (!j.is_object()) {
+    return bad(path, u1c::ErrorCode::InvalidTransform, "transform must be an object");
+  }
   if (Result<void> ok = reject_unknown(j, {"translation", "rotation", "scale"}, path); !ok)
     return fail(ok.error());
   Xf xf;
@@ -108,22 +113,29 @@ struct ParsedManifest {
 // lives in scene_from_nodes; depth > 32 is intercepted first to guard against
 // stack overflow (message identical to the kernel's)
 Result<SceneNode> parse_node(const Json& j, const std::string& path, int depth) {
-  if (depth > 32)
-    return fail(ErrKind::InvalidArgument, path + ": hierarchy too deep (> 32)");
-  if (!j.is_object()) return bad(path, "must be an object");
+  if (depth > 32) {
+    return fail(u1c::ErrorCode::SceneLimitExceeded, path + ": hierarchy too deep (> 32)");
+  }
+  if (!j.is_object()) {
+    return bad(path, u1c::ErrorCode::InvalidOptionType, "must be an object");
+  }
   if (Result<void> ok = reject_unknown(
           j, {"name", "resource", "transform", "plate", "property", "children"}, path); !ok)
     return fail(ok.error());
   SceneNode n;
   if (j.contains("name")) {
     const Json& nj = j.at("name");
-    if (!nj.is_string()) return bad(path + ".name", "must be a string");
+    if (!nj.is_string()) {
+      return bad(path + ".name", u1c::ErrorCode::InvalidOptionType, "must be a string");
+    }
     n.name = nj.get_ref<const std::string&>();
   }
   if (j.contains("resource")) {
     const Json& rj = j.at("resource");
-    if (!rj.is_number_unsigned() || rj.is_boolean())
-      return bad(path + ".resource", "must be a non-negative integer (assets index)");
+    if (!rj.is_number_unsigned() || rj.is_boolean()) {
+      return bad(path + ".resource", u1c::ErrorCode::InvalidSceneStructure,
+                 "must be a non-negative integer (assets index)");
+    }
     n.resource = rj.get<size_t>();
   }
   if (j.contains("transform")) {
@@ -133,19 +145,23 @@ Result<SceneNode> parse_node(const Json& j, const std::string& path, int depth) 
   }
   if (j.contains("plate")) {
     const Json& pj = j.at("plate");
-    if (!pj.is_number_integer() || pj.is_boolean() || pj.get<long long>() < 1 ||
-        pj.get<long long>() > 0xFFFFFFFFLL)
-      return bad(path + ".plate", "must be an integer ≥ 1");
+    if (!pj.is_number_integer() || pj.is_boolean() || pj.get<long long>() < 1 || pj.get<long long>() > 0xFFFFFFFFLL) {
+      return bad(path + ".plate", u1c::ErrorCode::InvalidSceneStructure, "must be an integer ≥ 1");
+    }
     n.plate = static_cast<PlateId>(pj.get<long long>());
   }
   if (j.contains("property")) {
     const Json& pp = j.at("property");
-    if (!pp.is_object()) return bad(path + ".property", "must be an object");
+    if (!pp.is_object()) {
+      return bad(path + ".property", u1c::ErrorCode::InvalidOptionType, "must be an object");
+    }
     n.property = pp;  // key-value content (process key domain / on-disk shape) is validated at table level in kernel step 3.5
   }
   if (j.contains("children")) {
     const Json& cj = j.at("children");
-    if (!cj.is_array()) return bad(path + ".children", "must be an array");
+    if (!cj.is_array()) {
+      return bad(path + ".children", u1c::ErrorCode::InvalidOptionType, "must be an array");
+    }
     n.children.reserve(cj.size());
     for (size_t c = 0; c < cj.size(); ++c) {
       Result<SceneNode> cn =
@@ -158,18 +174,24 @@ Result<SceneNode> parse_node(const Json& j, const std::string& path, int depth) 
 }
 
 Result<ParsedManifest> parse_manifest(const Json& root) {
-  if (!root.is_object()) return bad("<root>", "top level must be an object");
+  if (!root.is_object()) {
+    return bad("<root>", u1c::ErrorCode::InvalidOptionType, "top level must be an object");
+  }
   // The version gate comes before reject_unknown: a v1 manifest
   // (models/assemblies keys) must land on the retirement migration message,
   // not "unknown field models"
-  if (!root.contains("version")) return bad("<root>", "missing required field version");
+  if (!root.contains("version")) {
+    return bad("<root>", u1c::ErrorCode::RequiredArgumentMissing, "missing required field version");
+  }
   const Json& version = root.at("version");
-  if (version.is_string() && version.get_ref<const std::string&>() == "1.0")
-    return bad("version",
+  if (version.is_string() && version.get_ref<const std::string&>() == "1.0") {
+    return bad("version", u1c::ErrorCode::UnsupportedInputVersion,
                "manifest version 1.0 is retired: switch to the 2.0 tree protocol "
                "(see examples/convert-stl/demo/assembly.json for a sample)");
-  if (!version.is_string() || version.get_ref<const std::string&>() != "2.0")
-    return bad("version", "must be \"2.0\"");
+  }
+  if (!version.is_string() || version.get_ref<const std::string&>() != "2.0") {
+    return bad("version", u1c::ErrorCode::UnsupportedInputVersion, "must be \"2.0\"");
+  }
   if (Result<void> ok =
           reject_unknown(root, {"version", "unit", "output", "settings", "assets", "nodes"},
                          "<root>");
@@ -179,53 +201,77 @@ Result<ParsedManifest> parse_manifest(const Json& root) {
   ParsedManifest pm;
   if (root.contains("unit")) {
     const Json& u = root.at("unit");
-    if (!u.is_string()) return bad("unit", "must be a string");
+    if (!u.is_string()) {
+      return bad("unit", u1c::ErrorCode::InvalidOptionType, "must be a string");
+    }
     std::string s = u.get<std::string>();
-    if (!known_unit(s)) return bad("unit", "unknown unit: " + s);
+    if (!known_unit(s)) {
+      return bad("unit", u1c::ErrorCode::UnsupportedInputFeature, "unknown unit: " + s);
+    }
     pm.req.unit = std::move(s);
   }
   if (root.contains("output")) {
     const Json& o = root.at("output");
-    if (!o.is_string() || !ends_with(o.get_ref<const std::string&>(), ".3mf"))
-      return bad("output", "must end with .3mf");
+    if (!o.is_string() || !ends_with(o.get_ref<const std::string&>(), ".3mf")) {
+      return bad("output", u1c::ErrorCode::InvalidOutputPath, "must end with .3mf");
+    }
     pm.output = o.get<std::string>();
   }
   if (root.contains("settings")) {
     const Json& sj = root.at("settings");
-    if (!sj.is_object()) return bad("settings", "must be an object");
+    if (!sj.is_object()) {
+      return bad("settings", u1c::ErrorCode::InvalidOptionType, "must be an object");
+    }
     // The key domain is ruled entirely by the table (slot keys + direct-write process keys in any flat layout, see parse_settings)
     Result<Settings> st = parse_settings(sj);
     if (!st) return fail(st.error());
     pm.req.options = sj;
   }
 
-  if (!root.contains("assets")) return bad("assets", "missing required field assets");
+  if (!root.contains("assets")) {
+    return bad("assets", u1c::ErrorCode::RequiredArgumentMissing, "missing required field assets");
+  }
   const Json& assets = root.at("assets");
-  if (!assets.is_array() || assets.empty()) return bad("assets", "must be a non-empty array");
+  if (!assets.is_array() || assets.empty()) {
+    return bad("assets", u1c::ErrorCode::EmptyModel, "must be a non-empty array");
+  }
   pm.req.assets.reserve(assets.size());
   for (size_t i = 0; i < assets.size(); ++i) {
     const Json& j = assets.at(i);
     std::string path = "assets[" + std::to_string(i) + "]";
-    if (!j.is_object()) return bad(path, "must be an object");
+    if (!j.is_object()) {
+      return bad(path, u1c::ErrorCode::InvalidOptionType, "must be an object");
+    }
     if (Result<void> ok = reject_unknown(j, {"name", "color"}, path); !ok)
       return fail(ok.error());
     StlAsset e;
-    if (!j.contains("name")) return bad(path, "missing required field name");
+    if (!j.contains("name")) {
+      return bad(path, u1c::ErrorCode::RequiredArgumentMissing, "missing required field name");
+    }
     const Json& namej = j.at("name");
-    if (!namej.is_string()) return bad(path + ".name", "must be a string");
+    if (!namej.is_string()) {
+      return bad(path + ".name", u1c::ErrorCode::InvalidOptionType, "must be a string");
+    }
     e.name = namej.get_ref<const std::string&>();
-    if (!ends_with(e.name, ".stl")) return bad(path + ".name", "must end with .stl: " + e.name);
-    if (!j.contains("color")) return bad(path, "missing required field color");
+    if (!ends_with(e.name, ".stl")) {
+      return bad(path + ".name", u1c::ErrorCode::InvalidInputPath, "must end with .stl: " + e.name);
+    }
+    if (!j.contains("color")) {
+      return bad(path, u1c::ErrorCode::RequiredArgumentMissing, "missing required field color");
+    }
     const Json& color = j.at("color");
-    if (!color.is_string() || !is_hex6_color(color.get_ref<const std::string&>()))
-      return bad(path + ".color", "color must look like #RRGGBB");
+    if (!color.is_string() || !is_hex6_color(color.get_ref<const std::string&>())) {
+      return bad(path + ".color", u1c::ErrorCode::InvalidOptionValue, "color must look like #RRGGBB");
+    }
     e.color = color.get<std::string>();
     pm.req.assets.push_back(std::move(e));
   }
 
   if (root.contains("nodes")) {  // optional/empty = flat layout (every resource becomes its own model)
     const Json& nodes = root.at("nodes");
-    if (!nodes.is_array()) return bad("nodes", "must be an array");
+    if (!nodes.is_array()) {
+      return bad("nodes", u1c::ErrorCode::InvalidOptionType, "must be an array");
+    }
     pm.req.nodes.reserve(nodes.size());
     for (size_t i = 0; i < nodes.size(); ++i) {
       Result<SceneNode> n = parse_node(nodes.at(i), "nodes[" + std::to_string(i) + "]", 0);
@@ -307,8 +353,9 @@ Result<ParsedStl> parse_stl(const std::string& path, const std::string& bytes) {
                         static_cast<unsigned char>(bytes[2]) == 0xBF)
                    ? 3
                    : 0;
-  if (!is_binary && !(bytes.size() >= bom + 5 && eq_ci(bytes.data() + bom, "solid", 5)))
-    return fail(ErrKind::Parse, "unrecognized STL format: " + text::py_path_str(path));
+  if (!is_binary && !(bytes.size() >= bom + 5 && eq_ci(bytes.data() + bom, "solid", 5))) {
+    return fail(u1c::ErrorCode::MalformedInput, "unrecognized STL format: " + text::py_path_str(path));
+  }
   out.binary = is_binary;
 
   if (is_binary) {
@@ -321,8 +368,10 @@ Result<ParsedStl> parse_stl(const std::string& path, const std::string& bytes) {
       for (int c = 0; c < 3; ++c) {
         float v[3];
         std::memcpy(v, rec + 12 + c * 12, sizeof v);
-        if (!finite(v))
-          return fail(ErrKind::Parse, "STL coordinates not finite (NaN/Inf): " + text::py_path_str(path));
+        if (!finite(v)) {
+          return fail(u1c::ErrorCode::InvalidGeometry,
+                      "STL coordinates not finite (NaN/Inf): " + text::py_path_str(path));
+        }
         vi[c] = feed(v);
       }
       finish_triangle(vi[0], vi[1], vi[2]);
@@ -345,26 +394,32 @@ Result<ParsedStl> parse_stl(const std::string& path, const std::string& bytes) {
         for (int c = 0; c < 3; ++c) {
           char* stop = nullptr;
           double d = std::strtod(cursor, &stop);
-          if (stop == cursor)
-            return fail(ErrKind::Parse, "STL line " + std::to_string(line_no) +
-                                            " vertex has too few coordinates: " +
-                                            text::py_path_str(path));
+          if (stop == cursor) {
+            return fail(
+                u1c::ErrorCode::InvalidGeometry,
+                "STL line " + std::to_string(line_no) + " vertex has too few coordinates: " + text::py_path_str(path));
+          }
           cursor = stop;
           v[c] = static_cast<float>(d);
         }
-        if (!finite(v))
-          return fail(ErrKind::Parse, "STL coordinates not finite (NaN/Inf): " + text::py_path_str(path));
+        if (!finite(v)) {
+          return fail(u1c::ErrorCode::InvalidGeometry,
+                      "STL coordinates not finite (NaN/Inf): " + text::py_path_str(path));
+        }
         tri[vcount % 3] = feed(v);
         if (++vcount % 3 == 0) finish_triangle(tri[0], tri[1], tri[2]);
       }
       p = nl ? nl + 1 : end;
     }
-    if (vcount == 0 || vcount % 3 != 0)
-      return fail(ErrKind::Parse,
+    if (vcount == 0 || vcount % 3 != 0) {
+      return fail(u1c::ErrorCode::InvalidGeometry,
                   "STL has no valid triangles or the vertex count is not a multiple of 3: " + text::py_path_str(path));
+    }
   }
-  if (mesh.idx.empty())
-    return fail(ErrKind::Parse, "STL has no valid triangles (empty file or all degenerate): " + text::py_path_str(path));
+  if (mesh.idx.empty()) {
+    return fail(u1c::ErrorCode::EmptyModel,
+                "STL has no valid triangles (empty file or all degenerate): " + text::py_path_str(path));
+  }
   return out;
 }
 
@@ -374,18 +429,21 @@ using text::dirname_of;  // Former local copy converged into util (same as the g
 
 // name is relative to the manifest directory: '\'→'/', rejects absolute paths / drive letters / .. escapes, folds ./
 Result<std::string> resolve_rel(const std::string& dir, const std::string& name) {
-  if (!name.empty() && (name[0] == '/' || name[0] == '\\'))
-    return fail(ErrKind::InvalidArgument, "manifest: path must not be absolute: " + name);
+  if (!name.empty() && (name[0] == '/' || name[0] == '\\')) {
+    return fail(u1c::ErrorCode::InvalidInputPath, "manifest: path must not be absolute: " + name);
+  }
   std::string norm;
   std::string seg;
   for (size_t i = 0; i <= name.size(); ++i) {
     char c = i < name.size() ? name[i] : '/';
     if (c == '/' || c == '\\') {
-      if (seg == "..")
-        return fail(ErrKind::InvalidArgument, "manifest: path must not contain ..: " + name);
+      if (seg == "..") {
+        return fail(u1c::ErrorCode::InvalidInputPath, "manifest: path must not contain ..: " + name);
+      }
       if (!seg.empty() && seg != ".") {
-        if (seg.back() == ':')
-          return fail(ErrKind::InvalidArgument, "manifest: path must not be absolute: " + name);
+        if (seg.back() == ':') {
+          return fail(u1c::ErrorCode::InvalidInputPath, "manifest: path must not be absolute: " + name);
+        }
         if (!norm.empty()) norm += '/';
         norm += seg;
       }
@@ -394,7 +452,9 @@ Result<std::string> resolve_rel(const std::string& dir, const std::string& name)
       seg += c;
     }
   }
-  if (norm.empty()) return fail(ErrKind::InvalidArgument, "manifest: path is empty: " + name);
+  if (norm.empty()) {
+    return fail(u1c::ErrorCode::InvalidInputPath, "manifest: path is empty: " + name);
+  }
   return dir + "/" + norm;
 }
 
@@ -410,18 +470,22 @@ Result<ThreemfBuffer> stl_to_3mf_buffer_impl(const StlRequest& req,
 // sits behind only a guarded funnel.
 Result<Json> stl_to_3mf_impl(const std::string& manifest_path, const std::string& out_path) {
   // 1. Read + parse the manifest (the structural layer does not touch assets)
-  if (!fsio::exists(manifest_path))
-    return fail(ErrKind::NotFound, "file not found: " + text::py_path_str(manifest_path));
-  if (fsio::is_dir(manifest_path))
-    return fail(ErrKind::NotFound, "manifest path is a directory, not a file: " + text::py_path_str(manifest_path));
+  if (!fsio::exists(manifest_path)) {
+    return fail(u1c::ErrorCode::InputFileNotFound, "file not found: " + text::py_path_str(manifest_path));
+  }
+  if (fsio::is_dir(manifest_path)) {
+    return fail(u1c::ErrorCode::InvalidInputPath,
+                "manifest path is a directory, not a file: " + text::py_path_str(manifest_path));
+  }
   std::string manifest_bytes;
-  if (!fsio::read_file(manifest_path, manifest_bytes))
-    return fail(ErrKind::Io, "unable to read file: " + text::py_path_str(manifest_path));
+  if (!fsio::read_file(manifest_path, manifest_bytes)) {
+    return fail(u1c::ErrorCode::InputReadFailed, "unable to read file: " + text::py_path_str(manifest_path));
+  }
   Json root;
   try {
     root = Json::parse(manifest_bytes);
   } catch (const Json::exception&) {
-    return fail(ErrKind::Parse, "manifest is not valid JSON: " + text::py_path_str(manifest_path));
+    return fail(u1c::ErrorCode::MalformedInput, "manifest is not valid JSON: " + text::py_path_str(manifest_path));
   }
   Result<ParsedManifest> pm_r = parse_manifest(root);
   if (!pm_r) return fail(pm_r.error());
@@ -447,12 +511,15 @@ Result<Json> stl_to_3mf_impl(const std::string& manifest_path, const std::string
     Result<std::string> full_r = resolve_rel(dir, a.name);
     if (!full_r) return fail(full_r.error());
     const std::string full = std::move(full_r.value());
-    if (!fsio::exists(full))
-      return fail(ErrKind::NotFound, "STL file does not exist: " + text::py_path_str(full));
-    if (fsio::is_dir(full))
-      return fail(ErrKind::NotFound, "STL path is a directory: " + text::py_path_str(full));
-    if (!fsio::read_file(full, a.bytes))
-      return fail(ErrKind::Io, "unable to read file: " + text::py_path_str(full));
+    if (!fsio::exists(full)) {
+      return fail(u1c::ErrorCode::InputFileNotFound, "STL file does not exist: " + text::py_path_str(full));
+    }
+    if (fsio::is_dir(full)) {
+      return fail(u1c::ErrorCode::InvalidInputPath, "STL path is a directory: " + text::py_path_str(full));
+    }
+    if (!fsio::read_file(full, a.bytes)) {
+      return fail(u1c::ErrorCode::InputReadFailed, "unable to read file: " + text::py_path_str(full));
+    }
   }
 
   // 4. Direct call into the stl_to_3mf_buffer body (manifest_path passed
@@ -470,9 +537,9 @@ Result<Json> stl_to_3mf_impl(const std::string& manifest_path, const std::string
   const std::vector<uint8_t>& data = buf.data;
   size_t slash = out.find_last_of("/\\");
   if (slash != std::string::npos && slash > 0) fsio::make_dirs(out.substr(0, slash));
-  if (!fsio::write_file(
-          out, std::string_view(reinterpret_cast<const char*>(data.data()), data.size())))
-    return fail(ErrKind::Io, "unable to write file: " + text::py_path_str(out));
+  if (!fsio::write_file(out, std::string_view(reinterpret_cast<const char*>(data.data()), data.size()))) {
+    return fail(u1c::ErrorCode::OutputWriteFailed, "unable to write file: " + text::py_path_str(out));
+  }
 
   Json rep = std::move(buf.report);
   rep["output"] = out;  // the assemble in-memory output variant writes "<memory>"; the on-disk variant replaces it with the actual path
@@ -492,12 +559,15 @@ Result<Json> stl_to_3mf_impl(const std::string& manifest_path, const std::string
 // lets them through (the core stem_of sanitizes before writing to disk).
 Result<ThreemfBuffer> stl_to_3mf_buffer_impl(const StlRequest& req,
                                              const std::string& source_path) {
-  if (req.assets.empty())
-    return fail(ErrKind::InvalidArgument, "assets: must be a non-empty array");
-  if (!known_unit(req.unit))
-    return fail(ErrKind::InvalidArgument, "unit: unknown unit: " + req.unit);
-  if (!req.options.is_object())
-    return fail(ErrKind::InvalidArgument, "options: must be an object");
+  if (req.assets.empty()) {
+    return fail(u1c::ErrorCode::EmptyModel, "assets: must be a non-empty array");
+  }
+  if (!known_unit(req.unit)) {
+    return fail(u1c::ErrorCode::UnsupportedInputFeature, "unit: unknown unit: " + req.unit);
+  }
+  if (!req.options.is_object()) {
+    return fail(u1c::ErrorCode::InvalidOptionType, "options: must be an object");
+  }
   Settings st;
   if (!req.options.empty()) {
     // The key domain is ruled entirely by the table (slot keys + direct-write process keys in any flat layout, see parse_settings)
@@ -515,16 +585,20 @@ Result<ThreemfBuffer> stl_to_3mf_buffer_impl(const StlRequest& req,
     const StlAsset& d = req.assets[i];
     std::string name = d.name.empty() ? "stl_" + std::to_string(i + 1) : d.name;
     std::string where = "assets[" + std::to_string(i) + "]";
-    if (source_path.empty() && !valid_object_name(name))
-      return fail(ErrKind::InvalidArgument,
-                  where + ".name: name is empty or contains illegal characters"
-                          " (control characters and \\ / : * ? \" < > |): " + name);
+    if (source_path.empty() && !valid_object_name(name)) {
+      return fail(u1c::ErrorCode::InvalidSceneStructure, where +
+                                                             ".name: name is empty or contains illegal characters"
+                                                             " (control characters and \\ / : * ? \" < > |): " +
+                                                             name);
+    }
     for (const AssetEntry& e : sc.assets)
-      if (e.name == name)
-        return fail(ErrKind::InvalidArgument, "assets: duplicate model name: " + name);
+      if (e.name == name) {
+        return fail(u1c::ErrorCode::InvalidSceneStructure, "assets: duplicate model name: " + name);
+      }
     std::string color = d.color.empty() ? "#808080" : d.color;
-    if (!is_hex6_color(color))
-      return fail(ErrKind::InvalidArgument, where + ".color: color must look like #RRGGBB");
+    if (!is_hex6_color(color)) {
+      return fail(u1c::ErrorCode::InvalidOptionValue, where + ".color: color must look like #RRGGBB");
+    }
     sc.assets.push_back(AssetEntry{std::move(name), std::move(color)});
   }
 

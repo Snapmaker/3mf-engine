@@ -1,4 +1,4 @@
-# 3mf_engine.dll self-managed - mounted by the root U1C_BUILD_DLL switch.
+# Native 3mf_engine shared library, mounted by the root U1C_BUILD_DLL switch.
 # C ABI shim (cabi.cpp) for dynamic-loading hosts (Orca's U1Converter
 # LoadLibrary usage, the mounting repo's LoadLibrary examples, other-language
 # FFI). The kernel is not touched here: only serialization and
@@ -6,8 +6,8 @@
 # u1c_free + feature-trimmed u1c_stl_to_3mf (STL) / u1c_mesh_to_3mf (MESH)
 # / u1c_glb_to_3mf (GLB) / u1c_threemf_to_3mf (CONVERT, request-JSON
 # single-shot path) + u1c_probe_3mf (CONVERT, 0=Project / 1=GenericModel)
-# + u1c_make_threemf_engine (CONVERT, C++ ThreemfEngine vtable face,
-# include/u1c/threemf_engine.hpp);
+# + u1c_make_threemf_engine (CONVERT,
+# C++ ThreemfEngine vtable for file, document, and entry conversion);
 # no session API - front-end surface only, builds in single-feature configs.
 #
 # Two shapes, chosen by the root's U1C_MONOLITH switch:
@@ -18,18 +18,22 @@
 #                       compiled straight into this one target, so a host
 #                       tree's solution sees exactly one extra project.
 
-# Not applicable under Emscripten (__declspec/__cdecl are the MSVC surface;
-# wasm hosts use the mounting repo's embind bridge) - fail with a clear
-# message instead of a __declspec syntax error.
+# WebAssembly hosts use their own embind bridge instead of native shared libraries.
 if(CMAKE_SYSTEM_NAME STREQUAL "Emscripten")
-  message(FATAL_ERROR "3mf_engine.dll is not for the Emscripten toolchain: pass -DU1C_BUILD_DLL=OFF (wasm surface: the mounting repo's bindings/emscripten)")
+  message(FATAL_ERROR "Native 3mf_engine libraries are not for Emscripten: pass -DU1C_BUILD_DLL=OFF (wasm surface: the mounting repo's bindings/emscripten)")
 endif()
 
 add_library(3mf_engine SHARED cabi.cpp)
+target_link_libraries(3mf_engine PRIVATE u1c_threads)
+set_target_properties(3mf_engine PROPERTIES
+  CXX_VISIBILITY_PRESET hidden
+  C_VISIBILITY_PRESET hidden
+  VISIBILITY_INLINES_HIDDEN YES)
 if(MSVC)
   target_compile_options(3mf_engine PRIVATE /utf-8 /W4 /permissive- /wd4996)
 endif()
 target_compile_definitions(3mf_engine PRIVATE
+  U1C_SHARED_EXPORTS
   U1C_FEATURE_STL=$<BOOL:${U1C_FEATURE_STL}>
   U1C_FEATURE_MESH=$<BOOL:${U1C_FEATURE_MESH}>
   U1C_FEATURE_GLB=$<BOOL:${U1C_FEATURE_GLB}>
@@ -118,11 +122,12 @@ endif()
 
 # Optional post-build deploy for host trees: Orca points this at resources/u1c
 # so the dll lands beside the runtime assets without a host-side custom target.
-set(U1C_DLL_DEPLOY_DIR "" CACHE PATH "post-build copy destination for 3mf_engine.dll (empty = no copy)")
+set(U1C_DLL_DEPLOY_DIR "" CACHE PATH "post-build copy destination for the native shared library (empty = no copy)")
 if(U1C_DLL_DEPLOY_DIR)
   add_custom_command(TARGET 3mf_engine POST_BUILD
+    COMMAND ${CMAKE_COMMAND} -E make_directory ${U1C_DLL_DEPLOY_DIR}
     COMMAND ${CMAKE_COMMAND} -E copy_if_different
             $<TARGET_FILE:3mf_engine> ${U1C_DLL_DEPLOY_DIR}
-    COMMENT "Copying 3mf_engine.dll to ${U1C_DLL_DEPLOY_DIR}"
+    COMMENT "Copying 3mf_engine shared library to ${U1C_DLL_DEPLOY_DIR}"
     VERBATIM)
 endif()

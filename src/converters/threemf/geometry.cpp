@@ -30,6 +30,8 @@ namespace u1c::geo {
 
 namespace {
 
+using ModelReader = std::function<Result<std::string_view>(std::string_view)>;
+
 constexpr double kPlateGapRatio = 0.2;  // Bambu/Orca virtual plate gap ratio (1/5)
 constexpr double kOutsideTol = 10.0;    // Placement gap for off-plate objects (mm)
 
@@ -219,9 +221,10 @@ Result<ObjMap> parse_objects(const pugi::xml_node& root) {
           vert_coord(v, kCoord[0]), vert_coord(v, kCoord[1]), vert_coord(v, kCoord[2])};
       for (int i = 0; i < 3; ++i)
         if (!c[i]) {
-          if (!err)
-            err = fail(ErrKind::Parse,
+          if (!err) {
+            err = fail(u1c::ErrorCode::InvalidGeometry,
                        std::string("invalid vertex coordinate: ") + v.attribute(kCoord[i]).value());
+          }
           return;
         }
       def.verts.push_back({*c[0], *c[1], *c[2]});
@@ -252,20 +255,27 @@ struct ItemInfo {
 // treated as an empty object table; component cycles/over-deep chains are
 // pruned (geometry undefined, degraded to unparseable); an element is
 // nullopt when no geometry can be parsed for that item.
-std::vector<ItemInfo> item_bboxes(const pugi::xml_node& root, const Loader& loader,
-                                  ObjMap root_objs) {
+Result<std::vector<ItemInfo>> item_bboxes(const pugi::xml_node& root, const ModelReader& reader, ObjMap root_objs) {
   std::map<std::string, ObjMap> cache{{"", std::move(root_objs)}};
+  std::optional<Error> read_error;
 
   auto objs_for = [&](const std::optional<std::string>& path) -> const ObjMap& {
     std::string key = lstrip_slash(path.value_or(""));
     auto it = cache.find(key);
     if (it != cache.end()) return it->second;
-    std::optional<std::string> text;
-    if (path && *path != "" && loader) text = loader(key);
+    std::string_view text;
+    if (!key.empty() && reader && !read_error) {
+      auto read = reader(key);
+      if (read) {
+        text = read.value();
+      } else {
+        read_error = read.error();
+      }
+    }
     ObjMap objs;
-    if (text && !text->empty()) {
+    if (!text.empty()) {
       pugi::xml_document sub;
-      if (sub.load_string(text->c_str())) {
+      if (sub.load_buffer(text.data(), text.size(), pugi::parse_default, pugi::encoding_utf8)) {
         Result<ObjMap> ro = parse_objects(sub.document_element());
         if (ro) objs = std::move(ro.value());
         // else bad coordinates/structure -> that file is treated as an empty object table
@@ -323,13 +333,19 @@ std::vector<ItemInfo> item_bboxes(const pugi::xml_node& root, const Loader& load
       info.oid = attr_str(item, "objectid").value_or("");
       Xform xf = parse_xform(attr_str(item, "transform")).value_or(Xform{});
       Acc acc;
-      std::set<std::pair<std::string, std::string>> on_path{{"", info.oid}};
-      walk(info.oid, xf, std::nullopt, on_path, 0, acc);
+      // Older Orca layouts keep the object in a sub-model named by the item's p:path.
+      const std::optional<std::string> item_path = path_attr(item);
+      std::set<std::pair<std::string, std::string>> on_path{
+          {lstrip_slash(item_path.value_or("")), info.oid}};
+      walk(info.oid, xf, item_path, on_path, 0, acc);
       if (acc.lo)
         info.bbox = {{(*acc.lo)[0], (*acc.lo)[1], (*acc.hi)[0], (*acc.hi)[1], *acc.zmax}};
       out.push_back(std::move(info));
     });
   });
+  if (read_error) {
+    return fail(std::move(*read_error));
+  }
   return out;
 }
 
@@ -447,7 +463,7 @@ std::optional<double> parse_printable_height(const Json& cfg) {
   if (v.is_boolean()) return v.get<bool>() ? 1.0 : 0.0;
   if (v.is_string()) {
     // float(str) allows whitespace at both ends
-    std::string s = v.get_ref<const std::string&>();
+    const std::string& s = v.get_ref<const std::string&>();
     size_t b = 0, e = s.size();
     while (b < e && is_py_ws(s[b])) ++b;
     while (e > b && is_py_ws(s[e - 1])) --e;
@@ -491,7 +507,9 @@ Result<std::optional<Memberships>> plate_memberships(const std::optional<std::st
       std::string core = s.substr(b, e - b);
       if (!core.empty() && core[0] == '+') core = core.substr(1);
       if (core.empty() || !all_ascii_digits(core)) {
-        if (!err) err = fail(ErrKind::Parse, "instance_id not an integer: " + s);
+        if (!err) {
+          err = fail(u1c::ErrorCode::Invalid3mfReference, "instance_id not an integer: " + s);
+        }
         return;
       }
       long long iv = 0;
@@ -507,10 +525,11 @@ Result<std::optional<Memberships>> plate_memberships(const std::optional<std::st
   return std::optional<Memberships>{std::move(out)};
 }
 
-Result<std::pair<std::string, Json>> relocate_plates(const std::string& model_xml,
-                                                     const std::optional<Bed>& src_bed,
-                                                     const Bed& dst_bed, const Loader& loader,
-                                                     const std::optional<Memberships>& memberships) {
+namespace {
+
+Result<Placement> analyze_item_placement(const std::vector<ItemInfo>& items, const std::optional<Bed>& src_bed,
+                                         const Bed& dst_bed, const std::optional<Memberships>& memberships) {
+  Placement placement;
   Json info = Json::object();
   info["bed"] = Json::array({fmt::round3(dst_bed[0]), fmt::round3(dst_bed[1]),
                              fmt::round3(dst_bed[2]), fmt::round3(dst_bed[3])});
@@ -518,22 +537,10 @@ Result<std::pair<std::string, Json>> relocate_plates(const std::string& model_xm
   info["overflow"] = false;
   info["outside"] = 0;
 
-  // Root-file parsing comes first: illegal XML / no root -> coarse-signal
-  // degradation (note, coordinates as-is); bad vertices -> Parse failure
-  // propagates (the same failure in referenced files degrades to an empty
-  // table inside item_bboxes)
-  pugi::xml_document doc;
-  pugi::xml_node root;
-  if (!doc.load_string(model_xml.c_str()) || (root = doc.document_element()).empty()) {
-    info["note"] = "failed to parse 3dmodel.model, coordinates kept as-is";
-    return std::make_pair(model_xml, std::move(info));
-  }
-  Result<ObjMap> root_objs = parse_objects(root);
-  if (!root_objs) return fail(root_objs.error());
-  std::vector<ItemInfo> items = item_bboxes(root, loader, std::move(root_objs.value()));
   if (items.empty()) {
     info["note"] = "no build item, coordinates kept as-is";
-    return std::make_pair(model_xml, std::move(info));
+    placement.info = std::move(info);
+    return placement;
   }
   std::vector<std::optional<std::array<double, 5>>> bboxes;
   bboxes.reserve(items.size());
@@ -647,6 +654,7 @@ Result<std::pair<std::string, Json>> relocate_plates(const std::string& model_xm
 
     // Source relative positions -> grid order: row-major (ascending y is row 0; within a row, ascending x)
     std::vector<std::array<double, 2>> anchors;
+    anchors.reserve(groups.size());
     for (const auto& g : groups) anchors.push_back({(g[0] + g[2]) / 2, (g[1] + g[3]) / 2});
     if (src_bed) {
       std::array<double, 2> pitch{((*src_bed)[2] - (*src_bed)[0]) * (1 + kPlateGapRatio),
@@ -698,6 +706,19 @@ Result<std::pair<std::string, Json>> relocate_plates(const std::string& model_xm
       bbox = Json::array({fmt::round3(u[0]), fmt::round3(u[1]), fmt::round3(u[2]), fmt::round3(u[3])});
     }
     deltas[gi] = {dx, dy};
+    {
+      // Source grid origin minus target grid origin; zero when unknown or the plate is empty.
+      std::array<double, 2> shift{0.0, 0.0};
+      if (src_bed && u[0] != kInf) {
+        const double src_pitch_x = ((*src_bed)[2] - (*src_bed)[0]) * (1 + kPlateGapRatio);
+        const double src_pitch_y = ((*src_bed)[3] - (*src_bed)[1]) * (1 + kPlateGapRatio);
+        const long long src_col = plate_ids ? gi % cols : col[gi];
+        const long long src_row = plate_ids ? gi / cols : row[gi];
+        shift[0] = src_col * src_pitch_x - tc * pitch_d[0];
+        shift[1] = tr * pitch_d[1] - src_row * src_pitch_y;
+      }
+      placement.plate_grid_shifts.push_back(shift);
+    }
     // Source plate ordinal (for wipe-tower-style per-plate array migration):
     // the authoritative path takes the plate id directly; the clustering path
     // derives it from the source grid
@@ -751,17 +772,40 @@ Result<std::pair<std::string, Json>> relocate_plates(const std::string& model_xm
                                         fmt::round3(area[2]), fmt::round3(area[3])});
   }
 
-  // Transform surgery: only items inside the <build> region are modified
-  // (component/assemble transforms untouched). Per-item delta: item_group hit
-  // (on-plate) or the off-plate relayout table; nullopt = untouched
-  auto delta_of = [&](size_t idx) -> std::optional<std::pair<double, double>> {
-    if (idx < item_group.size() && item_group[idx]) {
-      const auto& d = deltas[*item_group[idx]];
-      return std::make_pair(d.first, d.second);
+  placement.item_deltas.resize(item_group.size());
+  for (size_t i = 0; i < item_group.size(); ++i) {
+    if (item_group[i]) {
+      placement.item_deltas[i] = deltas[*item_group[i]];
+    } else if (auto it = outside_deltas.find(static_cast<int>(i)); it != outside_deltas.end()) {
+      placement.item_deltas[i] = it->second;
     }
-    auto it = outside_deltas.find(static_cast<int>(idx));
-    if (it != outside_deltas.end()) return it->second;
-    return std::nullopt;
+  }
+  int moved = 0;
+  for (const auto& p : info["plates"]) {
+    const auto& d = p["delta"];
+    if (!(d[0].get<double>() == 0.0 && d[1].get<double>() == 0.0)) {
+      ++moved;
+    }
+  }
+  std::string note = std::to_string(info["plates"].size()) + " plate groups, " + std::to_string(bboxes.size()) +
+                     " instances, " + std::to_string(moved) + " plates translated/clamped into the U1 bed";
+  if (!outside_deltas.empty()) {
+    note += "; " + std::to_string(outside_deltas.size()) + " off-plate instances consolidated below the last plate";
+  }
+  if (info["overflow"].get<bool>()) {
+    note += "; some models still exceed the bed range, please adjust or scale manually";
+  }
+  info["note"] = note;
+  placement.info = std::move(info);
+  return placement;
+}
+
+std::string apply_placement_root(const std::string& model_xml, const Placement& placement, const pugi::xml_node& root) {
+  if (placement.item_deltas.empty()) {
+    return model_xml;
+  }
+  const auto delta_of = [&](size_t idx) -> std::optional<std::pair<double, double>> {
+    return idx < placement.item_deltas.size() ? placement.item_deltas[idx] : std::nullopt;
   };
   auto shift_tag = [&](const std::string& tag, size_t idx) -> std::string {
     auto d = delta_of(idx);
@@ -889,21 +933,74 @@ Result<std::pair<std::string, Json>> relocate_plates(const std::string& model_xm
     }
   }
 
-  int moved = 0;
-  for (const auto& p : info["plates"]) {
-    const auto& d = p["delta"];
-    if (!(d[0].get<double>() == 0.0 && d[1].get<double>() == 0.0)) ++moved;
+  return new_xml;
+}
+
+Result<Placement> analyze_placement_root(const pugi::xml_node& root, const std::optional<Bed>& src_bed,
+                                         const Bed& dst_bed, const ModelReader& reader,
+                                         const std::optional<Memberships>& memberships) {
+  if (root.empty()) {
+    auto result = analyze_item_placement({}, src_bed, dst_bed, memberships);
+    if (result) {
+      result.value().info["note"] = "failed to parse 3dmodel.model, coordinates kept as-is";
+    }
+    return result;
   }
-  std::string note = std::to_string(info["plates"].size()) + " plate groups, " +
-                     std::to_string(bboxes.size()) + " instances, " + std::to_string(moved) +
-                     " plates translated/clamped into the U1 bed";
-  if (!outside_deltas.empty())
-    note += "; " + std::to_string(outside_deltas.size()) +
-            " off-plate instances consolidated below the last plate";
-  if (info["overflow"].get<bool>())
-    note += "; some models still exceed the bed range, please adjust or scale manually";
-  info["note"] = note;
-  return std::make_pair(std::move(new_xml), std::move(info));
+  auto objects = parse_objects(root);
+  if (!objects) {
+    return fail(objects.error());
+  }
+  auto items = item_bboxes(root, reader, std::move(objects.value()));
+  if (!items) {
+    return fail(items.error());
+  }
+  return analyze_item_placement(items.value(), src_bed, dst_bed, memberships);
+}
+
+}  // namespace
+
+Result<Placement> analyze_bounds(const std::vector<InstanceBounds>& instances, const std::optional<Bed>& src_bed,
+                                 const Bed& dst_bed, const std::optional<Memberships>& memberships) {
+  std::vector<ItemInfo> items;
+  items.reserve(instances.size());
+  for (const auto& instance : instances) {
+    if (instance.bounds) {
+      const auto& b = *instance.bounds;
+      for (double value : b) {
+        if (!std::isfinite(value)) {
+          return fail(ErrorCode::InvalidGeometry, "non-finite instance bounds");
+        }
+      }
+      if (b[0] > b[2] || b[1] > b[3]) {
+        return fail(ErrorCode::InvalidGeometry, "inverted instance bounds");
+      }
+    }
+    items.push_back({instance.object_id, instance.bounds});
+  }
+  return analyze_item_placement(items, src_bed, dst_bed, memberships);
+}
+
+Result<std::pair<std::string, Json>> relocate_plates(const std::string& model_xml, const std::optional<Bed>& src_bed,
+                                                     const Bed& dst_bed, const Loader& loader,
+                                                     const std::optional<Memberships>& memberships,
+                                                     std::vector<std::array<double, 2>>* plate_grid_shifts) {
+  std::optional<std::string> buffer;
+  const ModelReader reader = [&](std::string_view path) -> Result<std::string_view> {
+    buffer = loader ? loader(std::string(path)) : std::nullopt;
+    return buffer ? std::string_view(buffer->c_str()) : std::string_view{};
+  };
+  pugi::xml_document doc;
+  const auto root = doc.load_string(model_xml.c_str()) ? doc.document_element() : pugi::xml_node{};
+  auto analyzed = analyze_placement_root(root, src_bed, dst_bed, reader, memberships);
+  if (!analyzed) {
+    return fail(analyzed.error());
+  }
+  auto& placement = analyzed.value();
+  if (plate_grid_shifts) {
+    plate_grid_shifts->insert(plate_grid_shifts->end(), placement.plate_grid_shifts.begin(),
+                              placement.plate_grid_shifts.end());
+  }
+  return std::make_pair(apply_placement_root(model_xml, placement, root), std::move(placement.info));
 }
 
 }  // namespace u1c::geo

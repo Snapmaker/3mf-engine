@@ -6,12 +6,7 @@
 #include <optional>
 #include <string>
 
-#include <fcntl.h>
-#include <io.h>
-
-#define WIN32_LEAN_AND_MEAN
-#define NOMINMAX
-#include <windows.h>
+#include "platform.h"
 
 #include "base/labels.h"
 #include "components/config_modifier/filament.h"
@@ -30,18 +25,8 @@
 
 namespace {
 
-std::string exe_dir() {
-  char buf[1024];
-  DWORD n = GetModuleFileNameA(nullptr, buf, sizeof buf);
-  std::string exe(buf, n);
-  size_t pos = exe.find_last_of("\\/");
-  return pos == std::string::npos ? std::string(".") : exe.substr(0, pos);
-}
-
-bool has_dir(const std::string& p) {
-  DWORD a = GetFileAttributesA(p.c_str());
-  return a != INVALID_FILE_ATTRIBUTES && (a & FILE_ATTRIBUTE_DIRECTORY) != 0;
-}
+using u1c::test::exe_dir;
+using u1c::test::has_dir;
 
 std::string exe_asset_root() {
   // Two-hop probe: bin/.. with rules/ = standalone repo root; otherwise
@@ -109,7 +94,10 @@ int run_craft(const char* src_path, const char* tpl_path) {
   auto source = u1c::Json::parse(s_text);
   auto tmpl = u1c::Json::parse(t_text);
   auto rules_r = u1c::load_rules();
-  if (!rules_r) throw rules_r.error();  // reported by main's catch
+  if (!rules_r) {
+    std::fprintf(stderr, "%s\n", rules_r.error().message().c_str());
+    return 1;
+  }
   auto rules = std::move(rules_r.value());
   auto plan = u1c::collect_craft_keys(source, rules);
   for (const auto& ck : plan.keys)
@@ -120,7 +108,11 @@ int run_craft(const char* src_path, const char* tpl_path) {
     for (const auto& key : keys) std::printf("%s\n", esc("skip\t" + cat + "\t" + key).c_str());
   auto out = tmpl;
   auto diffs = u1c::migrate_craft(source, tmpl, out, plan);
-  for (const auto& d : diffs) {
+  if (!diffs) {
+    std::fprintf(stderr, "%s\n", diffs.error().message().c_str());
+    return 1;
+  }
+  for (const auto& d : diffs.value()) {
     // note contains newlines? No (repr already escaped) -- escape the whole line once more for uniformity
     std::printf("%s\n",
                 esc("diff\t" + d.field + "\t" + d.group + "\t" + d.action + "\t" + d.note +
@@ -139,7 +131,10 @@ int run_filament(const char* src_path, const char* tpl_path, const char* machine
   auto source = u1c::Json::parse(s_text);
   auto tmpl = u1c::Json::parse(t_text);
   auto rules_r = u1c::load_rules();
-  if (!rules_r) throw rules_r.error();  // reported by main's catch
+  if (!rules_r) {
+    std::fprintf(stderr, "%s\n", rules_r.error().message().c_str());
+    return 1;
+  }
   auto rules = std::move(rules_r.value());
   int target_m = 0;
   {
@@ -174,10 +169,11 @@ int run_filament(const char* src_path, const char* tpl_path, const char* machine
   std::vector<std::string> warnings;
   auto out = tmpl;
   auto events = u1c::Json::array();
-  if (auto applied = u1c::fil::apply_filaments(out, plan, preset_ids, rules, tmpl, machine,
-                                               source, &warnings, events);
-      !applied)
-    throw applied.error();  // reported by main's catch
+  if (auto applied = u1c::fil::apply_filaments(out, plan, preset_ids, rules, tmpl, machine, source, &warnings, events);
+      !applied) {
+    std::fprintf(stderr, "%s\n", applied.error().message().c_str());
+    return 1;
+  }
   for (const auto& w : warnings) std::printf("%s\n", esc("warn\t" + w).c_str());
   std::printf("%s\n", esc("out\t" + u1c::fmt::json_dump_py(out)).c_str());
   std::printf("%s\n", esc("events\t" + u1c::fmt::json_dump_py(events)).c_str());
@@ -194,7 +190,10 @@ int run_platemem(const char* settings_path) {
     xml = text;
   }
   auto mem_r = u1c::geo::plate_memberships(xml);
-  if (!mem_r) throw mem_r.error();  // reported by main's catch
+  if (!mem_r) {
+    std::fprintf(stderr, "%s\n", mem_r.error().message().c_str());
+    return 1;
+  }
   auto mem = std::move(mem_r.value());
   if (!mem) {
     std::printf("none\n");
@@ -248,10 +247,16 @@ int run_geo(const char* model_path, const char* settings_path, const char* src_b
       return std::nullopt;
     };
   auto mem_r = u1c::geo::plate_memberships(settings);
-  if (!mem_r) throw mem_r.error();  // reported by main's catch
+  if (!mem_r) {
+    std::fprintf(stderr, "%s\n", mem_r.error().message().c_str());
+    return 1;
+  }
   auto geo_r = u1c::geo::relocate_plates(model_xml, src_bed, *dst_bed, loader,
                                          std::move(mem_r.value()));
-  if (!geo_r) throw geo_r.error();  // reported by main's catch
+  if (!geo_r) {
+    std::fprintf(stderr, "%s\n", geo_r.error().message().c_str());
+    return 1;
+  }
   auto [xml, info] = std::move(geo_r.value());
   // Separators stay literal (replay.py parses by key); the payload is escaped as a whole
   std::printf("xml\t%s\n", esc(xml).c_str());
@@ -263,14 +268,20 @@ int run(int argc, char** argv) {
   const std::string mode = argv[1];
   if (mode == "entries") {
     auto doc_r = u1c::ThreemfDoc::load(argv[2]);
-    if (!doc_r) throw doc_r.error();  // reported by main's catch
+    if (!doc_r) {
+      std::fprintf(stderr, "%s\n", doc_r.error().message().c_str());
+      return 1;
+    }
     auto doc = std::move(doc_r.value());
     for (const auto& [name, data] : doc.entries) std::printf("%s\t%zu\n", name.c_str(), data.size());
     return 0;
   }
   if (mode == "dumpall") {
     auto doc_r = u1c::ThreemfDoc::load(argv[2]);
-    if (!doc_r) throw doc_r.error();
+    if (!doc_r) {
+      std::fprintf(stderr, "%s\n", doc_r.error().message().c_str());
+      return 1;
+    }
     auto doc = std::move(doc_r.value());
     for (const auto& [name, data] : doc.entries) {
       std::string path = std::string(argv[3]) + "/" + name;
@@ -285,21 +296,30 @@ int run(int argc, char** argv) {
   }
   if (mode == "loadsave") {
     auto doc_r = u1c::ThreemfDoc::load(argv[2]);
-    if (!doc_r) throw doc_r.error();
+    if (!doc_r) {
+      std::fprintf(stderr, "%s\n", doc_r.error().message().c_str());
+      return 1;
+    }
     auto doc = std::move(doc_r.value());
-    if (u1c::Result<void> saved = doc.save(argv[3]); !saved) throw saved.error();
+    if (u1c::Result<void> saved = doc.save(argv[3]); !saved) {
+      std::fprintf(stderr, "%s\n", saved.error().message().c_str());
+      return 1;
+    }
     return 0;
   }
   if (mode == "err_entries") {
     if (auto r = u1c::ThreemfDoc::load(argv[2]); r)
       std::printf("OK\n");
     else
-      std::printf("ERR\t%d\t%s\n", static_cast<int>(r.error().kind), r.error().message.c_str());
+      std::printf("ERR\t%d\t%s\n", static_cast<int>(r.error().kind()), r.error().message().c_str());
     return 0;
   }
   if (mode == "rules_craft") {
     auto rules_r = u1c::load_rules();
-    if (!rules_r) throw rules_r.error();  // reported by main's catch
+    if (!rules_r) {
+      std::fprintf(stderr, "%s\n", rules_r.error().message().c_str());
+      return 1;
+    }
     auto rules = std::move(rules_r.value());
     for (const auto& r : rules.craft_fields)
       std::printf("%s\t%s\t%s\n", r.name.c_str(), r.action.c_str(), r.group.c_str());
@@ -307,51 +327,92 @@ int run(int argc, char** argv) {
   }
   if (mode == "type_map") {
     auto rules_r = u1c::load_rules();
-    if (!rules_r) throw rules_r.error();  // reported by main's catch
+    if (!rules_r) {
+      std::fprintf(stderr, "%s\n", rules_r.error().message().c_str());
+      return 1;
+    }
     auto rules = std::move(rules_r.value());
     std::printf("%s\n", rules.map_type(argv[2]).c_str());
     return 0;
   }
   if (mode == "filpres") {
-    for (const auto& p : u1c::presets::fil_presets())
-      std::printf("%s\t%s\t%s\t%s\n", p.id.c_str(), p.category.c_str(), p.filament_id.c_str(),
-                  p.summary().c_str());
+    auto presets = u1c::presets::fil_presets();
+    if (!presets) {
+      std::fprintf(stderr, "%s\n", presets.error().message().c_str());
+      return 1;
+    }
+    for (const auto& p : *presets.value()) {
+      std::printf("%s\t%s\t%s\t%s\n", p.id.c_str(), p.category.c_str(), p.filament_id.c_str(), p.summary().c_str());
+    }
     return 0;
   }
   if (mode == "filcat") {
     std::optional<std::string> printer;
     if (argc > 3) printer = argv[3];
-    for (const auto* p : u1c::presets::presets_for_category(argv[2], printer))
+    auto presets = u1c::presets::presets_for_category(argv[2], printer);
+    if (!presets) {
+      std::fprintf(stderr, "%s\n", presets.error().message().c_str());
+      return 1;
+    }
+    for (const auto* p : presets.value()) {
       std::printf("%s\n", p->id.c_str());
+    }
     return 0;
   }
   if (mode == "machines") {
-    for (const auto& v : u1c::mpres::variants())
-      std::printf("%s\t%s\t%s\t%s\n", v.id.c_str(), v.nozzle.c_str(), v.label.c_str(),
-                  v.default_print_profile.c_str());
+    auto variants = u1c::mpres::variants();
+    if (!variants) {
+      std::fprintf(stderr, "%s\n", variants.error().message().c_str());
+      return 1;
+    }
+    for (const auto& v : *variants.value()) {
+      std::printf("%s\t%s\t%s\t%s\n", v.id.c_str(), v.nozzle.c_str(), v.label.c_str(), v.default_print_profile.c_str());
+    }
     return 0;
   }
   if (mode == "variant_nozzles") {
-    for (const auto& n : u1c::mpres::variant_nozzles()) std::printf("%s ", n.c_str());
+    auto nozzles = u1c::mpres::variant_nozzles();
+    if (!nozzles) {
+      std::fprintf(stderr, "%s\n", nozzles.error().message().c_str());
+      return 1;
+    }
+    for (const auto& n : nozzles.value()) {
+      std::printf("%s ", n.c_str());
+    }
     std::printf("\n");
     return 0;
   }
   if (mode == "process") {
     const std::string printer = argc > 2 ? argv[2] : u1c::ppres::default_printer();
-    for (const auto& p : u1c::ppres::presets_for(printer))
-      std::printf("%s\t%s\t%s\t%s\n", p.id.c_str(), p.layer_height.c_str(), p.label.c_str(),
-                  p.summary().c_str());
+    auto presets = u1c::ppres::presets_for(printer);
+    if (!presets) {
+      std::fprintf(stderr, "%s\n", presets.error().message().c_str());
+      return 1;
+    }
+    for (const auto& p : *presets.value()) {
+      std::printf("%s\t%s\t%s\t%s\n", p.id.c_str(), p.layer_height.c_str(), p.label.c_str(), p.summary().c_str());
+    }
     return 0;
   }
   if (mode == "suggest") {
     std::string text;
     if (!u1c::fsio::read_file(argv[3], text)) return 1;
     auto cfg = u1c::Json::parse(text);
-    std::printf("%s\n", u1c::ppres::suggest_for(cfg, argv[2]).id.c_str());
+    auto preset = u1c::ppres::suggest_for(cfg, argv[2]);
+    if (!preset) {
+      std::fprintf(stderr, "%s\n", preset.error().message().c_str());
+      return 1;
+    }
+    std::printf("%s\n", preset.value()->id.c_str());
     return 0;
   }
   if (mode == "labels") {
-    std::printf("%s\n", u1c::display_label(argv[2]).c_str());
+    auto label = u1c::display_label(argv[2]);
+    if (!label) {
+      std::fprintf(stderr, "%s\n", label.error().message().c_str());
+      return 1;
+    }
+    std::printf("%s\n", label.value().c_str());
     return 0;
   }
   if (mode == "fmt") {
@@ -392,14 +453,11 @@ int run(int argc, char** argv) {
 }  // namespace
 
 int main(int argc, char** argv) {
-  _setmode(_fileno(stdout), _O_BINARY);
+  u1c::test::binary_stdout();
   if (argc < 2) return usage();
   try {
     u1c::init(exe_asset_root(), exe_presets_dir());
     return run(argc, argv);
-  } catch (const u1c::Error& e) {
-    std::fprintf(stderr, "u1c error(%d): %s\n", static_cast<int>(e.kind), e.message.c_str());
-    return 2;
   } catch (const std::exception& e) {
     std::fprintf(stderr, "std error: %s\n", e.what());
     return 3;

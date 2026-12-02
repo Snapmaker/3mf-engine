@@ -9,6 +9,7 @@
 #include <vector>
 
 #include "u1c/json.hpp"
+#include "u1c/result.hpp"
 
 namespace u1c::mpres {
 
@@ -32,21 +33,20 @@ struct MachinePreset {
 std::string norm_nozzle(std::string_view s);
 
 // Family nozzle variant table (snapshot order = sorted name order); built and validated on first call
-// (missing family variant / missing default variant → Error(Init))
-const std::vector<MachinePreset>& variants();
+// Missing family/default variants return Init failures.
+Result<const std::vector<MachinePreset>*> variants();
 
-const MachinePreset* lookup(const std::string& machine_id);
+Result<const MachinePreset*> lookup(const std::string& machine_id);
 
 // Available nozzle diameters (ascending numeric)
-std::vector<std::string> variant_nozzles();
+Result<std::vector<std::string>> variant_nozzles();
 
 // Full parameter set resolved from a machine preset's inherits chain (empty object for an unknown machine)
-Json resolved_config(const std::string& machine_id);
+Result<Json> resolved_config(const std::string& machine_id);
 
 // Nozzle diameter → machine variant: exact match; unknown diameter takes the nearest variant
 // (equidistant takes the smaller); empty/unparseable falls back to default 0.4 (with a warning)
-MachinePreset variant_for_nozzle(const std::string& nozzle,
-                                 std::vector<std::string>* warnings = nullptr);
+Result<MachinePreset> variant_for_nozzle(const std::string& nozzle, std::vector<std::string>* warnings = nullptr);
 
 // Source project config → nozzle diameter (normalized; returns '' when detection fails)
 std::string detect_nozzle(const Json& source_cfg, std::vector<std::string>* warnings = nullptr);

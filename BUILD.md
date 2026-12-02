@@ -5,16 +5,46 @@
 CMake ≥ 3.24, C++17, no other external dependencies (third-party code fully
 vendored).
 
+Native targets support Windows, macOS and Linux. The shared-library target
+remains `3mf_engine` on every platform; `U1C_BUILD_DLL` retains its existing
+name for compatibility.
+
+| Platform | Toolchain baseline | Shared-library filename |
+|---|---|---|
+| Windows | Visual Studio 2022, x64 | `3mf_engine.dll` |
+| macOS | Apple Clang with C++17, macOS 12+, Intel or Apple Silicon | `lib3mf_engine.dylib` |
+| Linux | GCC 11+ or Clang with a C++17 standard library | `lib3mf_engine.so` |
+
+Windows, from a Visual Studio developer shell:
+
 ```powershell
 cmake -S . -B build -A x64
 cmake --build build --config Release
 ```
 
+Linux or macOS:
+
+```sh
+cmake -S . -B build -DCMAKE_BUILD_TYPE=Release
+cmake --build build --parallel
+```
+
+For a macOS universal library, configure with
+`-DCMAKE_OSX_ARCHITECTURES="arm64;x86_64" -DCMAKE_OSX_DEPLOYMENT_TARGET=12.0`.
+The default architecture follows the selected toolchain. Floating-point option
+validation uses the classic locale and does not require floating-point
+`std::from_chars` support from libc++.
+
 - Standalone: test exes land in `bin/`, the static library in `build/lib/`;
 - When mounted by a host repo via `add_subdirectory`, no output directories
   are set; build products land at the location agreed by the mounting side;
 - Under MSVC: `/utf-8 /W4 /permissive- /wd4996` (see `u1c_target` in
-  `src/CMakeLists.txt`).
+  `src/CMakeLists.txt`);
+- Native static layers use position-independent code and propagate the
+  platform thread dependency, including when linked into a shared library;
+- Native exports use Windows export/calling-convention annotations or POSIX
+  symbol visibility. Hosts must use the same compiler, standard-library ABI
+  and runtime when calling the C++ `ThreemfEngine` interface.
 
 ## Preset Snapshot (Self-Test Prerequisite)
 
@@ -69,8 +99,8 @@ cmake --build build-mono --config Release --target 3mf_engine
   aggregate — the solution carries exactly one kernel project;
 - The layer source lists are shared between both shapes (`src/sources.cmake`);
 - `U1C_DLL_DEPLOY_DIR` (cache PATH): post-build copy destination for the dll
-  — hosts point it at their resources dir instead of wiring their own copy
-  target;
+  or native shared library. The destination directory is created if needed;
+  the same option accepts `.dll`, `.dylib`, and `.so` builds;
 - `U1C_BUILD_TESTS` is forced OFF and `U1C_BUILD_DLL` ON; not available under
   Emscripten (the WASM artifact needs the layered per-target `.a` outputs —
   the reason layered stays the default).
@@ -86,7 +116,7 @@ repo snapmaker-3mf-agent.
 
 ## C++ Host Integration
 
-Take three things: `include/u1c/` (7 public headers), the kernel static
+Take three things: `include/u1c/` (public headers), the kernel static
 library, and `third_party/nlohmann/json.hpp` (dependency of the public header
 `u1c/json.hpp`, keeping the headers self-contained). Link order (dependencies
 first):
@@ -104,6 +134,35 @@ At runtime, call `u1c::init(asset_root, presets_dir)` first — see README
 
 ## Testing
 
+CTest provides an asset-free platform suite and four conversion suites:
+
+```sh
+# No presets or template required; exercises paths, ZIP IO, numeric parsing,
+# shared-library exports, and the engine factory when enabled.
+ctest --test-dir build -C Release -L platform --output-on-failure
+
+# Requires consumer-supplied presets/, template/, and rules/orca_field_labels.json.
+ctest --test-dir build -C Release -L assets --output-on-failure
+```
+
+The conversion suites accept explicit asset locations through CMake:
+
+```sh
+cmake -S . -B build -DU1C_TEST_ASSET_ROOT=/absolute/assets \
+  -DU1C_TEST_PRESETS_DIR=/absolute/presets/snapmaker
+```
+
+CTest passes the native library path to the 3MF suite automatically when
+`U1C_BUILD_DLL=ON`. With `U1C_BUILD_DLL=OFF`, the same suites test static
+linking. `u1c_platform_tests` can also accept a separately built monolithic
+library: `bin/u1c_platform_tests /absolute/lib3mf_engine.so engine` (use the
+platform's filename). Omit `engine` when CONVERT is disabled.
+
+Run both layered and `-DU1C_MONOLITH=ON` builds on each target platform.
+Monolithic builds disable test compilation; reuse the layered build's platform
+and 3MF test executables to exercise the monolithic library. These commands
+describe the validation procedure, not a record of completed platform runs.
+
 4 framework-free assert-style exes (`tests/`), with automatic
 asset-root/presets-root detection: if `bin/..` contains `rules/`, it is the
 standalone repo root; otherwise `bin/../u1c-kernel` is tried (host-mounted
@@ -112,12 +171,25 @@ layout); presets are probed at `bin/../presets/snapmaker`. m2_dump
 by the host repo's `tests/replay.py` (this repo's exes land in the host's
 `bin/`).
 
+The 3MF executable also checks uncompressed document output against ZIP output,
+including binary entries, path filtering, migration fixtures, and concurrent calls.
+To exercise file, document, and entry APIs through the runtime-loaded `ThreemfEngine`, pass the
+asset root, preset root, and DLL path explicitly:
+
+```powershell
+bin\u1c_threemf_tests.exe "$PWD" "$PWD\presets\snapmaker" "$PWD\bin\3mf_engine.dll"
+```
+
+The shared library is optional for the regular test invocation. Build it with
+`cmake --build build --config Release --target 3mf_engine` before running the
+engine checks.
+
 ## Directory
 
 ```
 u1c-kernel/
 ├─ CMakeLists.txt        Root build (standalone detection / feature toggles / third_party mounting)
-├─ include/u1c/          Public headers (the only outward-facing surface; 7)
+├─ include/u1c/          Public headers (the only outward-facing surface)
 ├─ src/                  Pure C++ kernel (zero binding code; 9 self-managed targets, see src/CMakeLists.txt)
 │  ├─ base/              Asset surface (init/version) + 3mf container + labels
 │  ├─ util/              et/fmt/fsio/html/scan/text

@@ -253,8 +253,9 @@ struct SrcScene {
 
 // ---- Root model discovery (_rels/.rels → fallback conventional paths) -------------------------------
 
-Result<std::string> find_root_model(const ThreemfDoc& doc) {
-  if (const std::string* rels = doc.get_text("_rels/.rels")) {
+template <class HasEntry>
+Result<std::string> find_root_model(const std::string* rels, HasEntry has_entry) {
+  if (rels) {
     pugi::xml_document d;
     if (d.load_string(rels->c_str())) {
       std::optional<std::string> target;
@@ -264,17 +265,24 @@ Result<std::string> find_root_model(const ThreemfDoc& doc) {
         if (type.size() >= 8 && type.compare(type.size() - 8, 8, "/3dmodel") == 0)
           target = std::string(r.attribute("Target").value());
       });
+
       if (target && !target->empty()) {
         std::string raw = lstrip_slash(*target);
-        if (doc.has(raw)) return raw;
+        if (has_entry(raw)) {
+          return raw;
+        }
         std::string dec = percent_decode(raw);
-        if (dec != raw && doc.has(dec)) return dec;
+        if (dec != raw && has_entry(dec)) {
+          return dec;
+        }
         return raw;  // Neither is in the package: keep the original name; the later "3MF entry missing" error is the same either way
       }
     }
   }
-  if (doc.has(MODEL)) return std::string(MODEL);
-  return fail(ErrKind::Parse,
+  if (has_entry(MODEL)) {
+    return std::string(MODEL);
+  }
+  return fail(u1c::ErrorCode::Required3mfEntryMissing,
               "missing 3D model (no 3dmodel relationship and no 3D/3dmodel.model)");
 }
 
@@ -318,17 +326,23 @@ Result<GFile> parse_model_file(const ThreemfDoc& doc, const std::string& entry,
     std::string dec = percent_decode(entry);
     if (dec != entry) text = doc.get_text(dec);
   }
-  if (!text) return fail(ErrKind::Parse, "3MF entry missing: " + entry);
+  if (!text) {
+    return fail(u1c::ErrorCode::Required3mfEntryMissing, "3MF entry missing: " + entry);
+  }
   pugi::xml_document d;
-  if (!d.load_string(text->c_str()))
-    return fail(ErrKind::Parse, "failed to parse model XML: " + entry);
+  if (!d.load_string(text->c_str())) {
+    return fail(u1c::ErrorCode::MalformedInput, "failed to parse model XML: " + entry);
+  }
   pugi::xml_node root = d.document_element();
-  if (root.empty()) return fail(ErrKind::Parse, "model XML has no root element: " + entry);
+  if (root.empty()) {
+    return fail(u1c::ErrorCode::MalformedInput, "model XML has no root element: " + entry);
+  }
 
   GFile f;
   f.unit = attr_str(root, "unit").value_or("millimeter");
-  if (!known_unit(f.unit))
-    return fail(ErrKind::Parse, "unknown unit: " + f.unit + " (" + entry + ")");
+  if (!known_unit(f.unit)) {
+    return fail(u1c::ErrorCode::UnsupportedInputFeature, "unknown unit: " + f.unit + " (" + entry + ")");
+  }
   f.scale = unit_scale(f.unit);
   if (f.scale != 1.0)
     warnings.push_back("model file " + entry + " unit=" + f.unit + ", normalized to "
@@ -354,8 +368,8 @@ Result<GFile> parse_model_file(const ThreemfDoc& doc, const std::string& entry,
         auto x = presets::py_float(a.value());
         // Finiteness is checked after scaling (× factor can amplify to Inf)
         if (!x || !std::isfinite(*x * f.scale)) {
-          err = fail(ErrKind::Parse, "invalid vertex coordinate: " + std::string(a.value()) +
-                                         " (" + entry + " object " + *oid + ")");
+          err = fail(u1c::ErrorCode::InvalidGeometry,
+                     "invalid vertex coordinate: " + std::string(a.value()) + " (" + entry + " object " + *oid + ")");
           return;
         }
         c[i] = *x;
@@ -373,21 +387,20 @@ Result<GFile> parse_model_file(const ThreemfDoc& doc, const std::string& entry,
       for (int i = 0; i < 3; ++i) {
         pugi::xml_attribute a = t.attribute(kIdx[i]);
         if (a.empty()) {
-          err = fail(ErrKind::Parse, "triangle missing " + std::string(kIdx[i]) + " (" + entry +
-                                         " object " + *oid + ")");
+          err = fail(u1c::ErrorCode::InvalidGeometry,
+                     "triangle missing " + std::string(kIdx[i]) + " (" + entry + " object " + *oid + ")");
           return;
         }
         auto x = parse_index(a.value());
         if (!x) {
-          err = fail(ErrKind::Parse, "triangle " + std::string(kIdx[i]) + " invalid: " +
-                                         a.value() + " (" + entry + " object " + *oid + ")");
+          err = fail(u1c::ErrorCode::InvalidGeometry, "triangle " + std::string(kIdx[i]) + " invalid: " + a.value() +
+                                                          " (" + entry + " object " + *oid + ")");
           return;
         }
         if (static_cast<size_t>(*x) >= nv) {
-          err = fail(ErrKind::Parse,
-                     "triangle index out of range: " + std::string(kIdx[i]) + "=" + a.value() +
-                         " (vertex count " + std::to_string(nv) + ", " + entry + " object " +
-                         *oid + ")");
+          err = fail(u1c::ErrorCode::InvalidGeometry, "triangle index out of range: " + std::string(kIdx[i]) + "=" +
+                                                          a.value() + " (vertex count " + std::to_string(nv) + ", " +
+                                                          entry + " object " + *oid + ")");
           return;
         }
         tri[i] = *x;
@@ -406,23 +419,22 @@ Result<GFile> parse_model_file(const ThreemfDoc& doc, const std::string& entry,
       GComp comp;
       auto cid = attr_str(c, "objectid");
       if (!cid || cid->empty()) {
-        err = fail(ErrKind::Parse,
-                   "component missing objectid (" + entry + " object " + *oid + ")");
+        err =
+            fail(u1c::ErrorCode::Invalid3mfReference, "component missing objectid (" + entry + " object " + *oid + ")");
         return;
       }
       comp.objectid = *cid;
       auto tf = parse_tf12(c);
       if (!tf) {
-        err = fail(ErrKind::Parse,
-                   "invalid transform (must be 12 finite numbers) (" + entry + " object " +
-                       *oid + ")");
+        err = fail(u1c::ErrorCode::InvalidTransform,
+                   "invalid transform (must be 12 finite numbers) (" + entry + " object " + *oid + ")");
         return;
       }
       std::copy(tf->begin(), tf->end(), comp.m);
       for (int i = 9; i < 12; ++i) comp.m[i] *= f.scale;  // unit normalization touches only translation
       if (auto p = path_attr(c)) {
         if (has_dotdot_seg(*p)) {
-          err = fail(ErrKind::Parse, "illegal component reference path: " + *p);
+          err = fail(u1c::ErrorCode::Invalid3mfReference, "illegal component reference path: " + *p);
           return;
         }
         comp.path = resolve_model_path(entry, *p);
@@ -448,15 +460,15 @@ Result<GFile> parse_model_file(const ThreemfDoc& doc, const std::string& entry,
       if (!local || std::strcmp(local, "item") != 0) continue;
       auto oid = attr_str(it, "objectid");
       if (!oid || oid->empty()) {
-        err = fail(ErrKind::Parse, "build item missing objectid (" + entry + ")");
+        err = fail(u1c::ErrorCode::Invalid3mfReference, "build item missing objectid (" + entry + ")");
         return;
       }
       GItem gi;
       gi.objectid = *oid;
       auto tf = parse_tf12(it);
       if (!tf) {
-        err = fail(ErrKind::Parse, "build item transform invalid (must be 12 finite numbers) (" +
-                                       entry + " object " + *oid + ")");
+        err = fail(u1c::ErrorCode::InvalidTransform,
+                   "build item transform invalid (must be 12 finite numbers) (" + entry + " object " + *oid + ")");
         return;
       }
       std::copy(tf->begin(), tf->end(), gi.m);
@@ -505,47 +517,57 @@ Result<std::vector<FlatItem>> flatten_items(const ThreemfDoc& doc, SrcScene& sce
   size_t visits = 0;
   std::function<Result<void>(const std::string&, const std::string&, const double*, int,
                              std::set<std::pair<std::string, std::string>>&, FlatItem&)>
-      walk = [&](const std::string& file, const std::string& oid, const double world[12],
-                 int depth, std::set<std::pair<std::string, std::string>>& stack,
-                 FlatItem& fi) -> Result<void> {
-        if (depth > 64) return fail(ErrKind::Parse, "component nesting too deep (> 64)");
-        if (++visits > kMaxVisits)
-          return fail(ErrKind::Parse,
-                      "component expansion instance count exceeds cap (100000): reference graph too large");
-        Result<GFile*> fr = load_file(file);
-        if (!fr) return fail(fr.error());
-        auto oit = fr.value()->objects.find(oid);
-        visited.insert({file, oid});  // Any node passed through counts as referenced (containers count as reachable — criterion for the unreferenced tally)
-        if (oit == fr.value()->objects.end())
-          return fail(ErrKind::Parse, "references undefined object id=" + oid + " (" + file + ")");
-        const GObject& obj = oit->second;
-        if (obj.has_mesh) {  // mesh first (also the verdict for mesh+components violations)
-          if (obj.mesh.idx.empty())
-            return fail(ErrKind::Parse, "object id=" + oid + " (" + file + ") has no triangles");
-          PartRef p;
-          p.file = file;
-          p.oid = oid;
-          std::memcpy(p.world, world, sizeof p.world);
-          fi.parts.push_back(std::move(p));
-          return {};
-        }
-        if (obj.comps.empty())
-          return fail(ErrKind::Parse,
-                      "object id=" + oid + " (" + file + ") has neither mesh nor components");
-        for (const GComp& c : obj.comps) {
-          std::string nf = c.path.empty() ? file : c.path;  // c.path is already resolved to a zip entry name
-          if (stack.count({nf, c.objectid}))
-            return fail(ErrKind::Parse,
-                        "component cycle: object id=" + c.objectid + " (" + nf + ")");
-          double next[12];
-          mul12(c.m, world, next);  // this level's own · ancestors (row vector)
-          stack.insert({nf, c.objectid});
-          Result<void> ok = walk(nf, c.objectid, next, depth + 1, stack, fi);
-          stack.erase({nf, c.objectid});
-          if (!ok) return fail(ok.error());
-        }
-        return {};
-      };
+      walk = [&](const std::string& file, const std::string& oid, const double world[12], int depth,
+                 std::set<std::pair<std::string, std::string>>& stack, FlatItem& fi) -> Result<void> {
+    if (depth > 64) {
+      return fail(u1c::ErrorCode::SceneLimitExceeded, "component nesting too deep (> 64)");
+    }
+    if (++visits > kMaxVisits) {
+      return fail(u1c::ErrorCode::SceneLimitExceeded,
+                  "component expansion instance count exceeds cap (100000): reference graph too large");
+    }
+    Result<GFile*> fr = load_file(file);
+    if (!fr) {
+      return fail(fr.error());
+    }
+    auto oit = fr.value()->objects.find(oid);
+    visited.insert(
+        {file,
+         oid});  // Any node passed through counts as referenced (containers count as reachable — criterion for the unreferenced tally)
+    if (oit == fr.value()->objects.end()) {
+      return fail(u1c::ErrorCode::Invalid3mfReference, "references undefined object id=" + oid + " (" + file + ")");
+    }
+    const GObject& obj = oit->second;
+    if (obj.has_mesh) {  // mesh first (also the verdict for mesh+components violations)
+      if (obj.mesh.idx.empty()) {
+        return fail(u1c::ErrorCode::EmptyModel, "object id=" + oid + " (" + file + ") has no triangles");
+      }
+      PartRef p;
+      p.file = file;
+      p.oid = oid;
+      std::memcpy(p.world, world, sizeof p.world);
+      fi.parts.push_back(std::move(p));
+      return {};
+    }
+    if (obj.comps.empty()) {
+      return fail(u1c::ErrorCode::EmptyModel, "object id=" + oid + " (" + file + ") has neither mesh nor components");
+    }
+    for (const GComp& c : obj.comps) {
+      std::string nf = c.path.empty() ? file : c.path;  // c.path is already resolved to a zip entry name
+      if (stack.count({nf, c.objectid})) {
+        return fail(u1c::ErrorCode::Cyclic3mfReference, "component cycle: object id=" + c.objectid + " (" + nf + ")");
+      }
+      double next[12];
+      mul12(c.m, world, next);  // this level's own · ancestors (row vector)
+      stack.insert({nf, c.objectid});
+      Result<void> ok = walk(nf, c.objectid, next, depth + 1, stack, fi);
+      stack.erase({nf, c.objectid});
+      if (!ok) {
+        return fail(ok.error());
+      }
+    }
+    return {};
+  };
 
   for (const GItem& it : rf.items) {
     if (!it.printable) {
@@ -560,8 +582,9 @@ Result<std::vector<FlatItem>> flatten_items(const ThreemfDoc& doc, SrcScene& sce
     if (!ok) return fail(ok.error());
     if (!fi.parts.empty()) flat.push_back(std::move(fi));
   }
-  if (flat.empty())
-    return fail(ErrKind::Parse, "3MF build has no items (nothing to convert)");
+  if (flat.empty()) {
+    return fail(u1c::ErrorCode::EmptyModel, "3MF build has no items (nothing to convert)");
+  }
   return flat;
 }
 
@@ -603,27 +626,40 @@ std::string unique_name(const std::string& base, std::set<std::string>& used) {
 Result<Settings> map_settings(const ThreemfOptions& req) {
   Settings st;  // Defaults: nozzle 0.4 / Generic PLA / 0.20mm Standard follows the machine
   if (req.machine_id) {
-    const mpres::MachinePreset* p = mpres::lookup(*req.machine_id);
+    auto p_result = mpres::lookup(*req.machine_id);
+    if (!p_result) {
+      return fail(p_result.error());
+    }
+    const mpres::MachinePreset* p = p_result.value();
     if (!p) {
       std::string nozzles;
-      for (const std::string& n : mpres::variant_nozzles())
+      auto options_result_1 = mpres::variant_nozzles();
+      if (!options_result_1) {
+        return fail(options_result_1.error());
+      }
+      for (const std::string& n : options_result_1.value()) {
         nozzles += (nozzles.empty() ? "" : " / ") + n;
-      return fail(ErrKind::InvalidArgument, "unknown machine: " + *req.machine_id +
-                                                " (options: " + nozzles + ")");
+      }
+      return fail(u1c::ErrorCode::UnknownMachine,
+                  "unknown machine: " + *req.machine_id + " (options: " + nozzles + ")");
     }
     st.nozzle = p->nozzle;
   }
   if (req.process_preset) st.process_preset = *req.process_preset;
-  if (req.filament_overrides)
-    return fail(ErrKind::InvalidArgument,
+  if (req.process_config) {
+    st.process_config = *req.process_config;
+  }
+  if (req.filament_overrides) {
+    return fail(u1c::ErrorCode::InvalidFilamentAssignment,
                 "generic 3MF has no source-project filament slots; filament_overrides is unavailable");
+  }
   if (req.filament_presets) {
     const Json& a = *req.filament_presets;
-    if (!a.is_array() || a.size() != 1 || !a[0].is_string() ||
-        a[0].get_ref<const std::string&>().empty())
-      return fail(ErrKind::InvalidArgument,
+    if (!a.is_array() || a.size() != 1 || !a[0].is_string() || a[0].get_ref<const std::string&>().empty()) {
+      return fail(u1c::ErrorCode::InvalidFilamentAssignment,
                   "generic 3MF path: filament_presets accepts only a single filament preset "
                   "(output slots take the preset uniformly from geometry)");
+    }
     st.filament_preset = a[0].get_ref<const std::string&>();
   }
   // Fully table-driven pass-through overrides: same table, same function,
@@ -645,23 +681,25 @@ Result<Settings> map_settings(const ThreemfOptions& req) {
       const std::string& val = f.value().value.get_ref<const std::string&>();
       const std::string& r = f.value().role;
       if (r == "nozzle") {
-        if (req.machine_id)
-          return fail(ErrKind::InvalidArgument,
+        if (req.machine_id) {
+          return fail(u1c::ErrorCode::ConflictingOptions,
                       "manifest settings.nozzle: duplicated with request field machine_id");
+        }
         st.nozzle = val;
       } else if (r == "process_preset") {
-        if (req.process_preset)
-          return fail(ErrKind::InvalidArgument,
+        if (req.process_preset) {
+          return fail(u1c::ErrorCode::ConflictingOptions,
                       "manifest settings.process_preset: duplicated with request field process_preset");
+        }
         st.process_preset = val;
       } else if (r == "filament_preset") {
-        if (req.filament_presets)
-          return fail(ErrKind::InvalidArgument,
+        if (req.filament_presets) {
+          return fail(u1c::ErrorCode::ConflictingOptions,
                       "manifest settings.filament_preset: duplicated with request field filament_presets");
+        }
         st.filament_preset = val;
       } else {  // table/code version mismatch (same message as parse_settings)
-        return fail(ErrKind::InvalidArgument,
-                    "manifest settings." + it.key() + ": unknown slot " + r);
+        return fail(u1c::ErrorCode::UnknownOption, "manifest settings." + it.key() + ": unknown slot " + r);
       }
     }
   }
@@ -728,9 +766,10 @@ Result<Layout> build_layout(const SrcScene& scene, const std::vector<FlatItem>& 
     mm.pos.reserve(gm.pos.size());
     for (double v : gm.pos) {
       float f = static_cast<float>(v);
-      if (!std::isfinite(f))
-        return fail(ErrKind::Parse, "vertex coordinate out of float range: " + fmt::g(v) +
-                                        " (" + keys[i].first + " object " + keys[i].second + ")");
+      if (!std::isfinite(f)) {
+        return fail(u1c::ErrorCode::InvalidGeometry, "vertex coordinate out of float range: " + fmt::g(v) + " (" +
+                                                         keys[i].first + " object " + keys[i].second + ")");
+      }
       mm.pos.push_back(f);
     }
     mm.idx.reserve(gm.idx.size());
@@ -746,9 +785,10 @@ Result<Layout> build_layout(const SrcScene& scene, const std::vector<FlatItem>& 
         ++lay.dropped[i];  // into the report (models[].dropped_degenerate); vertex count not needed
       }
     }
-    if (kept == 0)
-      return fail(ErrKind::Parse, "object id=" + keys[i].second + " (" + keys[i].first +
-                                      ") has no valid triangles (all degenerate)");
+    if (kept == 0) {
+      return fail(u1c::ErrorCode::EmptyModel,
+                  "object id=" + keys[i].second + " (" + keys[i].first + ") has no valid triangles (all degenerate)");
+    }
   }
 
   // Per-item placement: a single part with a single global instance → a
@@ -792,13 +832,13 @@ Result<Layout> build_layout(const SrcScene& scene, const std::vector<FlatItem>& 
 
 }  // namespace
 
-Result<Json> convert_generic(const ThreemfOptions& req, ThreemfDoc doc, const std::string& out_path,
-                             std::vector<uint8_t>* out_buf) {
+Result<Json> convert_generic(const ThreemfOptions& req, const ThreemfDoc& doc, const ThreemfOutput& output) {
   std::vector<std::string> warnings;
   if (req.conversion_mode != CraftMode::System)
     warnings.push_back("conversion_mode has no effect on a generic 3MF (source has no process settings)");
   SrcScene scene;
-  Result<std::string> root_r = find_root_model(doc);
+  Result<std::string> root_r =
+      find_root_model(doc.get_text("_rels/.rels"), [&](const std::string& name) { return doc.has(name); });
   if (!root_r) return fail(root_r.error());
   scene.root = std::move(root_r.value());
 
@@ -837,9 +877,7 @@ Result<Json> convert_generic(const ThreemfOptions& req, ThreemfDoc doc, const st
     p.dropped_degenerate = lay.dropped[i];
     return p;
   };
-  Result<Json> rep =
-      assemble(lay.sc, out_path, load_mesh, std::string(), out_buf,
-               req.template_path, req.rules_path);
+  Result<Json> rep = assemble(lay.sc, output, load_mesh, std::string(), req.template_path, req.rules_path);
   if (!rep) return fail(rep.error());
   // Appended at the tail: parse warnings merged in + mode marker (the host
   // discriminates on the mode key; the migration report lacks this key; the
@@ -852,13 +890,154 @@ Result<Json> convert_generic(const ThreemfOptions& req, ThreemfDoc doc, const st
 
 }  // namespace u1c::conv::detail
 
+namespace u1c::conv::detail {
+namespace {
+
+/** @return Whether project settings identify a legacy Snapmaker producer. */
+bool legacy_snapmaker(const Json& config) {
+  const auto printer = config.find("printer_model");
+  const auto mixed = config.find("mixed_filament_definitions");
+  const auto colour = config.find("filament_colour_mode");
+  return printer != config.end() && printer->is_string() && printer->get<std::string>().rfind("Snapmaker ", 0) == 0 &&
+         mixed != config.end() && mixed->is_string() && colour != config.end() && colour->is_array();
+}
+
+/** @return Legacy Snapmaker identification from a project settings entry. */
+Result<bool> infer_legacy_snapmaker(std::string_view settings) {
+  const auto config = Json::parse(settings, nullptr, false);
+  if (config.is_discarded()) {
+    return fail(ErrorCode::MalformedInput, std::string("entry ") + PROJECT_SETTINGS + " is not valid JSON");
+  }
+  return legacy_snapmaker(config);
+}
+
+/** @return Source producer identified from root model metadata and optional legacy settings. */
+template <class InferLegacy>
+Result<ThreemfProbe> probe_model_bytes(std::string_view model, SourceForm form, InferLegacy infer_legacy) {
+  ThreemfProbe probe;
+  probe.form = form;
+  pugi::xml_document xml;
+  if (!xml.load_buffer(model.data(), model.size())) {
+    return fail(u1c::ErrorCode::MalformedInput, "invalid 3MF root model XML");
+  }
+
+  bool orca = false;
+  for (auto node : xml.document_element().children()) {
+    const char* name = node.name();
+    const char* colon = std::strrchr(name, ':');
+    if (std::strcmp(colon ? colon + 1 : name, "metadata") != 0) {
+      continue;
+    }
+    const std::string key = node.attribute("name").value();
+    if (key == "Application") {
+      probe.application = text::py_strip(node.child_value());
+    } else if (key == "OrcaSlicer") {
+      orca = true;
+    }
+  }
+
+  const auto starts = [&](const char* prefix) { return probe.application.rfind(prefix, 0) == 0; };
+  if (starts("Snapmaker_Orca-")) {
+    probe.slicer = SourceSlicer::SnapmakerOrca;
+  } else if (starts("Creality_Print")) {
+    probe.slicer = SourceSlicer::Creality;
+  } else if (starts("OrcaSlicer-") || orca) {
+    probe.slicer = SourceSlicer::OrcaSlicer;
+  } else if (starts("BambuStudio-")) {
+    probe.slicer = SourceSlicer::BambuStudio;
+
+    if (probe.form == SourceForm::Project) {
+      auto inferred = infer_legacy();
+      if (!inferred) {
+        return fail(inferred.error());
+      }
+      if (inferred.value()) {
+        probe.slicer = SourceSlicer::SnapmakerOrca;
+        probe.slicer_inferred = true;
+      }
+    }
+  }
+  return probe;
+}
+
+/** @brief Classify a 3MF using entry names and the metadata read from them. */
+template <class HasEntry, class ReadEntry>
+Result<ThreemfProbe> probe_entries(HasEntry has_entry, ReadEntry read_entry) {
+  return guarded([&]() -> Result<ThreemfProbe> {
+    const auto form = has_entry(PROJECT_SETTINGS) ? SourceForm::Project : SourceForm::GenericModel;
+
+    auto rels = read_entry("_rels/.rels");
+    if (!rels) {
+      return fail(rels.error());
+    }
+    auto root = find_root_model(rels.value(), has_entry);
+    if (!root) {
+      return fail(root.error());
+    }
+
+    auto model_entry = read_entry(root.value());
+    if (!model_entry) {
+      return fail(model_entry.error());
+    }
+    const auto* model = model_entry.value();
+    if (!model) {
+      return fail(u1c::ErrorCode::Required3mfEntryMissing, "3MF root model entry missing: " + root.value());
+    }
+
+    return probe_model_bytes(*model, form, [&]() -> Result<bool> {
+      auto settings = read_entry(PROJECT_SETTINGS);
+      if (!settings) {
+        return fail(settings.error());
+      }
+      return infer_legacy_snapmaker(*settings.value());
+    });
+  });
+}
+
+}  // namespace
+
+Result<ThreemfProbe> probe_project_model(std::string_view model, const Json& project_settings) {
+  return probe_model_bytes(model, SourceForm::Project,
+                           [&]() -> Result<bool> { return legacy_snapmaker(project_settings); });
+}
+
+Result<ThreemfProbe> probe_document(const ThreemfDoc& doc) {
+  return probe_entries([&](const std::string& name) { return doc.has(name); },
+                       [&](const std::string& name) -> Result<const std::string*> { return doc.get_text(name); });
+}
+
+}  // namespace u1c::conv::detail
+
 namespace u1c::conv {
 
-Result<SourceForm> probe_3mf(const std::string& path) {
-  return guarded([&]() -> Result<SourceForm> {
-    Result<ThreemfDoc> doc = ThreemfDoc::load_raw(path);
-    if (!doc) return fail(doc.error());
-    return doc.value().has(PROJECT_SETTINGS) ? SourceForm::Project : SourceForm::GenericModel;
+Result<ThreemfProbe> probe_project(std::string_view root_model, std::string_view project_settings) {
+  return guarded([&] {
+    return detail::probe_model_bytes(root_model, SourceForm::Project,
+                                     [&] { return detail::infer_legacy_snapmaker(project_settings); });
+  });
+}
+
+Result<ThreemfProbe> probe_3mf(const std::string& path) {
+  return guarded([&]() -> Result<ThreemfProbe> {
+    auto zip = ThreemfZipReader::open(path);
+    if (!zip) {
+      return fail(zip.error());
+    }
+    const auto& reader = zip.value();
+    const auto has_entry = [&](const std::string& name) { return reader.has(name); };
+    // A read's payload is valid until the next entry is requested.
+    std::string payload;
+    return detail::probe_entries(has_entry, [&](const std::string& name) -> Result<const std::string*> {
+      if (!has_entry(name)) {
+        return static_cast<const std::string*>(nullptr);
+      }
+      auto entry = reader.read(name);
+      if (!entry) {
+        return fail(entry.error());
+      }
+      payload = std::move(entry.value());
+      return &payload;
+    });
   });
 }
 
