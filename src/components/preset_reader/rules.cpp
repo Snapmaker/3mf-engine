@@ -146,6 +146,12 @@ Result<Rules> load_rules(const std::string& path) {
         rules.subtype_categories[kv.first.as<std::string>()] = kv.second.as<std::string>();
     YAML::Node fd = raw["filament_dynamic"];
     if (fd && fd.IsMap()) {
+      YAML::Node materials = fd["material_aliases"];
+      if (materials && materials.IsMap()) {
+        for (const auto& kv : materials) {
+          rules.material_aliases[canon_type(kv.first.as<std::string>())] = kv.second.as<std::string>();
+        }
+      }
       YAML::Node cp = fd["category_presets"];
       if (cp && cp.IsMap())
         for (const auto& kv : cp) rules.category_presets[kv.first.as<std::string>()] = kv.second.as<std::string>();

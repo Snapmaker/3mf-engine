@@ -154,8 +154,11 @@ This check applies to migrated source values, not explicit flat overrides.
 Hosts supplying the field table must refresh its bounds when parameter
 definitions change.
 
-Flow-dependent process fields can migrate into a single-value target preset.
-Targets with multiple flow values keep the entire baseline vector. Fields
+Flow-dependent process fields follow the target's effective `process_flow_support`
+declaration. A missing or empty declaration defaults to standard flow. With one
+effective mode, migration writes the source value even when the target field
+contains extra entries. With multiple declared modes, migration keeps the
+target baseline for that field. Fields
 that store per-nozzle values, tool indices, or calibration curves require
 field-specific handling to preserve their structure.
 
@@ -400,7 +403,11 @@ in this order: the same preset name across all compatible brands, Snapmaker with
 the same material name, the registered Snapmaker
 base family for the category, the registered Generic base family, then Generic
 PLA. Same-preset matching preserves the brand, ignores case and machine qualifiers
-after `@`, and reports tier 1. Category overrides disable both exact-name stages.
+after `@`, and reports tier 1. When neither exact name matches, a registered
+`filament_dynamic.material_aliases` entry selects a compatible grade at tier 1,
+checking Snapmaker before Generic. PLA Silk+ maps to PLA Silk, and Hyper PLA
+maps to PLA High Speed. Category overrides
+skip the name and alias stages. PCTG has its own category and Generic base family.
 Unknown subtypes retain their names for exact matching; unknown categories
 skip the two category stages. An unavailable compatible Generic PLA is an error.
 
@@ -410,6 +417,8 @@ category fallbacks. The previous `subtype_presets` replacements are no longer us
 Explicitly selected presets must also be compatible; they are not silently replaced.
 Each report's `filament_slots` includes `source_type`, normalized `source_name`,
 `selection` and `mapping_tier` (1–4 automatic, 0 manual). Fallbacks add warnings.
+Automatic substitutions report a lost support role or flame-retardant (FR) grade
+when the selected preset lacks that property.
 
 ## Mixed Filament Gradients
 

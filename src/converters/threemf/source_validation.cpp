@@ -122,6 +122,7 @@ int max_paint_state(std::string_view code) {
 struct Material {
   std::string base;
   std::string reinforcement;  // "cf", "gf" or empty
+  bool flame_retardant = false;
 };
 
 std::string lower(std::string_view text) {
@@ -132,7 +133,7 @@ std::string lower(std::string_view text) {
 
 /** @brief Splits "PETG-CF" style names; a trailing '+' is a grade of the same base. */
 Material parse_material(std::string_view type) {
-  std::string name = lower(type);
+  std::string name = lower(type.substr(0, type.find('@')));
   std::replace_if(name.begin(), name.end(), [](char c) { return c == ' ' || c == '_'; }, '-');
   Material material;
   size_t begin = 0;
@@ -146,6 +147,8 @@ Material parse_material(std::string_view type) {
       first = false;
     } else if (token == "cf" || token == "gf") {
       material.reinforcement = token;
+    } else if (token == "fr") {
+      material.flame_retardant = true;
     }
     begin = end + 1;
   }
@@ -154,13 +157,14 @@ Material parse_material(std::string_view type) {
 
 bool mentions_support(std::string_view name) { return lower(name).find("support") != std::string::npos; }
 
-std::string source_preset_name(const Json& source_cfg, int slot) {
-  auto names = source_cfg.find("filament_settings_id");
-  if (names == source_cfg.end()) return "";
-  if (names->is_string()) return slot == 0 ? names->get<std::string>() : "";
-  if (!names->is_array() || slot < 0 || static_cast<size_t>(slot) >= names->size()) return "";
-  const Json& name = (*names)[static_cast<size_t>(slot)];
-  return name.is_string() ? name.get<std::string>() : "";
+/** @return The support flag for the given physical slot in scalar or array form. */
+bool support_flag(const Json& cfg, size_t slot) {
+  auto it = cfg.find("filament_is_support");
+  if (it == cfg.end() || (it->is_array() ? slot >= it->size() : slot != 0)) {
+    return false;
+  }
+  const auto& value = it->is_array() ? (*it)[slot] : *it;
+  return value == "1" || value == 1 || value == true || value == "true";
 }
 
 int model_max_paint_state(std::string_view xml) {
@@ -243,15 +247,29 @@ Result<void> warn_material_substitutions(const std::vector<fil::SourceSlot>& slo
     const presets::FilamentPreset* preset = preset_result.value();
     if (!preset) continue;
     const std::string filament = "filament " + std::to_string(slots[i].index + 1);
-    const std::string source_name = source_preset_name(source_cfg, slots[i].index);
-    if (mentions_support(source_name) != mentions_support(preset->id)) {
-      warnings.push_back(filament + " (" + source_name + ") has no matching support preset; using " + preset->id +
-                         ", please review");
+    const auto& slot = slots[i];
+    const auto& source_name = slot.source_name.empty() ? slot.type_raw : slot.source_name;
+    const bool source_support = mentions_support(source_name) || support_flag(source_cfg, slot.index);
+    const bool target_support = mentions_support(preset->id) || support_flag(preset->config, 0);
+    if (source_support != target_support) {
+      if (source_support) {
+        warnings.push_back(filament + " (" + source_name + ") has no matching support preset; using " + preset->id +
+                           " as an ordinary filament. Review the support material before printing");
+      } else {
+        warnings.push_back(filament + " (" + source_name + ") maps to support preset " + preset->id +
+                           ", please review");
+      }
+    }
+    const Material from = parse_material(slot.type_raw);
+    const Material to = parse_material(preset->category);
+    if ((from.flame_retardant || parse_material(source_name).flame_retardant) &&
+        !(to.flame_retardant || parse_material(preset->id).flame_retardant)) {
+      warnings.push_back(filament + " (" + source_name + "): " + preset->id +
+                         " does not specify the source flame-retardant (FR) grade");
+    }
+    if (slot.type_raw.empty() || preset->category.empty() || source_support || target_support) {
       continue;
     }
-    if (slots[i].type_raw.empty() || preset->category.empty() || mentions_support(source_name)) continue;
-    const Material from = parse_material(slots[i].type_raw);
-    const Material to = parse_material(preset->category);
     if (from.base != to.base || from.reinforcement != to.reinforcement)
       warnings.push_back(filament + " (" + slots[i].type_raw + ") has no matching preset; using " + preset->id + " (" +
                          preset->category + "), please review");

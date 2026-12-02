@@ -689,6 +689,43 @@ void test_filament_mapping() {
   std::reverse(candidates.begin(), candidates.end());
   verify("mapping is independent of candidate order", "Snapmaker ABS @U1", "tier 2");
 
+  slot = analyze("PLA", "Bambu PLA Silk+ @System");
+  candidates = {candidate("Snapmaker PLA Silk @U1"), candidate("Snapmaker PLA Basic @U1")};
+  verify("mapping retains the Silk finish of Silk+", "Snapmaker PLA Silk @U1", "");
+  candidates.push_back(candidate("Snapmaker PLA Silk+ @U1"));
+  verify("mapping prefers the exact Silk+ grade over its alias", "Snapmaker PLA Silk+ @U1", "");
+  candidates.back().compatible_printers.clear();
+  candidates.front().compatible_printers.clear();
+  verify("mapping skips incompatible Silk grades", "Snapmaker PLA Basic @U1", "tier 2");
+
+  slot = analyze("PLA", "Hyper PLA @SPARKX i8 0.4 nozzle");
+  candidates = {candidate("Snapmaker PLA High Speed @U1", false), candidate("Generic PLA High Speed @U1"),
+                candidate("Snapmaker PLA Basic @U1")};
+  verify("Hyper PLA retains the compatible high-speed grade", "Generic PLA High Speed @U1", "");
+  candidates.front().compatible_printers = {machine};
+  verify("Hyper PLA prefers the compatible Snapmaker grade", "Snapmaker PLA High Speed @U1", "");
+  slot.category = "ABS";
+  candidates.push_back(candidate("Generic ABS @U1"));
+  verify("a category override skips the high-speed alias", "Generic ABS @U1", "tier 3");
+
+  slot = analyze("PA", "Bambu Support For PA/PET @BBL A1");
+  candidates = {candidate("Snapmaker Support For PLA @U1"), candidate("Generic Support For PA/PET @U1"),
+                candidate("Generic PA @U1")};
+  verify("PA/PET support keeps its dedicated grade when available", "Generic Support For PA/PET @U1", "");
+  candidates[1].compatible_printers.clear();
+  verify("PA/PET support avoids incompatible support grades", "Generic PA @U1", "tier 3");
+
+  slot = analyze("ABS", "Bambu ABS-FR @Source Printer");
+  candidates = {candidate("Generic ABS-FR @U1"), candidate("Snapmaker ABS @U1")};
+  verify("ABS-FR retains a compatible Generic FR grade", "Generic ABS-FR @U1", "");
+
+  slot = analyze("PCTG", "3D-Fuel Pro PCTG Matte @System");
+  check(slot.category == "PCTG", "mapping recognizes PCTG Matte as PCTG");
+  candidates = {candidate("Generic PC @U1"), candidate("Generic PCTG @U1"), candidate("Generic PLA @U1")};
+  verify("mapping keeps the PCTG base material", "Generic PCTG @U1", "tier 3");
+  candidates[1].compatible_printers.clear();
+  verify("mapping reports missing compatible PCTG", "Generic PLA @U1", "tier 4");
+
   slot = analyze("PLA", "  gEnErIc PLA @Source Printer  ");
   candidates = {candidate("Snapmaker PLA @U1"), candidate("Snapmaker PLA Basic @U1"),
                 candidate("Generic PLA @U1 0.4 nozzle", false), candidate("Generic PLA @U1 0.6 nozzle")};
@@ -1388,7 +1425,7 @@ int main(int argc, char** argv) {
     u1c::Json speed_options = {{"conversion_mode", "modified"},
                                {"process_config",
                                 {{"process_flow_support", u1c::Json::array({"standard"})},
-                                 {"support_speed", u1c::Json::array({"150"})},
+                                 {"support_speed", u1c::Json::array({"150", "150"})},
                                  {"support_interface_speed", u1c::Json::array({"80"})},
                                  {"slow_down_layers", u1c::Json::array({"2"})}}}};
     const Out single_flow = run_mode(speed_source, speed_options);
@@ -1409,13 +1446,37 @@ int main(int argc, char** argv) {
     speed_baseline["process_flow_support"] = u1c::Json::array({"standard", "high_flow"});
     speed_baseline["support_speed"] = u1c::Json::array({"150", "210"});
     speed_baseline["support_interface_speed"] = u1c::Json::array({"80", "100"});
-    speed_baseline["slow_down_layers"] = u1c::Json::array({"2", "3"});
     const Out dual_flow = run_mode(speed_source, speed_options);
     check(dual_flow.ok && dual_flow.config["support_speed"] == speed_baseline["support_speed"] &&
               dual_flow.config["support_interface_speed"] == speed_baseline["support_interface_speed"] &&
               dual_flow.config["slow_down_layers"] == speed_baseline["slow_down_layers"] &&
               dual_flow.report["craft"]["actions"]["keep_template"] == 3,
-          "dual-flow baseline preserves both values for each flow field");
+          "declared dual-flow baseline preserves both paired and single-entry fields");
+
+    speed_cfg["different_settings_to_system"][0] =
+        "default_acceleration;outer_wall_acceleration;inner_wall_acceleration";
+    speed_cfg["default_acceleration"] = {"8500"};
+    speed_cfg["outer_wall_acceleration"] = {"3000"};
+    speed_cfg["inner_wall_acceleration"] = {"3500"};
+    speed_doc.value().set_json(u1c::PROJECT_SETTINGS, speed_cfg);
+    const auto accelerations = speed_doc.value().pack().value();
+    u1c::Json accel_options = {{"conversion_mode", "modified"},
+                               {"process_preset", "0.10mm Color Mixing @Snapmaker U1 (0.4 nozzle)"},
+                               {"process_config",
+                                {{"default_acceleration", {"4000", "4000"}},
+                                 {"outer_wall_acceleration", {"2000", "2000"}},
+                                 {"inner_wall_acceleration", {"4000", "4000"}}}}};
+    for (bool empty_declaration : {false, true}) {
+      if (empty_declaration) {
+        accel_options["process_config"]["process_flow_support"] = u1c::Json::array();
+      }
+      const Out accel = run_mode(accelerations, accel_options);
+      check(accel.ok && accel.config["default_acceleration"] == speed_cfg["default_acceleration"] &&
+                accel.config["outer_wall_acceleration"] == speed_cfg["outer_wall_acceleration"] &&
+                accel.config["inner_wall_acceleration"] == speed_cfg["inner_wall_acceleration"] &&
+                accel.report["craft"]["actions"]["collapse_then_copy"] == 3,
+            "implicit standard flow migrates all three accelerations despite duplicate baseline entries");
+    }
 
     Out def = run_mode(listed, u1c::Json::object());
     check(def.ok && def.walls != "17" && def.density != "33%" &&
@@ -2535,6 +2596,25 @@ int main(int argc, char** argv) {
         check(converted.value().report["filament_slots"][0]["mapping_tier"] == 1 &&
                   !warned(converted.value().report, "fallback tier"),
               "same-name mapping reports exact selection without fallback warning");
+      }
+    }
+
+    {
+      const u1c::Json materials = {
+          {"filament_type", {"ABS-FR", "ABS", "PA", "ABS"}},
+          {"filament_settings_id", {"Custom ABS", "Generic ABS-FR @Creality", "Custom PA", "Generic ABS @FR"}},
+          {"filament_is_support", {"0", "0", "1", "0"}}};
+      auto converted = convert_project(painted_model("4"), kSettings, materials);
+      check(converted.has_value(), "special-grade fallback fixture converts",
+            converted ? "" : converted.error().message());
+      if (converted) {
+        const auto& report = converted.value().report;
+        check(warned(report, "filament 1 (Custom ABS)") && warned(report, "filament 2 (Generic ABS-FR @Creality)") &&
+                  warned(report, "does not specify the source flame-retardant (FR) grade"),
+              "FR loss is reported from either source type or preset grade");
+        check(warned(report, "filament 3 (Custom PA) has no matching support preset"),
+              "a custom support preset keeps its role warning through the source flag");
+        check(!warned(report, "filament 4 ("), "printer qualifiers do not declare an FR grade");
       }
     }
 

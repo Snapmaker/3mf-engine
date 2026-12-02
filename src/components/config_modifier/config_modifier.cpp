@@ -123,6 +123,7 @@ Result<std::vector<std::string>> process_diff_keys(const Json& out_cfg, const Js
     return fail(resolved_result.error());
   }
   Json resolved = resolved_result.value();
+  const Json* modes = ppres::declared_flow_modes(resolved);
   std::set<std::string> keys;
   for (auto it = resolved.begin(); it != resolved.end(); ++it) {
     const std::string& key = it.key();
@@ -134,7 +135,10 @@ Result<std::vector<std::string>> process_diff_keys(const Json& out_cfg, const Js
     if (out->is_array() && (out->size() != 1 || !is_process_flow_variant(key))) {
       continue;
     }
-    std::optional<std::string> pv = scalarize(val);
+    // Single-mode presets may contain unused trailing values in flow-dependent fields.
+    const bool single_flow =
+        val.is_array() && val.size() > 1 && (!modes || modes->size() == 1) && is_process_flow_variant(key);
+    std::optional<std::string> pv = scalarize(single_flow ? val.front() : val);
     if (pv && values_differ(out->is_array() ? out->front() : *out, *pv)) {
       keys.insert(key);
     }

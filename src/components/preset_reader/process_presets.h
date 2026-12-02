@@ -47,6 +47,9 @@ Result<const ProcessPreset*> require_preset(const std::string& preset_id, const 
 // Full parameter set resolved from a process preset's inherits chain (alias compatible; empty object for an unknown preset)
 Result<Json> resolved_config(const std::string& preset_id);
 
+/** @return The declared process flow modes, or nullptr for the implicit standard mode. */
+const Json* declared_flow_modes(const Json& config);
+
 // Source → suggested process preset for this machine (print_settings_id layer height →
 // layer_height field → machine default profile → default process); propagates loading failures.
 Result<const ProcessPreset*> suggest_for(const Json& source_cfg, const std::string& printer = "");

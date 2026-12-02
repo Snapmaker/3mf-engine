@@ -10,6 +10,7 @@
 #include "base/labels.h"
 #include "components/preset_reader/override_fields.h"
 #include "components/preset_reader/presets.h"
+#include "components/preset_reader/process_presets.h"
 #include "util/fmt.h"
 #include "util/scan.h"
 #include "util/text.h"
@@ -316,9 +317,10 @@ FieldDiff apply_field(const FieldRule& rule, const Json& source, const Json& tmp
     return d;
   }
 
-  const bool flow_vector = tpl_val.is_array() && !tpl_val.empty() && is_process_flow_variant(rule.name);
+  const bool flow_field = is_process_flow_variant(rule.name);
+  const Json* modes = ppres::declared_flow_modes(tmpl);
   // Source values do not distinguish between flow modes.
-  if (flow_vector && tpl_val.size() > 1) {
+  if (flow_field && modes && modes->size() > 1) {
     FieldDiff d{rule.name, rule.group, "keep_template", src_val, tpl_val, tpl_val, "", ""};
     d.note = "flow-variant process, baseline kept";
     return d;
@@ -380,7 +382,7 @@ FieldDiff apply_field(const FieldRule& rule, const Json& source, const Json& tmp
     }
   }
 
-  if (flow_vector && !out_val.is_array()) {
+  if (flow_field && (tpl_val.is_array() || modes) && !out_val.is_array()) {
     // Project vectors store each value as a string.
     if (out_val.is_boolean()) {
       out_val = out_val.get<bool>() ? "1" : "0";
