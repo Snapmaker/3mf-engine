@@ -22,7 +22,7 @@ Result<void> reject_nonfinite_geometry(const ThreemfDoc& doc);
 Result<void> reject_nonfinite_model(std::string_view entry_name, std::string_view xml);
 
 /**
- * @brief Warns per slot when the preset differs in base material, reinforcement or support role.
+ * @brief Warns about changes to base material, reinforcement, flame-retardant grade or support role.
  * Finish and brand variants such as PLA-Silk count as the same material.
  * @param slots Automatically mapped slots, parallel to preset_ids.
  */

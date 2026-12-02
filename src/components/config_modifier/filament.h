@@ -76,7 +76,7 @@ FilamentPlan select_count(const std::vector<SourceSlot>& slots, int target_m);
 
 // ── preset-driven generation (14.5) ──────────────────────────────────────
 
-/** @return Compatible same-name preset, then Snapmaker exact/base, Generic base, or Generic PLA. */
+/** @return Compatible same-name preset, Snapmaker material, registered grade, category base, or Generic PLA. */
 Result<const presets::FilamentPreset*> select_preset(const SourceSlot& slot, const Rules& rules,
                                                      const std::string& printer,
                                                      const std::vector<presets::FilamentPreset>& candidates,

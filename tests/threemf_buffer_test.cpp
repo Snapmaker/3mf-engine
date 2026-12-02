@@ -689,6 +689,43 @@ void test_filament_mapping() {
   std::reverse(candidates.begin(), candidates.end());
   verify("mapping is independent of candidate order", "Snapmaker ABS @U1", "tier 2");
 
+  slot = analyze("PLA", "Bambu PLA Silk+ @System");
+  candidates = {candidate("Snapmaker PLA Silk @U1"), candidate("Snapmaker PLA Basic @U1")};
+  verify("mapping retains the Silk finish of Silk+", "Snapmaker PLA Silk @U1", "");
+  candidates.push_back(candidate("Snapmaker PLA Silk+ @U1"));
+  verify("mapping prefers the exact Silk+ grade over its alias", "Snapmaker PLA Silk+ @U1", "");
+  candidates.back().compatible_printers.clear();
+  candidates.front().compatible_printers.clear();
+  verify("mapping skips incompatible Silk grades", "Snapmaker PLA Basic @U1", "tier 2");
+
+  slot = analyze("PLA", "Hyper PLA @SPARKX i8 0.4 nozzle");
+  candidates = {candidate("Snapmaker PLA High Speed @U1", false), candidate("Generic PLA High Speed @U1"),
+                candidate("Snapmaker PLA Basic @U1")};
+  verify("Hyper PLA retains the compatible high-speed grade", "Generic PLA High Speed @U1", "");
+  candidates.front().compatible_printers = {machine};
+  verify("Hyper PLA prefers the compatible Snapmaker grade", "Snapmaker PLA High Speed @U1", "");
+  slot.category = "ABS";
+  candidates.push_back(candidate("Generic ABS @U1"));
+  verify("a category override skips the high-speed alias", "Generic ABS @U1", "tier 3");
+
+  slot = analyze("PA", "Bambu Support For PA/PET @BBL A1");
+  candidates = {candidate("Snapmaker Support For PLA @U1"), candidate("Generic Support For PA/PET @U1"),
+                candidate("Generic PA @U1")};
+  verify("PA/PET support keeps its dedicated grade when available", "Generic Support For PA/PET @U1", "");
+  candidates[1].compatible_printers.clear();
+  verify("PA/PET support avoids incompatible support grades", "Generic PA @U1", "tier 3");
+
+  slot = analyze("ABS", "Bambu ABS-FR @Source Printer");
+  candidates = {candidate("Generic ABS-FR @U1"), candidate("Snapmaker ABS @U1")};
+  verify("ABS-FR retains a compatible Generic FR grade", "Generic ABS-FR @U1", "");
+
+  slot = analyze("PCTG", "3D-Fuel Pro PCTG Matte @System");
+  check(slot.category == "PCTG", "mapping recognizes PCTG Matte as PCTG");
+  candidates = {candidate("Generic PC @U1"), candidate("Generic PCTG @U1"), candidate("Generic PLA @U1")};
+  verify("mapping keeps the PCTG base material", "Generic PCTG @U1", "tier 3");
+  candidates[1].compatible_printers.clear();
+  verify("mapping reports missing compatible PCTG", "Generic PLA @U1", "tier 4");
+
   slot = analyze("PLA", "  gEnErIc PLA @Source Printer  ");
   candidates = {candidate("Snapmaker PLA @U1"), candidate("Snapmaker PLA Basic @U1"),
                 candidate("Generic PLA @U1 0.4 nozzle", false), candidate("Generic PLA @U1 0.6 nozzle")};
@@ -2535,6 +2572,25 @@ int main(int argc, char** argv) {
         check(converted.value().report["filament_slots"][0]["mapping_tier"] == 1 &&
                   !warned(converted.value().report, "fallback tier"),
               "same-name mapping reports exact selection without fallback warning");
+      }
+    }
+
+    {
+      const u1c::Json materials = {
+          {"filament_type", {"ABS-FR", "ABS", "PA", "ABS"}},
+          {"filament_settings_id", {"Custom ABS", "Generic ABS-FR @Creality", "Custom PA", "Generic ABS @FR"}},
+          {"filament_is_support", {"0", "0", "1", "0"}}};
+      auto converted = convert_project(painted_model("4"), kSettings, materials);
+      check(converted.has_value(), "special-grade fallback fixture converts",
+            converted ? "" : converted.error().message());
+      if (converted) {
+        const auto& report = converted.value().report;
+        check(warned(report, "filament 1 (Custom ABS)") && warned(report, "filament 2 (Generic ABS-FR @Creality)") &&
+                  warned(report, "does not specify the source flame-retardant (FR) grade"),
+              "FR loss is reported from either source type or preset grade");
+        check(warned(report, "filament 3 (Custom PA) has no matching support preset"),
+              "a custom support preset keeps its role warning through the source flag");
+        check(!warned(report, "filament 4 ("), "printer qualifiers do not declare an FR grade");
       }
     }
 

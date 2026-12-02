@@ -412,11 +412,19 @@ Result<const presets::FilamentPreset*> select_preset(const SourceSlot& slot, con
       }
       return same_name;
     }
-    if (const auto* exact = find("Snapmaker", slot.match_name)) {
+    const auto* grade = find("Snapmaker", slot.match_name);
+    if (!grade) {
+      const auto alias = map_get_str(rules.material_aliases, slot.match_name);
+      grade = find("Snapmaker", alias);
+      if (!grade) {
+        grade = find("Generic", alias);
+      }
+    }
+    if (grade) {
       if (tier) {
         *tier = 1;
       }
-      return exact;
+      return grade;
     }
   }
   const std::array<std::pair<std::string, std::string>, 3> fallback = {{

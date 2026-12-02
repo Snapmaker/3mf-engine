@@ -5,6 +5,7 @@
 // escapes) also land as Result values.
 #include "u1c/engine.hpp"
 
+#include <algorithm>
 #include <map>
 #include <memory>
 #include <mutex>
@@ -31,9 +32,6 @@
 namespace u1c::engine {
 
 namespace {
-
-const char* const kCategories[] = {"PLA",  "PETG",   "ABS", "ASA", "TPU",
-                                   "PA",   "PC",     "PVA", "Support"};
 
 // Unified invalid-session probe message (moved from SessionTable::get's throw text)
 Fail bad_session(int sid) { return fail(u1c::ErrorCode::InvalidSession, "invalid session: " + std::to_string(sid)); }
@@ -220,7 +218,11 @@ Result<Json> get_filament_options(int sid) {
     fil::FilamentPlan plan = pipe::build_plan(*ctx);
     Json out = Json::object();
     Json cats = Json::array();
-    for (const char* c : kCategories) cats.push_back(c);
+    for (const auto& category : ctx->rules.subtype_categories) {
+      if (std::find(cats.begin(), cats.end(), category) == cats.end()) {
+        cats.push_back(category);
+      }
+    }
     out["categories"] = std::move(cats);
     Json sugg = Json::array();
     for (const auto& s : ctx->slots) {
