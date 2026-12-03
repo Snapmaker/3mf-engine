@@ -1199,10 +1199,24 @@ int main(int argc, char** argv) {
       auto cfg = doc.value().get_json("Metadata/project_settings.config");
       check(cfg && cfg.value()["wall_loops"] == "6", "generic assembly retains baseline process values");
     }
-    for (const auto& input :
-         {u1c::Json("invalid"), u1c::Json{{"wall_loops", "-1"}}, u1c::Json{{"process_preset", "sm_0.16_optimal"}}}) {
-      configured.options = {{"process_config", input}};
-      check(!u1c::conv::threemf_to_3mf_buffer(configured), "invalid baseline input is rejected");
+    configured.options = {{"process_config", u1c::Json("invalid")}};
+    check(!u1c::conv::threemf_to_3mf_buffer(configured), "non-object baseline input is rejected");
+    configured.options = {{"process_config",
+                           {{"wall_loops", "-1"},
+                            {"support_type", "future_host_enum"},
+                            {"process_preset", "sm_0.16_optimal"},
+                            {"host_only_field", "retained by host"}}}};
+    auto lenient = u1c::conv::threemf_to_3mf_buffer(configured);
+    check(lenient.has_value(), "host process baseline skips strict field validation",
+          lenient ? "" : lenient.error().message());
+    if (lenient) {
+      auto doc = u1c::ThreemfDoc::load_raw(lenient.value().data.data(), lenient.value().data.size());
+      auto cfg = doc.value().get_json("Metadata/project_settings.config");
+      check(cfg && cfg.value()["wall_loops"] == "-1" && cfg.value()["support_type"] == "future_host_enum" &&
+                !cfg.value().contains("process_preset") && !cfg.value().contains("host_only_field"),
+            "host process baseline retains non-standard values and skips selection/unknown keys");
+      check(lenient.value().report["process_config_keys"] == u1c::Json::array({"support_type", "wall_loops"}),
+            "host process baseline reports accepted process keys without selection/unknown keys");
     }
     configured.options = {{"nozzle", "0.4"}, {"filament_preset", "Generic PLA"}};
     auto slots = u1c::conv::threemf_to_3mf_buffer(configured);
@@ -1413,6 +1427,21 @@ int main(int argc, char** argv) {
     local_options["wall_loops"] = "9";
     Out local_override = run_mode(listed, local_options);
     check(local_override.ok && local_override.walls == "9", "explicit overrides follow baseline and migration");
+    u1c::Json lenient_options = {
+        {"conversion_mode", "modified"},
+        {"process_config",
+         {{"wall_loops", "-1"},
+          {"sparse_infill_density", "invalid_host_value"},
+          {"support_type", "future_host_enum"},
+          {"process_preset", "sm_0.16_optimal"},
+          {"top_shell_layers", nullptr}}}};
+    Out lenient_local = run_mode(listed, lenient_options);
+    check(lenient_local.ok && lenient_local.walls == "17" && lenient_local.density == "invalid_host_value" &&
+              lenient_local.config["support_type"] == "future_host_enum" &&
+              !lenient_local.config.contains("process_preset") &&
+              lenient_local.report["process_config_keys"] ==
+                  u1c::Json::array({"sparse_infill_density", "support_type", "wall_loops"}),
+          "project migration accepts host process baseline without strict field validation");
 
     auto speed_doc = u1c::ThreemfDoc::load_raw(listed.data(), listed.size());
     auto speed_cfg = speed_doc.value().get_json("Metadata/project_settings.config").value();

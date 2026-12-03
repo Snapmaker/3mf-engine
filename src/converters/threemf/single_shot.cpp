@@ -55,33 +55,27 @@ Result<ThreemfOptions> parse_options(const Json& options) {
       else if (key == "machine_id") req.machine_id = text;
       else req.process_preset = text;
     } else if (key == "process_config") {
+      if (value.is_null()) {
+        continue;
+      }
       if (!value.is_object()) {
         return fail(ErrorCode::InvalidOptionType, "options.process_config: must be an object");
       }
       Json baseline = Json::object();
       for (auto field = value.begin(); field != value.end(); ++field) {
+        if (field.value().is_null()) {
+          continue;
+        }
         auto spec = override_field(field.key());
         if (!spec) {
           return fail(spec.error());
         }
-        // Hosts retain native fields absent from the kernel's process schema.
-        if (!spec.value()) {
+        // Hosts retain native fields absent from the kernel's process schema, and selection keys
+        // are not process settings. Recognized process fields pass through without strict checks.
+        if (!spec.value() || !spec.value()->role.empty()) {
           continue;
         }
-        if (!spec.value()->role.empty()) {
-          return fail(ErrorCode::InvalidOptionValue, "options.process_config: selection key " + field.key());
-        }
-        // Empty native vectors represent disabled lists, unlike explicit override inputs.
-        const std::string& type = spec.value()->type;
-        if (field.value().is_array() && field.value().empty() && !type.empty() && type.back() == 's') {
-          baseline[field.key()] = field.value();
-          continue;
-        }
-        auto parsed = detail::parse_settings_field(field.key(), field.value());
-        if (!parsed) {
-          return fail(parsed.error());
-        }
-        baseline[field.key()] = std::move(parsed.value().value);
+        baseline[field.key()] = field.value();
       }
       req.process_config = std::move(baseline);
     } else if (key == "filament_overrides") {

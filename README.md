@@ -106,13 +106,13 @@ points share this behavior without a signature change.
 - `template_path`, `rules_path`: optional asset paths;
 - `machine_id`, `process_preset`: optional machine and process selections;
 - `process_config`: optional effective host process settings, applied over the
-  system preset before source migration. Recognized process fields are validated
-  using `rules/orca_override_fields.json`; selection keys are rejected. Unknown
-  fields remain host-owned and are omitted from `report.process_config_keys`,
-  which lists accepted fields. Native empty vectors are accepted. The host must
-  retain unsupported fields and rebuild local preset identity and inheritance.
-  Source values selected by `conversion_mode` override this baseline only when
-  valid; flat process overrides still take final precedence;
+  system preset before source migration. Recognized process fields in
+  `rules/orca_override_fields.json` are accepted as-is without strict value
+  validation; unknown fields, selection keys, and null entries are ignored and
+  omitted from `report.process_config_keys`, which lists accepted fields. The
+  host must retain unsupported fields and rebuild local preset identity and
+  inheritance. Source values selected by `conversion_mode` override this
+  baseline only when valid; flat process overrides still take final precedence;
 - `filament_overrides`: source slot index strings mapped to filament categories
   (project migration only). Indices must identify existing physical source slots;
   normalized duplicate indices are rejected. Values must be category strings
